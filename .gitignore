@@ -1,0 +1,48 @@
+# Build directories
+build/
+build-*/
+out/
+cmake-build-*/
+_deps/
+
+# Python / Blender caches
+__pycache__/
+*.pyc
+optix7cache.db
+
+# IDE & Editor files
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.sln
+*.vcxproj*
+compile_commands.json
+
+# Compiled binaries & artifacts
+*.obj
+*.o
+*.a
+*.lib
+*.pdb
+*.ilk
+*.exp
+*.exe
+*.dll
+*.dylib
+*.so
+*.app/
+*.dSYM/
+
+# OS metadata
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Logs & temporary files
+*.log
+*.tmp
+*.bak
+*.swp
+*~
