@@ -1,6 +1,6 @@
 # ConsoleLab AM2442 teaching desk
 
-The simulator opens directly on the hardware. It is silent and uses deterministic signal envelopes. There is no input device, playback, recording or external audio routing. The previous GUI study in `prototypes/` is independent history.
+The simulator opens directly on the hardware. It is silent and uses deterministic signal envelopes. The timeline previews imported waveform envelopes. There is no audible playback, recording or external audio routing. The previous GUI study in `prototypes/` is independent history.
 
 See [architecture](ARCHITECTURE.md), [definition and routing](CONSOLES.md), [visual standards](UI_UX_DESIGN.md) and the [Cycles workflow](GUI_PROTOTYPE_PIPELINE.md) for the implementation contract.
 
@@ -20,6 +20,17 @@ You can open `build/ConsoleLab.exe` directly. Keep `Lato-Regular.ttf` beside it 
 | F2 | Choose input count, stereo composition and aux count. Each pair replaces two mono inputs. Apply or cancel. |
 | T, F5, F11 | Toggle engineering readouts, force a reload, or toggle fullscreen on Windows. Other platforms use maximize and resize. |
 | R, Enter | Restore neutral controls and lower all long faders. Escape cancels. |
+
+## Workspace and Tracks
+
+Press **F3** or **Tracks** to show or hide the separate arranger. Move it by its own title bar. The main title bar holds File, Edit, View, Transport and Help. View toggles dark mode and the dot grid. The shell defaults to light mode. Both themes preserve track identity by hue and number. The stationary transport sits above the workspace, inset from the bottom right.
+
+- **Space** toggles playback of the silent timeline. Space + drag still pans the desk. **K** stops at the current position, **Home** returns to the start and **L** toggles looping. Use the lower-right seek slider or click the timeline ruler. Green play and red stop indicate the shared state.
+- Try the five-track Night Session example first. Drop WAV files on either window or use **Ctrl+I** and select files to import. The first successful import replaces the example. Additional imports append tracks. Switch back with File → Load example. Edits live only in memory. Files are read locally and never modified.
+- The reader supports uncompressed RIFF WAV with 8/16/24/32-bit PCM or 32-bit float. The worker extracts a peak overview across channels and discards the samples. The overview feeds the silent meter simulation while playing. No audio device is opened.
+- Use the header dropdown to assign a strip, drag its source level, double-click for unity or use **M** and **S**. Destinations follow the current physical strip order. Tracks beyond the available inputs start unassigned. Mute wins over solo.
+- Drag across the top ruler to set a range, then drag either handle. Use Bars & Beats or Seconds, the tempo and meter menus and the zoom buttons. Scroll vertically for more tracks, Ctrl + wheel to zoom and Shift + wheel to scroll through time. Move clips within the arrangement where space permits. Select a header or clip to reveal Remove for the selected track.
+- **F1** shows shortcuts. Launch with `--preview` for both windows. Use `--workspace-shots build/workspace` for reproducible native workspace images and interaction checks. The hardware-only camera captures remain available for component review.
 
 ## Console definition
 
@@ -85,4 +96,4 @@ Start-Process ./build/ConsoleLab.exe -ArgumentList '--verify','build/perf' -Wait
 Get-Content build/perf/checks.txt
 ```
 
-The `--capture-4k` option saves a 4096 × 3168 full desk as `ConsoleLab-AM2442-4K.png`. The first four numbered PNGs correspond to the camera keys at a fixed simulation time. Views 10 and 19 show the PAD and polarity controls. Views 20 and 21 compare the control room and phones switches. Views 25 and 26 show both ends of the tape. Views 27 and 28 show the effects unit and monitor bay. Views 29 and 31 compare the pressed and raised control room mute. Views 22–24 show the AM2442 branding, paired output faders and input assignments. Views 6 and 12–14 show the send masters, EQ, processor and return assignments. Views 11 and 17 compare PFL and MAIN metering. View 18 shows the shortest AUX configuration. Compare [reference views](UI_UX_DESIGN.md#review-the-result) before accepting visual changes. The timing loop measures windowless 1920 × 1080 throughput including a final readback. CPU submission percentiles exclude that readback. Monitor synchronization and screen-sharing overhead are outside the test.
+The `--capture-4k` option saves a 4096 × 3168 full desk as `ConsoleLab-AM2442-4K.png`. Views 9 and 16 cover the spring-retained MIC and main output sockets. The first four numbered PNGs correspond to the camera keys at a fixed simulation time. Views 10 and 19 show the PAD and polarity controls. Views 20 and 21 compare the control room and phones switches. Views 25 and 26 show both ends of the tape. Views 27 and 28 show the effects unit and monitor bay. Views 29 and 31 compare the pressed and raised control room mute. Views 22–24 show the AM2442 branding, paired output faders and input assignments. Views 6 and 12–14 show the send masters, EQ, processor and return assignments. Views 11 and 17 compare PFL and MAIN metering. View 18 shows the shortest AUX configuration. Compare [reference views](UI_UX_DESIGN.md#review-the-result) before accepting visual changes. The timing loop measures windowless 1920 × 1080 throughput including a final readback. CPU submission percentiles exclude that readback. Monitor synchronization and screen-sharing overhead are outside the test.

@@ -2,6 +2,10 @@
 
 The root CMake project builds a C++20 console core and the optional Visage desktop application. The current teaching model runs without an audio device, audio callback or DSP graph. The real-time rules in [AGENTS.md](../AGENTS.md) apply to any future audio work.
 
+## Workspace and timeline
+
+The optional native Tracks window and the desk share a single session and playhead. The UI dispatches play, seek, loop and track edits. The core reads local WAV peak envelopes on a worker and computes illustrative source levels by strip before the existing gain stage. The first import replaces the example. Neither window owns audio buffers. No hardware audio callback is started.
+
 ## Follow one control from definition to pixels
 
 1. [console.cpp](../src/core/console.cpp) reads the three [studio files](CONSOLES.md), validates them and defines control calibration. Keep a stable ID for each physical parameter across reloads. A channel number printed on a strip is presentation.

@@ -1,6 +1,6 @@
 # ConsoleLab AM2442
 
-A free educational mixing desk for teaching gain structure, sends, routing and monitoring over a screen share. Move the physical controls and follow the simulated meters. The current application is silent and uses deterministic signal envelopes. It opens directly on the desk.
+A free educational mixing desk for teaching gain structure, sends, routing and monitoring over a screen share. Move the physical controls and follow the simulated meters. The current application is silent and uses deterministic signal envelopes. The title bar contains the menus. A floating transport controls a detachable, color-coded WAV timeline.
 
 ![AM2442 full console, captured in the application](docs/reference/view1.png)
 
@@ -8,7 +8,7 @@ A free educational mixing desk for teaching gain structure, sends, routing and m
 
 Install Git, CMake 3.24+, Ninja and Visual Studio C++ Build Tools with the x64 Windows SDK. From the repository root in PowerShell run `.\run.cmd`. The first build downloads dependencies. The final artwork is checked in, so Blender is optional.
 
-Drag vertically, hold Shift for precision and double-click to reset. Zoom at the pointer with the wheel and pan with middle drag or Space + drag. Press **1** for the full desk, **2** for four strips, **3** for faders and **4** for masters. **F2** changes the desk for this session. **F5** reloads the studio files.
+Drag vertically, hold Shift for precision and double-click to reset. Zoom at the pointer with the wheel and pan with middle drag or Space + drag. Press **1** for the full desk, **2** for four strips, **3** for faders and **4** for masters. **F2** changes the desk for this session. **F3** toggles Tracks. **Space** runs the silent playhead. **F5** reloads the studio files. See [workspace and import controls](docs/STUDIO.md#workspace-and-tracks).
 
 ## Maintain the foundation
 

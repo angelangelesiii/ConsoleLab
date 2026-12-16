@@ -18,6 +18,7 @@ struct Sheet {
     explicit Sheet(const Asset& a);
 };
 struct Paint {
+    bool workspace = false, grid = true;
     std::map<string, std::shared_ptr<Sheet>> images;
     std::vector<std::shared_ptr<Sheet>> retired;
     std::vector<unsigned char> font, marker, fallbackMarker;

@@ -58,7 +58,8 @@ cam = scene.camera = bpy.context.object
 cam.data.type = "ORTHO"
 cam.data.clip_end = 1000
 bpy.ops.mesh.primitive_plane_add(size=420)
-bpy.context.object.is_shadow_catcher = True
+ground = bpy.context.object
+ground.is_shadow_catcher = True
 hardware = []
 
 
@@ -226,9 +227,27 @@ def cut(obj, cutter):
     bpy.data.objects.remove(cutter, do_unlink=True)
 
 
+def relief(label, x, y, z, height, mat):
+    # Moulded pin legends.
+    paths = {
+        "1": [(.12, .83), (.37, 1), (.37, 0)],
+        "2": [(0, .85), (.12, 1), (.52, 1), (.65, .84), (.65, .7), (0, 0), (.65, 0)],
+        "3": [(0, 1), (.65, 1), (.65, 0), (0, 0), None, (.1, .5), (.65, .5)],
+    }
+    for i, char in enumerate(label):
+        left = x + (i - (len(label) - 1) / 2 - .325) * height
+        for start, end in zip(paths[char], paths[char][1:]):
+            if start is None or end is None:
+                continue
+            a, b = start
+            c, d = end
+            length = m.hypot(c - a, d - b) * height
+            center = (left + (a + c) * height / 2, y + (b + d - 1) * height / 2, z + .052)
+            stroke = box(center, (length + .13, .155 * height, .14), mat, .048)
+            stroke.rotation_euler.z = m.atan2(d - b, c - a)
+
+
 def jack(kind):
-    gun = finish("434247", 0.31, 0.7, grain=True)
-    contact = finish("cc9752", 0.22, 0.82)
     dark = finish("080809", 0.86)
     chrome = finish("e8e7e1", 0.19, 0.78)
     if kind == "trs":
@@ -250,74 +269,88 @@ def jack(kind):
         )
         cylinder(4.08, 1.86, 0.1, dark, r=0.025)
         return
-    # Flush round chassis with an annular gasket and rolled metal lip.
-    cylinder(10.12, 0.26, 0.48, black, r=0.22)
-    ring([(9.98, 0.4), (9.87, 0.68), (9.6, 0.81), (9.18, 0.82), (9.05, 0.46)], gun)
-    ring(
-        [
-            (9.56, 0.65),
-            (9.48, 2.43),
-            (9.21, 2.79),
-            (8.04, 2.79),
-            (7.7, 2.43),
-            (7.7, 0.7),
-        ],
-        gun,
-    )
-    ring([(9.46, 2.53), (9.25, 2.83), (8.94, 2.83), (8.9, 2.78)], nickel)
-    cylinder(7.74, 0.935, 0.1, dark)
-    ring([(8.7, 2.78), (8.5, 2.83), (8.37, 2.78)], iron)
+    # Round spring-retained shell. All dimensions are in millimeters.
+    shell = finish("0b0c11", 0.175, 0.12, grain=True)
+    resin = finish("24252b", 0.51, grain=True)
+    resin.node_tree.nodes.get("Bump").inputs["Distance"].default_value = 0.11
+    gun = finish("28292b", 0.205, 0.57, grain=True)
+    brass = finish("ffe2a6", 0.19, 0.64)
+    bore = finish("030305", 0.63, 0.79)
+    if kind == "out":
+        # A real opening in the shadow catcher lets the cup extend behind the panel.
+        ground.hide_render = True
+        ring([(10.5, 0), (40, 0)], white).is_shadow_catcher = True
+    else:
+        cylinder(11, 0.12, 0.22, bore, r=0.06)
+        cylinder(10.9, 0.26, 0.14, bore, r=0.06)
+    # Screw centres are 19.8 apart on each axis. Use round pan heads with a
+    # recessed cross rather than a painted symbol on a flat disc.
+    for sign in (-1, 1):
+        x, y = sign * 9.9, -sign * 9.9
+        cylinder(2.81, 0.15, 0.28, rubber, x, y, r=0.1)
+        head = cylinder(2.68, 1.27, 2.06, gun, x, y, r=1.0)
+        bpy.context.view_layer.objects.active = head
+        for modifier in list(head.modifiers):
+            bpy.ops.object.modifier_apply(modifier=modifier.name)
+        angle = (0.19 if kind == "xlr" else 0.61) + sign * 0.23
+        for a in (angle, angle + m.pi / 2):
+            bpy.ops.mesh.primitive_cube_add(size=1, location=(x, y, 1.94))
+            bit = bpy.context.object
+            bit.dimensions = (0.89, 3.71, 2.53)
+            bit.rotation_euler.z = a
+            cut(head, bit)
+        bevel = head.modifiers.new("Recess radius", "BEVEL")
+        bevel.width, bevel.segments = 0.15, 4
+        head.modifiers.new("Weighted", "WEIGHTED_NORMAL")
+
+    # Mating centres in mm relative to the axis, viewed from the front.
+    positions = [(-4.05, 0), (4.05, 0), (0, -3.95)]
     if kind == "xlr":
-        # Socket insert with holes cut all the way through the raised face.
-        resin = finish("19191c", 0.49, grain=True)
-        bump = resin.node_tree.nodes.get("Bump")
-        bump.inputs["Strength"].default_value = 0.42
-        bump.inputs["Distance"].default_value = 0.12
-        insert = cylinder(7.38, 1.59, 1.28, resin, r=0)
-        bpy.ops.mesh.primitive_cube_add(size=1, location=(0, -7.3, 1.5))
-        notch = bpy.context.object
-        notch.dimensions = (2.7, 2.48, 4)
-        cut(insert, notch)
-        box((0, -7.51, 1.45), (2.24, 1.2, 0.54), iron, 0.18)
-        for x, y in [(-3.32, 1.74), (3.32, 1.74), (0, -3.23)]:
+        ring([(10.9, 0.18), (10.9, 2.14), (10.7, 2.34), (9.78, 2.34),
+              (9.77, 1.34), (9.766, 0.28)], shell)
+        # The broad black annulus is open above the insert. The spring sits
+        # inside the mouth, flush with the shoulder, with no external lever.
+        insert = cylinder(7.735, 1.34, 2, resin, r=1)
+        bpy.context.view_layer.objects.active = insert
+        for modifier in list(insert.modifiers):
+            bpy.ops.object.modifier_apply(modifier=modifier.name)
+        for x, y in positions:
             bpy.ops.mesh.primitive_cylinder_add(
-                vertices=48, radius=1.62, depth=4, location=(x, y, 1.6)
+                vertices=64, radius=1.25, depth=4, location=(x, y, 1.56)
             )
             cut(insert, bpy.context.object)
-            ring(
-                [(1.47, 1.05), (1.45, 1.47), (1.34, 1.45), (1.25, 1.18)], contact, x, y
-            )
-            ring(
-                [(2, 2.23), (1.91, 2.42), (1.77, 2.47), (1.6, 2.22), (1.6, 1.6)],
-                iron,
-                x,
-                y,
-            )
-        edge = insert.modifiers.new("Draft", "BEVEL")
-        edge.width = 0.15
-        edge.segments = 4
+            ring([(1.25, 0.79), (1.21, 0.83), (1.16, 0.68), (1.14, 0.32)], gun, x, y)
+            ring([(1.75, 2.34), (1.25, 1.84), (1.25, 0.78)], resin, x, y)
+        edge = insert.modifiers.new("Mould radius", "BEVEL")
+        edge.width, edge.segments = 0.08, 3
         insert.modifiers.new("Weighted", "WEIGHTED_NORMAL")
-        ring([(6.63, 2.23), (6.67, 2.29), (6.77, 2.29), (6.82, 2.23)], resin, 0, 0.58)
-        box((0, 9.33, 2.29), (7.5, 5.7, 1.52), black, 0.36)
-        box((0, 9.56, 3.45), (6.7, 5.23, 1.52), nickel, 0.49)
-        for x in [-2.3, 2.3]:
-            box((x, 9.4, 4.23), (0.46, 3.55, 0.21), iron, 0.08)
-        for i in [-1, 0, 1]:
-            box((0, 9.55 + i * 0.81, 4.25), (3.58, 0.48, 0.46), nickel, 0.165)
+        for label, x, y in [("2", -4, -2.92), ("1", 4, -2.92), ("3", 0, -1.26)]:
+            relief(label, x, y, 2.34, 1.41, resin)
+        for side in (-1, 1):
+            box((side * 4.21, 8.67, 1.55), (1.6, 0.82, 1.25), shell, 0.19).rotation_euler.z = -side * 0.46
+            box((side * 2.06, 7.1, 1.12), (1.9, 0.92, 1.65), resin, 0.16).rotation_euler.z = -side * 0.25
+        box((0, 7.37, 1.52), (2.62, 0.46, 0.99), gun, 0.14)
     else:
-        for x, y in [(-3.24, 1.85), (3.24, 1.85), (0, -3.26)]:
-            cylinder(1.53, 1.13, 0.51, gun, x, y)
-            cylinder(0.98, 4.45, 6.7, contact, x, y, r=0.42)
-            ring([(1.4, 1.43), (1.21, 1.69), (1.02, 1.54)], nickel, x, y)
-        box((0, -7.4, 1.5), (2.38, 1.7, 1.56), nickel, 0.24)
+        # Wide output bezel, narrow spring at twelve o'clock and the
+        # diagonal polarising channel visible inside the recessed cup.
+        sleeve = finish("131418", 0.31, 0.34, grain=True)
+        ring([(10.9, -0.15), (10.9, 2.5), (10.7, 2.7), (8.645, 2.7),
+              (8.195, 2.255), (8.184, 1.25), (8.16, -10.7)], sleeve)
+        cylinder(8.2, -10.8, 0.2, bore, r=0.06)
+        for side in (-1, 1):
+            box((side * 4.82, side * 6.47, -3.97), (0.53, 3.36, 13.3), shell, 0.16).rotation_euler.z = -0.69
+            box((side * 0.99, 7.68, 2.23), (2.1, 0.45, 0.78), nickel, 0.14).rotation_euler.z = -side * 0.13
+        for x, y in positions:
+            ring([(1.19, -10.7), (1.19, -0.2142), (1.1, 0.2), (1.083, 0.391),
+                  (0.87, 0.73), (0.54, 0.93), (0.17, 1.03), (0, 1.04)], brass, x, y)
 
 
 def make(name, fn, size=26, cells=1):
     if selected and name not in selected:
         return
     fn()
-    if name in ("xlr", "out", "trs"):
-        factor = 6.35 / 8 if name == "trs" else 1.22
+    if name == "trs":
+        factor = 6.35 / 8
         for obj in hardware:
             obj.location *= factor
             obj.scale *= factor
@@ -341,6 +374,7 @@ def make(name, fn, size=26, cells=1):
     scene.render.filepath = str(path)
     bpy.ops.render.render(write_still=True)
     path.replace(out / (stem + ".png"))
+    ground.hide_render = False
     for obj in hardware:
         bpy.data.objects.remove(obj, do_unlink=True)
     hardware.clear()

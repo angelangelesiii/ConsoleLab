@@ -73,7 +73,8 @@ int meterSegments(float level) {
     }();
     return int(std::upper_bound(thresholds.begin(), thresholds.end(), level) - thresholds.begin());
 }
-Snapshot simulate(const Spec& s, const Layout& layout, const Values& v, double time, const TapTempo& tempo) {
+Snapshot simulate(const Spec& s, const Layout& layout, const Values& v, double time,
+                  const TapTempo& tempo, const std::vector<float>& sources) {
     Snapshot out;
     auto& lamp = out.lamps;
     lamp["fx.beat"] = tempo.lit(time) ? 1.f : 0.f;
@@ -99,7 +100,9 @@ Snapshot simulate(const Spec& s, const Layout& layout, const Values& v, double t
         };
         const float n = float(++index);
         const float phase = float(time) * (1.7f + .217f * n) + n * 1.89f;
-        float raw = (.052f + .044f * std::sin(phase)) * amp(get("gain") * 50 - 24);
+        float input = sources.empty() ? .052f + .044f * std::sin(phase)
+                                      : (size_t(index) <= sources.size() ? sources[index - 1] : 0.f);
+        float raw = input * amp(get("gain") * 50 - 24);
         if (get("pad"))
             raw *= amp(-padReductionDb);
         const bool stereo = channel.stereo && !get("mic");
