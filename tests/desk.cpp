@@ -22,8 +22,25 @@ void checkMaster(const Layout& board, const Spec& spec, const Theme& theme) {
         return r.y + r.h / 2;
     };
     auto near = [](float a, float b) { return std::abs(a - b) < .001f; };
-    check(near(y("phones"), y("room")) && near(x("phones") - x("room"), theme.monitorSpacing),
-          "Monitor knob alignment");
+    const auto& mon = board.monitor;
+    const auto& panel = board.processor;
+    const bool stacked = mon.h >= theme.phonesClearance + theme.monitorKeySpacing + 45;
+    check(stacked ? near(x("phones"), x("room")) && y("room") + 23 <= y("phones.jack")
+                  : near(y("phones"), y("room")) && near(x("phones") - x("room"), theme.monitorSpacing),
+          "Monitor station alignment");
+    for (const auto& id : {"phones", "room", "room.mute", "room.dim", "room.mono", "phones.mono",
+                           "phones.jack", "headphones"}) {
+        auto r = box(id);
+        check(r.x > mon.x && r.y > mon.y && r.x + r.w < mon.x + mon.w && r.y + r.h < mon.y + mon.h,
+              "Monitor part outside column");
+    }
+    for (const auto& id : {"display", "fx.select", "fx.value", "fx.tap", "fx.beat", "fx.brand"}) {
+        auto r = box(id);
+        check(r.x > panel.x && r.y > panel.y && r.x + r.w < panel.x + panel.w &&
+                  r.y + r.h < panel.y + panel.h, "FX panel bounds");
+    }
+    check(panel.y + panel.h < mon.y && mon.x > box("fx.afl").x + box("fx.afl").w,
+          "Monitor and effects separation");
     check(near(x("phones.jack"), x("phones")) &&
               near(y("phones") - y("phones.jack"), theme.phonesClearance) &&
               box("phones.jack").y > box("meter").y + box("meter").h, "Phones clearance");
@@ -36,20 +53,25 @@ void checkMaster(const Layout& board, const Spec& spec, const Theme& theme) {
               near(x("fx.tap"), x("fx.beat")), "Tap control clearance");
     check(x("headphones") < box("phones.jack").x &&
               y("switch.in") < y("switch.out"), "Connector and routing symbols");
+    for (auto id : {"room.dim", "room.mono"})
+        check(near(box("room.mute").w, box(id).w) && near(box("room.mute").h, box(id).h),
+              "Monitor switch size");
     check(near(x("room.dim"), x("room.mono")) &&
               near(x("room") - x("room.dim"), theme.monitorKeyOffset) &&
-              near((y("room.mono") + y("room.dim")) / 2, y("room")) &&
+              near(x("room.mute"), x("room.dim")) && near(y("room.dim"), y("room")) &&
+              near(y("room.dim") - y("room.mute"), theme.monitorKeySpacing) &&
               near(y("room.mono") - y("room.dim"), theme.monitorKeySpacing),
           "DIM over MONO left of CONTROL ROOM");
     check(near(x("phones") - x("phones.mono"), theme.monitorKeyOffset) &&
               near(y("phones.mono"), y("phones")) &&
-              box("phones.mono").x > box("room").x + box("room").w + 3 &&
+              (stacked || box("phones.mono").x > box("room").x + box("room").w + 3) &&
               box("phones.mono").x + box("phones.mono").w + 3 < box("phones").x,
           "PHONES MONO left of its knob and clear of both scales");
-    check(near(box("return").w, theme.returnLane - 3.4f) &&
-              near(box("main").w, theme.mainLane - 3.4f) &&
-              near(x("main.level"), board.w - theme.mainLane / 2) &&
-              near(x("main.level"), x("main")), "Master lane widths and MAIN centering");
+    check(near(x("main.level"), board.w - theme.mainLane / 2), "MAIN centering");
+    check(near(board.tape.x, -theme.tapeOverhang) &&
+              near(board.tape.w, board.master + 2 * theme.tapeOverhang) &&
+              near(board.tape.h, theme.tapeHeight),
+          "Continuous input tape");
     for (const auto& strip : board.strips) {
         const auto& id = strip.id;
         const auto pad = box(id + ".pad");
@@ -99,6 +121,10 @@ void checkMaster(const Layout& board, const Spec& spec, const Theme& theme) {
     if (spec.counts[0])
         check(near(y("ch1.hi") - y("ch1.comp"), theme.compToHigh) &&
                   near(y("ch1.aux1") - y("ch1.low"), theme.lowToSend), "Module spacing");
+    const auto& directory = board.directory;
+    check(directory.x > box("fx.tap").x + box("fx.tap").w &&
+              near(directory.x + directory.w, panel.x + panel.w) &&
+              near(directory.y, panel.y) && near(directory.h, panel.h), "Program paint bounds");
     std::vector<Rect> entries;
     size_t index = 0;
     for (const auto& it : board.items) {
@@ -109,8 +135,8 @@ void checkMaster(const Layout& board, const Spec& spec, const Theme& theme) {
         if (it.skin == "program")
             check(it.label == spec.effects.at(index++).name, "Directory order");
         auto r = it.box;
-        check(r.x > box("fx.afl").x + box("fx.afl").w && r.x + r.w <= board.w &&
-                  r.y >= board.firstSend - 11 && r.y + r.h <= y("fx.level") + 10, "Directory bounds");
+        check(r.x >= directory.x && r.x + r.w <= directory.x + directory.w &&
+                  r.y >= directory.y && r.y + r.h <= directory.y + directory.h, "Directory bounds");
         for (auto b : entries)
             check(r.x >= b.x + b.w || b.x >= r.x + r.w || r.y >= b.y + b.h || b.y >= r.y + r.h,
                   "Directory overlap");
@@ -126,6 +152,18 @@ void checkInputAndMonitoring(const Spec& spec, const Layout& board) {
         check(!v.at(strip.id + ".pad") && !v.at(strip.id + ".polarity"), "Input defaults");
         v[strip.id + ".main"] = 0;
     }
+    check(!v.at("room.mute") && !v.contains("phones.mute"), "Only control room has mute");
+    auto checkRoomMute = [&] {
+        auto live = run();
+        v.at("room.mute") = 1;
+        auto muted = run();
+        check(live.at("room.l") > 0 && live.at("phones.l") > 0, "Monitor test needs signal");
+        for (auto& [key, level] : live)
+            if (key == "room.l" || key == "room.r" || key == "room" || key == "room.sig")
+                level = 0;
+        check(muted == live, "Mute only affects control room output");
+        v.at("room.mute") = 0;
+    };
     check(!v.at("room.dim") && !v.at("room.mono") && !v.at("phones.mono"), "Monitor defaults");
     v["ch1.main"] = 1;
     v["ch1.gain"] = .55f;
@@ -145,6 +183,7 @@ void checkInputAndMonitoring(const Spec& spec, const Layout& board) {
               mono.at("phones.r") == 0 && mono.at("R") == 0, "Control room mono isolation");
     v["room.dim"] = 1;
     auto dim = run();
+    checkRoomMute();
     check(near(dim.at("room.l"), mono.at("room.l") * .1f) &&
               dim.at("phones.l") == left.at("phones.l") && dim.at("main.l") == left.at("main.l"),
           "DIM isolation");
@@ -161,10 +200,12 @@ void checkInputAndMonitoring(const Spec& spec, const Layout& board) {
     v["subA.main"] = 0;
     v["room.dim"] = 1;
     auto afl = run();
+    checkRoomMute();
     check(afl.at("R") == 0 && near(afl.at("room.l"), left.at("room.l") * .1f) &&
               afl.at("phones.r") == phones.at("phones.r"), "Monitor controls follow AFL");
     v["ch1.pfl"] = 1;
     auto pfl = run();
+    checkRoomMute();
     check(pfl.at("R") > 0 && near(pfl.at("room.r"), .1f * pfl.at("phones.r")),
           "Monitor controls follow PFL priority");
 
@@ -214,6 +255,12 @@ void checkPhysicalLayout(Spec spec, Theme theme) {
                         auto& part = board.items[i];
                         auto r = part.box;
                         if (part.type == Part::Tape) {
+                            const float begin = tapes ? tapes * board.pitch : board.tape.x;
+                            const float end = tapes + 1 == int(board.strips.size())
+                                                  ? board.master + theme.tapeOverhang
+                                                  : (tapes + 1) * board.pitch;
+                            check(std::abs(r.x - begin) < .001f && std::abs(r.x + r.w - end) < .001f &&
+                                      part.id == board.strips.at(tapes).id, "Input writing area");
                             tapes++;
                             check(r.h == theme.tapeHeight && r.y > board.bed, "Tape dimensions");
                             check(board.hit(r.x + r.w / 2, r.y + r.h / 2) == -1,
@@ -269,8 +316,8 @@ void checkPhysicalLayout(Spec spec, Theme theme) {
                                   "Output controls off row");
                         }
                     }
-                    check(tapes == int(board.strips.size() + spec.groups.size()) + 2 &&
-                              faders == tapes + int(spec.groups.size()),
+                    check(tapes == int(board.strips.size()) &&
+                              faders == tapes + 2 + 2 * int(spec.groups.size()),
                           "Master bank");
                 }
             }
@@ -420,7 +467,16 @@ int main(int argc, char** argv) {
         for (int j = 1; j <= 1000; ++j)
             check(db(j * .001f) > db((j - 1) * .001f), "Monotone taper");
         auto l = compose(spec, k.theme);
-        check(l.strips.size() == 17 && l.strips.back().number == "21/22", "Default desk");
+        check(l.strips.size() == 19 && l.strips[15].number == "16" &&
+                  l.strips[16].number == "17/18" && l.strips[17].number == "19/20" &&
+                  l.strips.back().number == "21/22", "16 mono inputs and three stereo pairs");
+        const auto defaults = l.defaults(true);
+        for (size_t i = 0; i < l.strips.size(); ++i) {
+            const auto& strip = l.strips[i];
+            check(strip.stereo == (i >= 16) && defaults.contains(strip.id + ".insertBypass") == !strip.stereo &&
+                      defaults.contains(strip.id + ".comp") == !strip.stereo &&
+                      defaults.contains(strip.id + ".freq") == !strip.stereo, "Full mono controls");
+        }
         auto v = l.defaults(true);
         for (auto& st : l.strips)
             v[st.id + ".main"] = 0;

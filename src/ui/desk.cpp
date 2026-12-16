@@ -33,21 +33,26 @@ struct Desk : visage::ApplicationWindow {
         paint.font.assign(std::istreambuf_iterator<char>(in), {});
         if (paint.font.empty())
             throw std::runtime_error("Font missing");
-        std::ifstream tape(root / "Marker.ttf", std::ios::binary);
-        paint.marker.assign(std::istreambuf_iterator<char>(tape), {});
-        if (paint.marker.empty())
-            throw std::runtime_error("Tape font missing");
+        auto readMarker = [&](const char* name, std::vector<unsigned char>& bytes) {
+            std::ifstream tape(root / name, std::ios::binary);
+            bytes.assign(std::istreambuf_iterator<char>(tape), {});
+            if (bytes.empty())
+                throw std::runtime_error("Tape font missing");
+        };
+        readMarker("PermanentMarker-Regular.ttf", paint.marker);
+        readMarker("Marker.ttf", paint.fallbackMarker);
         setTitle(boardName);
         setAcceptsKeystrokes(true);
         setMinimumDimensions(720, 520);
         kit = readKit(root);
         board = compose(kit.spec, kit.theme);
         controls = board.defaults();
-        paint.wordmark = loadWordmark();
+        paint.wordmark = loadWordmark("AM2442.svg");
+        paint.fxBrand = loadWordmark("kessler-vogt.svg");
         paint.load(kit, true);
     }
-    visage::Svg loadWordmark() const {
-        std::ifstream file(root / "AM2442.svg", std::ios::binary);
+    visage::Svg loadWordmark(const char* fileName) const {
+        std::ifstream file(root / fileName, std::ios::binary);
         std::vector<unsigned char> bytes((std::istreambuf_iterator<char>(file)), {});
         if (bytes.empty())
             throw std::runtime_error("Missing console wordmark");
@@ -104,7 +109,7 @@ struct Desk : visage::ApplicationWindow {
     std::vector<std::pair<Rect, string>> buttons;
     void watch() {
         watched.clear();
-        for (auto name : {"console.json", "layout.json", "assets.json", "AM2442.svg"})
+        for (auto name : {"console.json", "layout.json", "assets.json", "AM2442.svg", "kessler-vogt.svg"})
             watched[root / name] = {};
         for (auto& [name, asset] : kit.art)
             watched[asset.path] = {};
@@ -144,9 +149,11 @@ struct Desk : visage::ApplicationWindow {
                 next.spec.counts = kit.spec.counts;
                 next.spec.aux = kit.spec.aux;
             }
-            auto wordmark = loadWordmark();
+            auto wordmark = loadWordmark("AM2442.svg");
+            auto fxBrand = loadWordmark("kessler-vogt.svg");
             apply(std::move(next), force);
             paint.wordmark = wordmark;
+            paint.fxBrand = fxBrand;
             fileSpec = disk;
             watch();
             flash("Studio reloaded");
@@ -267,6 +274,8 @@ struct Desk : visage::ApplicationWindow {
             selected = int(x / board.pitch);
         for (auto& item : board.items)
             if (item.type == Part::Tape && item.box.contains(x, y)) {
+                masterBank = false;
+                selected = std::clamp(int(x / board.pitch), 0, int(board.strips.size()) - 1);
                 paint.editing = item.id;
                 paint.draft = paint.names[item.id];
                 tipUntil = 0;
@@ -593,6 +602,21 @@ struct Desk : visage::ApplicationWindow {
         textInput(" ABC");
         press(Key::Escape);
         expect(paint.names.at("ch1") == "Voice", "Tape commit and cancel");
+        click("ch2");
+        textInput("Keys");
+        press(Key::Return);
+        click(board.strips.back().id);
+        textInput("Tracks");
+        press(Key::Return);
+        expect(paint.names.at("ch1") == "Voice" && paint.names.at("ch2") == "Keys" &&
+                   paint.names.at(board.strips.back().id) == "Tracks", "Separate names on shared tape");
+        Mouse output;
+        output.button_id = visage::kMouseButtonLeft;
+        output.position = {width() * .5f + (board.master + kit.theme.returnLane / 2 - cam.x) * cam.z,
+                           height() * .5f + (board.tape.y + board.tape.h / 2 - cam.y) * cam.z};
+        mouseDown(output);
+        mouseUp(output);
+        expect(!receivesTextInput(), "Printed master legend is not editable");
         click("aux2.afl");
         expect(controls.at("aux2.afl") && simulate(kit.spec, board, controls, 0).listening,
                "PFL overrides AFL");
@@ -637,6 +661,9 @@ struct Desk : visage::ApplicationWindow {
         click("ch1.polarity");
         expect(controls.at("ch1.pad") && controls.at("ch1.polarity") && controls.at("ch1.main"),
                "PAD and polarity independent of assignments");
+        click("room.mute");
+        expect(controls.at("room.mute") && !controls.contains("phones.mute"), "Room mute only");
+        click("room.mute");
         click("room.dim");
         click("room.mono");
         expect(controls.at("room.dim") && controls.at("room.mono") && !controls.at("phones.mono"),
@@ -756,7 +783,7 @@ struct Desk : visage::ApplicationWindow {
             drawWindow();
             takeScreenshot().save((path / ("view" + num(i) + ".png")).string());
         }
-        for (int i = 5; i <= 24; ++i) {
+        for (int i = 5; i <= 31; ++i) {
             float masterWidth = board.w - board.master;
             auto meterView = [&] {
                 cam.frame({board.master - 2, kit.theme.jacks - 3, masterWidth + 4, 103}, 1920, 1080);
@@ -822,8 +849,9 @@ struct Desk : visage::ApplicationWindow {
                 auto compact = kit;
                 compact.spec.aux = compact.spec.minAux;
                 apply(std::move(compact), false);
-                cam.frame({board.master - 2, board.firstSend - 94, board.w - board.master + 4,
-                           (kit.spec.aux + 1) * kit.theme.row + 90}, 1920, 1080);
+                const float y = board.processor.y - 3;
+                cam.frame({board.master - 2, y, board.w - board.master + 4,
+                           board.monitor.y + board.monitor.h - y + 5}, 1920, 1080);
             }
             if (i == 16) {
                 cam.frame({board.master - 4, -4, board.w - board.master + 8, kit.theme.jacks + 6},
@@ -840,12 +868,11 @@ struct Desk : visage::ApplicationWindow {
                 cam.frame({0, board.bed, 9 * board.pitch, board.h - board.bed}, 1920, 1080);
             }
             if (i == 20 || i == 21) {
-                const auto room = std::find_if(board.items.begin(), board.items.end(),
-                                               [](const auto& part) { return part.id == "room"; });
-                const auto& r = room->box;
-                const float span = kit.theme.monitorKeyOffset + kit.theme.monitorSpacing + 30;
-                cam = {r.x + (r.w + kit.theme.monitorSpacing - kit.theme.monitorKeyOffset) / 2 + 3,
-                       r.y + r.h / 2 + 2, 1920 / span};
+                if (i == 20)
+                    apply(readKit(root), false);
+                const auto& mon = board.monitor;
+                cam.frame({mon.x - 6, mon.y - 12, mon.w + 12, mon.h + 17}, 1920, 1080);
+                controls.at("room.mute") = i == 20;
                 controls.at("room.dim") = controls.at("phones.mono") = i == 20;
                 controls.at("room.mono") = i == 21;
             }
@@ -873,6 +900,34 @@ struct Desk : visage::ApplicationWindow {
                 controls["ch3.subA"] = controls["ch3.subB"] = 1;
                 cam = {2 * board.pitch, board.bed + kit.theme.tapeHeight + 18 +
                          kit.theme.travel * .42f, 1920 / (4 * board.pitch)};
+            }
+            if (i == 25 || i == 26) {
+                const bool first = i == 25;
+                paint.names = {{"ch1", "Kick"}, {"ch2", "Snare"}, {"ch3", "Toms"},
+                               {"ch4", "Guitar"}, {"ch17/18", "Keys"}, {"ch19/20", "Room"},
+                               {"ch21/22", "Tracks"}};
+                const float span = first ? 4 * board.pitch + 12 : 3 * board.pitch + kit.theme.returnLane + 5;
+                cam = {first ? 2 * board.pitch : board.master - span / 2 + kit.theme.returnLane + 2,
+                       board.bed + 12, 1920 / span};
+            }
+            if (i == 27) {
+                auto r = board.processor;
+                cam.frame({r.x - 4, r.y - 5, r.w + 8, r.h + 10}, 1920, 1080);
+            }
+            if (i == 28) {
+                const auto& r = board.monitor;
+                cam.frame({board.master - 3, r.y - 12, board.w - board.master + 7, r.h + 16},
+                          1920, 1080);
+            }
+            if (i == 29 || i == 31) {
+                controls.at("room.mute") = i == 29;
+                controls.at("room.mono") = 0;
+                const auto& m = board.monitor;
+                cam.frame({m.x - 6, m.y - 10, m.w + 12, 52}, 1920, 1080);
+            }
+            if (i == 30) {
+                const float span = board.pitch * 7 + 4;
+                cam = {board.master - span / 2 + 2, 77, 1920 / span};
             }
             if (i == 8) {
                 pending = kit.spec;

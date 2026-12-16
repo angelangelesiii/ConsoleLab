@@ -1,4 +1,11 @@
 {
+  "tape": {
+    "file": "art/tape.png",
+    "frames": 1,
+    "width": 32,
+    "x": 0,
+    "y": 0
+  },
   "freq": {
     "file": "art/freq.png",
     "frames": 64,
@@ -213,6 +220,13 @@
     "file": "art/redLed.png",
     "frames": 1,
     "width": 11,
+    "x": 0,
+    "y": 0
+  },
+  "smallMuteLit": {
+    "file": "art/smallMuteLit.png",
+    "frames": 1,
+    "width": 21,
     "x": 0,
     "y": 0
   },

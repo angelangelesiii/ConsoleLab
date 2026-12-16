@@ -43,13 +43,9 @@ Layout compose(const Spec& s, const Theme& t) {
         add(Part::Fader, center, (top + end) / 2, faderCapWidth, t.travel, id + ".level",
             label, skin, initial, unity);
     };
-    auto tape = [&](float x, float width, const string& id, const string& name) {
-        l.columns.push_back(x);
-        add(Part::Tape, x + width / 2, l.bed + 2 + t.tapeHeight / 2, width - 3.4f, t.tapeHeight, id, name);
-    };
     auto fader = [&](float x, float width, float axis, const string& id, const string& name,
                      const string& skin, float initial) {
-        tape(x, width, id, name);
+        l.columns.push_back(x);
         track(x + width * axis, id, name, skin, initial);
         text(name, x + width / 2, end + 17, width - 2, name.size() > 3 ? 4.4f : 5.4f);
     };
@@ -133,6 +129,11 @@ Layout compose(const Spec& s, const Theme& t) {
             knob(id + ".pan", pair ? "BAL" : "PAN", "pan", cx, pan, .5f, .5f);
             key(id + ".mute", "MUTE", x + p * .42f, mute, 15);
             lamp(id + ".mute", x + p * .78f, mute, 4.7f);
+            // The paper is shared. Each input still owns its own writing area.
+            const float start = x == 0 ? -t.tapeOverhang : x;
+            const float stop = x + p + (n > s.inputs ? t.tapeOverhang : 0.f);
+            add(Part::Tape, (start + stop) / 2, l.bed + 2 + t.tapeHeight / 2, stop - start,
+                t.tapeHeight, id, number);
             fader(x, p, t.faderX, id, number, "channelFader", .52f + .047f * ((n * 3) % 7));
             key(id + ".polarity", "POLARITY", right, top + .09f * t.travel);
             line(right, top + .21f * t.travel, 11);
@@ -142,13 +143,15 @@ Layout compose(const Spec& s, const Theme& t) {
         }
     }
     l.master = x;
-    // Reserve at least 4.6 mm per printed program, adding columns on short desks.
+    l.tape = {-t.tapeOverhang, l.bed + 2, l.master + 2 * t.tapeOverhang, t.tapeHeight};
     const int programs = int(s.effects.size());
-    const float directoryHeight = fx - sends + 20;
-    const int capacity = int(directoryHeight / 4.6f);
-    const int columns = (programs + capacity - 1) / capacity;
+    const int columns = (programs + 9) / 10;
     const int rows = (programs + columns - 1) / columns;
-    const float columnWidth = 50, directoryWidth = columns * columnWidth;
+    const float monitorTop = sends - 11, monitorHeight = fx + row / 2 - monitorTop;
+    const float stackHeight = t.phonesClearance + t.monitorKeySpacing + 45;
+    const bool stacked = monitorHeight >= stackHeight;
+    const float monitorWidth = t.monitorKeyOffset + 37 + (stacked ? 0 : t.monitorSpacing);
+    const float processorWidth = 90.f;
     const float mainWidth = 60;
     const float minBayWidth = mainWidth + 18.f * std::max(2 * int(s.groups.size()), s.aux + 1);
     const int pairs = int(s.groups.size());
@@ -157,12 +160,13 @@ Layout compose(const Spec& s, const Theme& t) {
     const float pairWidth = 42 + separation;
     const float bankWidth = (pairWidth + t.groupGap) * pairs;
     const float minFaders = t.returnLane + bankWidth + t.mainLane + t.mainGap;
-    const float w = std::max({t.masterWidth, minFaders, minBayWidth, p + 96 + directoryWidth});
+    const float w = std::max({t.masterWidth, minFaders, minBayWidth, p + 96 + monitorWidth,
+                              processorWidth + 8 + columns * 45.f});
     const float mid = x + .5f * w, mainX = x + w - t.mainLane;
     const float firstPair = x + t.returnLane + t.groupGap + (w - minFaders) * .5f;
     l.w = x + w;
     const float bandTop = pan - row * .5f, bandHeight = mute - 8 - bandTop;
-    const float heading = bandTop + bandHeight * .81f;
+    const float heading = l.tape.y + l.tape.h / 2;
     auto muteKey = [&](const string& id, float center) {
         key(id + ".mute", "MUTE", center - 3, mute, 15);
         lamp(id + ".mute", center + 10, mute, 4.7f);
@@ -172,7 +176,8 @@ Layout compose(const Spec& s, const Theme& t) {
         key(id + ".afl", "AFL", right, end - .16f * t.travel);
     };
     const float returnCenter = x + t.returnLane / 2;
-    text("FX RETURN", returnCenter, heading, t.returnLane - 1, 3.7f);
+    text("FX RETURN", returnCenter + t.tapeOverhang / 2, heading,
+         t.returnLane - t.tapeOverhang - 3, 4.7f);
     muteKey("return", returnCenter);
     fader(x, t.returnLane, t.faderX, "return", "FX RTN", "fxFader", unity);
     assignments("return", x + t.returnLane * t.routeX);
@@ -181,9 +186,9 @@ Layout compose(const Spec& s, const Theme& t) {
         const string id = "sub" + s.groups[i], name = "SUB " + groupPair(i);
         const float bx = firstPair + i * (pairWidth + t.groupGap);
         const float center = bx + pairWidth / 2, keys = bx + pairWidth - 8;
-        text(name, center, heading, pairWidth - 2, 4.25f);
+        text(name, center, heading, pairWidth - 2, 5.7f);
         muteKey(id, center);
-        tape(bx, pairWidth, id, name);
+        l.columns.push_back(bx);
         for (int side : {0, 1}) {
             const float axis = bx + 13 + side * separation;
             const string channel = num(2 * i + side + 1) + (side ? " R" : " L");
@@ -194,7 +199,7 @@ Layout compose(const Spec& s, const Theme& t) {
         aflKey(id, keys);
     }
     const float mainCenter = mainX + t.mainLane / 2;
-    text("MAIN L/R", mainCenter, heading, t.mainLane - 1, 3.7f);
+    text("MAIN L/R", mainCenter, heading, t.mainLane - 1, 5.f);
     muteKey("main", mainCenter);
     fader(mainX, t.mainLane, .5f, "main", "MAIN", "masterFader", unity);
     const float lineWidth = w - mainWidth;
@@ -243,39 +248,81 @@ Layout compose(const Spec& s, const Theme& t) {
     const float monitorX = x + .744f * w;
     add(Part::Meter, monitorX, masterTop + 38, std::min(w * .43f, 82.f), 95, "meter", "");
     const float module = std::max(masterTop + 89.f, sends - 91.f - padRow);
-    const float knobY = module + 55;
-    line(mid, module, w - 6);
-    text("STEREO EFFECTS", graphic, module + 7, w * .46f, 3.5f);
-    add(Part::Display, graphic, module + 22, 28, 18, "display", "");
-    knob("fx.select", "SELECT", "fx", graphic - t.fxSpacing / 2, knobY, 0);
-    knob("fx.value", "VALUE", "pan", graphic + t.fxSpacing / 2, knobY, .5f, .5f);
-    const float tapX = graphic + 37;
-    key("fx.tap", "TAP", tapX, module + 24, 15);
-    lamp("fx.beat", tapX, module + 14, 4.5f);
-    text("TEMPO", tapX, module + 32, 19, t.legend);
-    // Balance the two knobs and their left-hand switches beneath the meters.
-    const float roomX = monitorX - (t.monitorSpacing - t.monitorKeyOffset) / 2 - 2;
-    const float phonesX = roomX + t.monitorSpacing;
-    socket("trs", phonesX, knobY - t.phonesClearance, "phones.jack");
-    add(Part::Symbol, phonesX - 15, knobY - t.phonesClearance, 9, 9, "headphones", "");
-    knob("room", "CONTROL ROOM", "pan", roomX, knobY, .48f);
-    knob("phones", "PHONES", "pan", phonesX, knobY, .4f);
-    key("room.dim", "DIM", roomX - t.monitorKeyOffset, knobY - t.monitorKeySpacing / 2);
-    key("room.mono", "MONO", roomX - t.monitorKeyOffset, knobY + t.monitorKeySpacing / 2);
-    key("phones.mono", "MONO", phonesX - t.monitorKeyOffset, knobY);
-    const float mx = x + p, listX = l.w - directoryWidth, mw = listX - mx;
+    // One painted effects panel. Its directory grows horizontally with the program count.
+    const float panelBottom = sends - 20;
+    l.processor = {x + 3, module, w - 6, panelBottom - module};
+    const float panelH = l.processor.h;
+    const float split = x + processorWidth;
+    l.directory = {split, module, l.processor.x + l.processor.w - split, panelH};
+    const float directoryWidth = l.directory.w - 2;
+    const float columnWidth = directoryWidth / columns;
+    const float fxCenter = x + processorWidth * .55f - t.fxShift;
+    auto rule = [&](float cx, float cy, float width, float height, const string& skin) {
+        add(Part::Line, cx, cy, width, height, "", "", skin);
+    };
+    auto title = [&](const string& name, float cx, float width, float gap) {
+        add(Part::Text, cx, module + 7, gap, 4.15f, "", name, "fxInk");
+        for (int side : {-1, 1})
+            rule(cx + side * (width + gap) / 4, module + 7, (width - gap) / 2, .65f, "accent");
+    };
+    title("STEREO EFFECTS", (x + 3 + split) / 2, processorWidth - 13, 41);
+    title("PROGRAMS", split + directoryWidth / 2, directoryWidth - 8, 31);
+    const float knobY = module + panelH * .575f;
+    add(Part::Display, fxCenter, module + 22, 28, 18, "display", "");
+    knob("fx.select", "SELECT", "fx", fxCenter - t.fxSpacing / 2, knobY, 0);
+    knob("fx.value", "VALUE", "pan", fxCenter + t.fxSpacing / 2, knobY, .5f, .5f);
+    const float tapX = fxCenter + 30;
+    key("fx.tap", "TAP", tapX, module + 22, 15);
+    lamp("fx.beat", tapX, module + 14.25f, 4.5f);
+    add(Part::Text, tapX, module + 29.6f, 19, t.legend, "", "TEMPO", "fxInk");
+    const float credit = panelBottom - 8.3f;
+    rule(x + 46.5f, credit - 6.3f, 75, .32f, "accent");
+    add(Part::Text, x + 19.5f, credit, 21, 3.45f, "", "Effects by", "fxInk");
+    add(Part::Symbol, x + 57, credit, 54, 6.75f, "fx.brand", "Kessler-Vogt Labs");
+    const float listTop = module + 13, listHeight = panelH - 18;
+    const float leading = std::min(9.f, listHeight / rows);
+    for (int i = 0; i < programs; ++i) {
+        const int column = i / rows;
+        const float col = split + columnWidth * column;
+        const float yy = listTop + leading * (i % rows + .5f);
+        if (column && i % rows == 0)
+            rule(col, listTop + listHeight / 2, .32f, listHeight, "accent");
+        add(Part::Text, col + 6, yy, 7, 3.9f, "", (i < 9 ? "0" : "") + num(i + 1), "number");
+        add(Part::Text, col + 10.5f + (columnWidth - 13) / 2, yy, columnWidth - 13,
+            3.85f, "", s.effects[i].name, "program");
+    }
+
+    // The short two-send version puts the monitor stations alongside each other.
+    const float monitorLeft = l.w - monitorWidth;
+    const float monitorCenter = monitorLeft + monitorWidth / 2;
+    l.monitor = {monitorLeft, monitorTop, monitorWidth, monitorHeight};
+    const float roomX = monitorLeft + 16 + t.monitorKeyOffset;
+    const float phonesX = roomX + (stacked ? 0 : t.monitorSpacing);
+    const float phonesY = monitorTop + monitorHeight - 16;
+    const float roomY = stacked ? monitorTop + 6 + t.monitorKeySpacing +
+                                      (monitorHeight - stackHeight) * .18f
+                                : phonesY;
+    const float jackY = phonesY - t.phonesClearance;
+    socket("trs", phonesX, jackY, "phones.jack");
+    add(Part::Symbol, phonesX - 15, jackY, 9, 9, "headphones", "");
+    knob("room", "CONTROL ROOM", "pan", roomX, roomY, .48f);
+    knob("phones", "PHONES", "pan", phonesX, phonesY, .4f);
+    const float switches = roomX - t.monitorKeyOffset;
+    key("room.mute", "MUTE", switches, roomY - t.monitorKeySpacing);
+    lamp("room.mute", switches - 9.65f, roomY - t.monitorKeySpacing, 4.1f);
+    key("room.dim", "DIM", switches, roomY);
+    key("room.mono", "MONO", switches, roomY + t.monitorKeySpacing);
+    key("phones.mono", "MONO", phonesX - t.monitorKeyOffset, phonesY);
+    rule(monitorLeft, sends - 18 + (bandTop - sends + 18) / 2, .48f,
+         bandTop - sends + 18, "divider");
+    if (stacked)
+        line(monitorCenter, (roomY + 15.5f + jackY - 7.2f) / 2, monitorWidth - 9);
+    const float mx = x + p, mw = monitorLeft - mx;
     line(mid, sends - 18, w - 6);
     text("FX RETURN", x + p / 2, sends - 14, p - 1, 2.8f);
     text("OUTPUT MASTERS", mx + mw / 2, sends - 14, mw - 4, 3.15f);
-    text("EFFECTS", listX + directoryWidth / 2, sends - 14, directoryWidth - 4, 3.15f);
+    text("MONITOR", monitorCenter, sends - 14, monitorWidth - 4, 3.4f);
     line(mid, sends - 11, w - 6);
-    const float leading = std::min(6.75f, directoryHeight / rows);
-    for (int i = 0; i < programs; ++i) {
-        float col = listX + columnWidth * (i / rows);
-        float yy = sends - 10 + leading * (i % rows + .5f);
-        add(Part::Text, col + 6, yy, 7, 3.45f, "", (i < 9 ? "0" : "") + num(i + 1), "number");
-        add(Part::Text, col + 29, yy, 37, 3.45f, "", s.effects[i].name, "program");
-    }
     for (int i = 0; i <= s.aux; ++i) {
         float yy = sends + i * row;
         bool effect = i == s.aux;
@@ -295,8 +342,8 @@ Layout compose(const Spec& s, const Theme& t) {
         key(id + ".afl", "AFL", mx + .884f * mw, yy);
     }
     line(mid, bandTop, w - 6);
-    const float logoWidth = std::min({w - 18, 176.f, bandHeight * 6.f});
-    add(Part::Symbol, mid, bandTop + bandHeight * .36f, logoWidth, logoWidth / 12,
+    const float logoWidth = .87f * std::min({w - 18, 176.f, bandHeight * 6.f});
+    add(Part::Symbol, mid, bandTop + bandHeight * .5f, logoWidth, logoWidth / 12,
         "wordmark", boardName);
     line(mid, mute - 8, w - 6);
     return l;

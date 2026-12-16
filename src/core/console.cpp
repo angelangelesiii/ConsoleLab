@@ -135,7 +135,13 @@ Kit readKit(const fs::path& root) {
                value("returnLane", 34, 46),
                value("mainLane", 30, 46),
                value("monitorKeyOffset", 18, 22),
-               value("monitorKeySpacing", 10, 13)};
+               value("monitorKeySpacing", 10, 13),
+               value("fxShift", 4, 10),
+               value("tapeOverhang", 2, 5),
+               color("tapeTint"),
+               color("fxPaint"),
+               color("fxAccent"),
+               color("programPaint")};
     require(k.theme.monitorSpacing - k.theme.monitorKeyOffset >= 18.f,
             "PHONES MONO too close to CONTROL ROOM");
     auto assets = load(root / "assets.json");
@@ -153,8 +159,9 @@ Kit readKit(const fs::path& root) {
     }
     for (auto id : {"xlr",        "trs",     "out",    "lit",    "key",    "off",     "amber",
                     "green",      "clip",    "enamel", "screw",  "walnut", "redLed",  "phantomOn",
-                    "phantomOff", "muteLit", "slider", "prekey", "prelit", "widekey", "widelit",
-                    "meterOff", "meterGreen", "meterAmber", "meterRed"})
+                    "phantomOff", "muteLit", "smallMuteLit", "slider", "prekey", "prelit",
+                    "widekey", "widelit",
+                    "meterOff", "meterGreen", "meterAmber", "meterRed", "tape"})
         require(k.art.at(id).frames == 1, "Expected static art");
     for (auto id : {"gain", "comp", "pan", "freq", "eq", "aux", "fx", "channelFader", "subFader",
                     "forest", "fxFader", "masterFader"}) {

@@ -333,7 +333,7 @@ def make(name, fn, size=26, cells=1):
             )
     cam.data.ortho_scale = size * cells
     scene.render.resolution_x = scene.render.resolution_y = (
-        128 if draft else (512 if name in ("out", "xlr", "trs", "walnut") else 256)
+        128 if draft else (512 if name in ("out", "xlr", "trs", "walnut", "tape") else 256)
     ) * cells
     # AUX is a reserved device name on Windows.
     stem = "aux-knob" if name == "aux" else name
@@ -496,13 +496,80 @@ for name, color in [
 ]:
     make(name, lambda: diode(color, name != "off"), 11)
 
-make("muteLit", lambda: key(True, 15.3, 9.35, finish("ed3827", 0.38, 0, 0.88)), 21)
+for name, w, h in [("muteLit", 15.3, 9.35), ("smallMuteLit", 11, 7)]:
+    make(name, lambda: key(True, w, h, finish("ed3827", 0.38, 0, 0.88)), 21)
 make("phantomOff", lambda: key(False, 11, 7, finish("9e1a1b", 0.48)), 21)
 make("phantomOn", lambda: key(True, 11, 7, finish("fd2d18", 0.34, 0, 1.28)), 21)
 make("redLed", lambda: diode("ff1704", True), 11)
 cam.rotation_euler.x = 0
 cam.location = (0, 0, 500)
 make("walnut", walnut, 64)
+
+
+def tape():
+    """One square field with two torn ends and a flat, repeatable paper center."""
+    from random import Random
+    rng = Random(2442)
+    paper = finish("f4ead1", 0.91, grain=True)
+    nodes = paper.node_tree.nodes
+    link = paper.node_tree.links.new
+    noise = nodes.get("Noise Texture")
+    # Creped backing has fine transverse folds and longer fibers along the roll.
+    coords = nodes.new("ShaderNodeTexCoord")
+    def paper_noise(node, stretch, frequency):
+        vec = nodes.new("ShaderNodeVectorMath")
+        vec.operation = "MULTIPLY"
+        vec.inputs[1].default_value = stretch
+        link(coords.outputs["Generated"], vec.inputs[0])
+        link(vec.outputs["Vector"], node.inputs["Vector"])
+        node.inputs["Scale"].default_value = frequency
+        node.inputs["Detail"].default_value = 3
+        node.inputs["Roughness"].default_value = 0.63
+        return node.outputs["Fac"]
+
+    folds = paper_noise(noise, (2.9, 0.73, 1), 41)
+    fibers = paper_noise(nodes.new("ShaderNodeTexNoise"), (0.58, 3.6, 1), 58)
+    mix = nodes.new("ShaderNodeMixRGB")
+    mix.inputs[0].default_value = 0.46
+    link(folds, mix.inputs[1])
+    link(fibers, mix.inputs[2])
+    bump = nodes.get("Bump")
+    bump.inputs["Distance"].default_value = 0.115
+    bump.inputs["Strength"].default_value = 0.55
+    link(mix.outputs["Color"], bump.inputs["Height"])
+    grain = nodes.new("ShaderNodeValToRGB")
+    dark, light_edge = grain.color_ramp.elements
+    dark.position, dark.color = 0.32, (0.39, 0.315, 0.19, 1)
+    light_edge.position, light_edge.color = 0.68, (1, 0.96, 0.77, 1)
+    link(mix.outputs["Color"], grain.inputs["Fac"])
+    link(grain.outputs["Color"], nodes.get("Principled BSDF").inputs["Base Color"])
+    verts, faces = [], []
+    count = 384
+    for i in range(count + 1):
+        u = i / count
+        y = 21 * (u - 0.5)
+        a = -14 + 1.45 * (u - 0.5) + 0.27 * m.sin(16 * u) + 0.12 * m.sin(51 * u)
+        b = 14 + 1.15 * (u - 0.5) - 0.39 * m.cos(9 * u) + 0.16 * m.sin(33 * u)
+        for edge, side in ((a, -1), (b, 1)):
+            x = edge + rng.uniform(-0.12, 0.12) + rng.uniform(-0.33, 0.33) * rng.random() ** 5
+            z = 0.26 + 0.08 * m.sin(25 * u + side) + rng.uniform(-0.045, 0.045)
+            if side < 0:
+                verts.extend([(x, y, z), (edge + 0.55, y, 0.2), (-10, y, 0.16)])
+            else:
+                verts.extend([(10, y, 0.16), (edge - 0.55, y, 0.2), (x, y, z)])
+        if i:
+            for k in range(5):
+                j = (i - 1) * 6 + k
+                faces.append((j, j + 1, j + 7, j + 6))
+    mesh = bpy.data.meshes.new("Paper")
+    mesh.from_pydata(verts, [], faces)
+    mesh.update()
+    sheet = bpy.data.objects.new("Masking tape", mesh)
+    bpy.context.collection.objects.link(sheet)
+    part(sheet, paper).modifiers.new("Paper thickness", "SOLIDIFY").thickness = 0.1
+
+
+make("tape", tape, 32)
 # Continuous enamel grain, tiled in panel coordinates.
 if not selected or "enamel" in selected:
     paint = finish("bdbdbd", 0.62, grain=True)

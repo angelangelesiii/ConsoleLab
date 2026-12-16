@@ -1,97 +1,95 @@
-# ConsoleLab — UI/UX & Skeuomorphic Rendering Design
+# AM2442 visual standard
 
-> The [interactive console guide](STUDIO.md) describes the current implementation. The earlier design notes below are kept for historical context.
+**The target is a physical teaching console seen from above.** A student should recognize the signal path by row, tell a latched switch from a raised one, and read a fader against its own scale. Keep the slight relief, material variation and warm overhead light visible when zoomed in. At desk scale the repeated rows and activated controls should lead the eye.
 
-## 1. Visual Direction: Tactile Realism Built for Clarity
+![Approved full desk](reference/view1.png)
 
-ConsoleLab bridges two worlds that rarely meet cleanly: the **warm, physical authority of classic pro-audio hardware emulations** (inspired by Arturia, Softube, and Universal Audio) and the **instant readability required by remote teachers over compressed video calls**.
+These are native application captures. Open each PNG at original size when comparing detail. The default values below describe the approved configuration. Read them from [layout.json](../studio/layout.json) and the [generated layout](../src/core/layout.cpp) in code. Retain the proportions through alternate configurations. For changes in a component's actual material, use the [render recipe](GUI_PROTOTYPE_PIPELINE.md).
 
-- **Orthographic Perspective with Subtle 8–10° Front-Overhead 3D Relief:** The desk remains aligned to a strict 2D grid for clean 12/16/24/32-channel scaling and crisp panning/zooming, while every physical knob, fader, switch, and jack is raytraced in 3D CAD with ~9° front-overhead relief so physical height, beveled walls, knurled skirts, and softbox cast shadows read as genuinely touchable 3D hardware.
-- **Materials & Studio Softbox HDRI Lighting:** Calibrated studio softbox lighting casts multi-bounce raytraced ambient occlusion and soft directional shadows across a **cool studio gunmetal & brushed anodized aluminum chassis** (with subtle dark-slate fader bed and machined master contrast framing) flanked by **subtle oiled walnut wood side cheeks**.
-- **Functional Teaching Knob & Fader Color Palette (Chunky ~17.5mm Full-Scale Proportions):**
-  - **Preamp Gain:** Crimson Red
-  - **1-Knob Compressor:** Emerald / Studio Teal
-  - **3-Band EQ:** Sky / Powder Blue
-  - **Aux / Monitor Sends (`MON 1`, `MON 2`, `FX`):** Warm Amber / Tangerine Orange
-  - **Pan / Balance & Master Monitor:** Crisp Ivory White w/ dark pointer
-  - **100mm Sculpted Saddle Faders:** Matte White (`Channels` & `SUB`), Tangerine Orange (`MON 1`, `MON 2`), Crimson Red (`MAIN`)
-- **True-Scale Vector Silkscreen Typography:** All channel numbers, dB fader scales, frequency ticks, and switch legends use crisp geometric sans-serif vector typography locked strictly 1:1 to physical millimeter dimensions (zero font clamping or resizing during zoom).
+## Surface, light and ink
 
----
+| Feature | Standard |
+|---|---|
+| Surface | Finely textured graphite enamel `#39393c`, lighter fader bed `#515155`, dark rail `#242528`. Continuous grain across strip boundaries. Rounded light falloff at the top and bottom suggests a rolled enclosure. |
+| Light | Soft upper-left key, subtle fill, restrained shadows falling to the lower right. Apply the vertical wash once in desk coordinates. With `overhead = 21` the offset is `round(21 × (0.68 − y / height))`. Keep it stationary under pan and zoom. |
+| Edges | 15 mm walnut cheeks, longitudinal grain and dark seams. No ornamental frames around the XLR sockets. |
+| Printing | Warm white `#f4f1e9` with Lato Regular. Nominal legend 2.84 mm, scale 2.24 mm. Draw live text, ticks and symbols at the current scale. Keep HPF and polarity strokes the same ink as other button legends in each state. |
+| Identification | Original [ConsoleLab AM2442 lettering](../studio/AM2442.svg) across the master band. Width is 87% of the minimum of bay width minus 18 mm, 176 mm and six times band height. Preserve the orange accent and breathing room. |
 
-## 2. Raytraced Modular Asset Kit + GPU Compositing Pipeline (`Blender Cycles` + `Visage`)
+Keep all components orthographic. The slight camera elevation in the offline renders reveals the edges of the hardware. Do not introduce perspective convergence, a separate light per channel, broad dark halos, screen-space gradients or floating digital panels. No recording controls, cables, outboard units or persistent toolbar.
 
-To achieve flagship commercial pro-audio photorealism while staying lightweight and 100% data-driven across 12/16/24/32 channels, ConsoleLab uses a **5-layer GPU compositing pipeline** powered by **reproducible Blender Cycles 3D CAD Python scripts** and **GPU-mipmapped sprite atlases** rendered on `Visage` (Direct3D 11 on Windows, Metal on macOS, Vulkan on Linux):
+## Physical grid and color language
 
-| Layer | Rendering Technique | Purpose |
-| :--- | :--- | :--- |
-| **1. Chassis & Side Cheeks** | Cycles-raytraced brushed anodized gunmetal plates, machined strip seams, and beveled oiled walnut wood cheeks | Genuine photographic metallic grain, micro-anisotropy, subtle panel bevels, and natural wood depth |
-| **2. Recessed Wells & Hardware I/O** | Cycles-raytraced 256px Neutrik-style Female/Male XLR sockets, chrome hex-nut TRS jacks, RCA jacks, and matte felt fader slots | True recessed depth, metal threads, screw slots, and contact ambient occlusion |
-| **3. Silkscreen Legends & Scales** | Resolution-independent true-scale vector paths & GPU font atlas | Channel strip dividers, dB scales (`+10` to `-∞`), Hz markings, and switch labels locked 1:1 to physical panel millimeters |
-| **4. Interactive Raytraced Controls** | 64-frame 256px Cycles-raytraced knob rotation atlases + Cycles-raytraced 100mm saddle fader caps & UP/DOWN molded switches | Physically fixed HDRI softbox lighting & cast shadows while knurl flutes and engraved pointer grooves rotate smoothly in true 3D |
-| **5. Emissive Indicators & Overlays** | Cycles-calibrated optical epoxy dome LEDs (`OFF` glossy lens / `ON` white-hot die + soft bloom halo) + stereo LED bar meters | Physically realistic backlit LEDs, metering, and optional Teaching Signal-Flow highlights |
+One design unit is one millimeter. The viewport determines pixels per millimeter. Scale every component, its lettering and its hit area together. The PNG field includes transparent padding and shadow. Never use it as the diameter of a control.
 
----
+| Part | Construction and spacing |
+|---|---|
+| Input bank | 36 mm pitch, 22 mm base row, 81 mm jack region. Every strip knob is centered at half pitch. Use the same lower row origins across mono and stereo templates. |
+| Connectors | Recessed circular XLR with distinct sockets or pins, indexing, shell and metal detail. TRS bore 6.35 mm. Mono has an insert. Stereo has XLR and L (mono) / R. Keep output jacks in the upper bay except PHONES. |
+| Preamp | PAD above GAIN with −20 dB alongside. Put the +48V lamp below GAIN. Compact MIC with MIC/LINE below, red per-channel +48V, HPF symbol with 100Hz below and mono insert bypass. Leave space for the fingers around the grip. |
+| Processing | 15.3 mm scalloped skirts with fully colored sides and raised pointers. COMP to HIGH 26 mm. Group MID FREQ and MID with 5 mm extra separation from the outer bands. Place MID FREQ upper left of its own control. LOW to AUX 1 is 30 mm. |
+| Sends | Position PRE lower right at 85.7% pitch and 39% of a row below the send center. Keep AUX 3–4 fixed PRE. Align return sends and master controls with their input rows. Give FX 6 mm extra separation from PAN/BAL. PAN to MUTE is 26.25 mm. |
+| Keys | Standard 11 × 7 mm, PRE 8.1 × 5.8 mm, wide 15.3 × 9.35 mm. Provide distinct recesses and enough space between adjacent hit areas. |
 
-## 3. Remote-Teaching Camera, Pan/Zoom & Interaction Ergonomics
+![Preamp and both switch states](reference/view10.png)
+![Aligned rotary axes, distinct MID FREQ and offset PRE](reference/view12.png)
 
-Because an instructor may be demonstrating on a 15-inch laptop over Zoom/Meet while managing 24+ strips:
+Use these material inputs in the generator. Lighting, roughness, color management and the final composition change the displayed colors.
 
-### Smooth Motion-Smoothed Free-Space Canvas & Camera Bookmarks
-- **Launch Framing:** Fits the entire `Solis M-24` horizontally on launch so teachers and students see the full desk immediately.
-- **Motion-Smoothed Pan & Zoom:** Mouse wheel zooms smoothly toward the cursor; **middle-mouse drag** (plus `Space` + left-drag fallback) pans with critically-damped inertial smoothing so camera movement over Zoom/OBS is buttery and never janky.
-- **Free-Space Outboard Rack & Interactive Patch Cables:** Users can position 19-inch outboard hardware (e.g., **Aurelia Audio R-200** reverb on the right) anywhere on the studio table and drag realistic catenary TRS cables between console jacks and outboard top-edge patch strips.
-- **One-Click Camera Bookmarks (`1`–`4` hotkeys):**
-  - `1` **Full Desk:** Fits the entire console + master section in view.
-  - `2` **Channel Detail:** Zooms comfortably onto a strip's Preamp, HPF, 1-Knob Comp, and 3-Band EQ.
-  - `3` **Aux & Routing:** Frames the Aux/FX sends, Mute, PFL, Sub/Main assigns, and 100mm faders.
-  - `4` **Master & Outboard:** Focuses on the Master GEQ, Control Room matrix, Main/Aux meters, Main fader, and right-side outboard reverb.
-- **Teaching Visibility Toggles:**
-  - **High-Contrast Legend Boost:** Slightly enlarges/brightens key legends and numeric tooltips for low-bandwidth screen-sharing.
-  - **Live Parameter Readout Pill:** Optional floating readout near the cursor showing exact values while dragging (e.g., `Ch 3 Mid Freq: 1.25 kHz | +3.5 dB`), toggleable off for "blind ear-training" exercises.
+| Rotary use | Selector | Base | Fader use | Selector | Base |
+|---|---|---|---|---|---|
+| GAIN | `gain` | `#9e252d` | Input | `ivory` | `#eee0c0` |
+| COMP | `comp` | `#227677` | FX return | `orange` | `#ce632b` |
+| EQ gain | `eq` | `#31516e` | Subgroups | `blue` | `#426a91` |
+| MID FREQ | `freq` | `#527992` | MAIN | `red` | `#b9372f` |
+| AUX 1–2 | `aux` | `#56694e` | | | |
+| AUX 3–4 | `forest` | `#377158` | | | |
+| FX | `fx` | `#c4551b` | | | |
+| PAN / BAL and light grips | `pan` | `#e4d9c7` | | | |
 
-### Tactile Control Mechanics
-- **Rotary Knobs:** Vertical mouse drag (natural DAW standard); hold `Shift` for fine precision adjustment; double-click snaps cleanly to calibrated center/detent (`0 dB` EQ, center `PAN`, `0 dB` unity fader, `-∞` Aux send).
-- **100mm Faders:** Smooth vertical drag with slight visual/numeric snap around `0 dB` unity; mouse wheel over a hovered fader nudges in fine increments.
-- **Latching Pushbuttons:** Distinct pressed-in depth shift + illuminated status glow (`MUTE` = amber/red warning, `PFL` = bright yellow, `MAIN` / `SUB` = crisp green/white).
+The light grip takes a dark pointer. All other grips take light pointers. The five MID FREQ marks are **100Hz, 300Hz, 1kHz, 3kHz, 8kHz** in equal angular steps with logarithmic interpolation between marks. AUX and FX level scales reach silence, 0 dB at frame 48 toward two o’clock, then +10 dB. Use the model calibration for pointers, marks, reset points and readouts.
 
----
+## Tape and fader bed
 
-## 4. Workspace Layout
+![Continuous masking tape and input legends](reference/view25.png)
 
-The interface maximizes vertical screen space for the orthographic mixer by merging menus into a **modern ~44px rich studio title bar**, keeping transport in a **repositionable always-on-top Floating Transport HUD** (bottom-right default), and opening the **Multitrack Window as a separate native OS window** (draggable to a second monitor).
+- Place one 21 mm textured masking tape strip below MUTE, above the input faders. Extend it 3.5 mm beyond the outer inputs at both ends. Show a torn edge only at each outside end. Repeat the center paper, never the tears. Tint `#fffcf6`.
+- Use Permanent Marker for the felt-tip names, with Shantell Sans fallback. Fit real glyph bounds inside the writing area. Test both ends and wide names at the 12-character limit. Each strip remains editable separately.
+- Keep the FX return, groups and MAIN on printed legends. Leave their fader lanes open without vertical divider lines.
+- Use felt-lined slots and sculpted 12 × 23 mm caps. The thin horizontal index crosses the scale at the actual level. Fader axis is at 40.8% pitch, assignment column at 80.3%. Separate polarity above the assignments and put recessed PFL below a rule and gap.
+- Default travel is 120 mm. At 100 mm the same normalized calibration applies. Read [the shared table](../src/core/console.hpp) from bottom to top.
 
-```text
-+---------------------------------------------------------------------------------------------------+
-| [CL] [File Edit View Console Audio Help] | [Solis M-24|2 Aux] [1 2 3 4] [+Outboard] [Aid] [*] [_][o][X] |
-+---------------------------------------------------------------------------------------------------+
-|  (Motion-Smoothed Pannable & Zoomable Free-Space Studio Canvas)                                   |
-|                                                                                                   |
-|  +---------------------------------------------------------------+   +-------------------------+  |
-|  | [XLR / TRS Top Jack Bay + FX/MON Outs]                        |   | [IN L/R][OUT L/R] Patch |  |
-|  | Ch 1..12 | Ch 13/14..19/20 | 21/22 | OLED FX | 7-GEQ | Meters |===| Aurelia R-200 Reverb    |  |
-|  | (Red Gain, Amber Comp, Blue EQ, Amber Aux, Orange FX, Faders) |   | (Brushed Blue Rack Unit)|  |
-|  +---------------------------------------------------------------+   +-------------------------+  |
-|                                                                                                   |
-|                                               +-------------------------------------------------+ |
-|                                               | :: |< > [] O | 00:42.18 | [||] [LIM ON] [MTRK]  | |
-|                                               +-------------------------------------------------+ |
-+---------------------------------------------------------------------------------------------------+
+| dB | −∞ | −40 | −30 | −20 | −15 | −10 | −6 | −3 | 0 | +3 | +6 | +10 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Travel | 0% | 13% | 23% | 34% | 43% | 52% | 61% | 68.5% | 76% | 83.5% | 91% | 100% |
 
-Separate Pop-Out Native OS Window (Toggled by [Multitrack] on Floating Transport HUD):
-+---------------------------------------------------------------------------------------------------+
-| [Multitrack]  00:42.18  |  Grid: 1/4  |  Zoom                                            [_][o][X]|
-+--------------------+------------------------------------------------------------------------------+
-| Track Headers      |  0:00       0:10       0:20       0:30       0:40       0:50       (Ruler)   |
-|--------------------+------------------------------------------------------------------------------|
-| [|] Kick  [M][S] ->Ch1   |=======[|||||||||||]==========================================|         |
-| [|] Snare [M][S] ->Ch2   |=======[|||||||||||]==========================================|         |
-| [|] Bass  [M][S] ->Ch3   |=========[||||||||||||||||||||]===============================|         |
-+--------------------+------------------------------------------------------------------------------+
-```
+![Output bank showing the printed legends and paired faders](reference/view23.png)
 
-### Key Floating & Secondary Components
-1. **Merged Rich Studio Title/Menu Bar (~44px):** Combines application menu bar (`File | Edit | View | Console | Audio | Help`), Console picker, Zoom presets `1–4`, `+ Add Outboard` button, `Teaching Aids` toggle, `Audio Status` LED, and window controls to maximize mixer height.
-2. **Always-On-Top Floating Transport HUD (Bottom-Right Default):** Repositionable via left drag grip; houses `[|<]`, `[Play/Pause]`, `[Stop]`, `[Loop]`, clickable Timecode/Bars-Beats readout, mini stereo output meter, **Off-Board Safety Limiter** toggle (`ON -1.0 dB`), and the **`Multitrack`** window toggle.
-3. **Separate Native OS Multitrack Window:** Multi-monitor pop-out window featuring Ruler, Grid, Time display, draggable Playhead, waveform tracks, and Track Headers with Color, Name, **`M` (Mute)**, **`S` (Solo)**, and **Console Channel Routing badge** (`-> CH 1`). Strictly **no Record Arm** and **no Input Monitoring**.
-4. **Audio I/O & Routing Patchbay Modal:** Select audio driver/device (WASAPI/CoreAudio/PipeWire/JACK/optional ASIO), buffer size & sample rate, map live physical mic/line inputs to console channels, and assign hardware outputs to `Main L/R`, `Control Room`, `Sub 1–2`, or `Aux 1..N`.
+The nominal 190 mm master bay comprises FX RETURN (34), gap (4), SUB 1-2 (56), gap (4), SUB 3-4 (56), gap (6) and MAIN (30). Each subgroup has two independent caps with a 2 mm edge gap. Keep the shared MUTE, MAIN and AFL obvious. Allow the bay to grow for a larger directory or connector layout. AUX masters are rotaries.
+
+## Effects and monitoring
+
+![Cream processor with burnt orange program directory](reference/view27.png)
+
+Keep the processor and its directory in one painted band. Use warm cream enamel `#cbb687`, dark lettering and orange accents `#d35f1e`. The PROGRAMS field is burnt orange `#bd4c0d` with white rules, heading, numbers and names. Use the original [Kessler-Vogt Labs credit](../studio/kessler-vogt.svg). Preserve the painted section rules.
+
+Center the recessed two-digit red seven-segment program display over SELECT and VALUE. Use 32 mm knob spacing and shift the controls 7 mm left as a group. TAP has its own tempo lamp. SELECT snaps, VALUE stays put and neither gets a floating readout. Generate the directory from the program list, filling down columns with at most ten entries each. Verify the default 01–16 in two columns of eight.
+
+The MONITOR column sits alongside the send masters. Use a stack where it fits and side-by-side stations for shorter configurations. Default knob spacing is 42 mm. Center the PHONES jack 32 mm above its knob, identified by a headphone symbol. Put each switch column 19 mm left of the knob. Stack CONTROL ROOM MUTE, DIM and MONO with 11 mm centers. All three use the **same 11 × 7 mm housing**. PHONES has MONO only.
+
+![Control room mute, dim and mono at matching size](reference/view29.png)
+
+## Light and motion
+
+- Raised neutral caps have visible sidewalls. A latched key sits lower and glows amber internally. Preserve readable ink and restrained spill. MUTE glows red with a brighter separate lamp. Phantom is red even when raised and gains light when active. Do not tint an idle texture as a substitute for the pressed geometry.
+- Use elapsed-time envelopes reaching 90% of the change in 17 ms up / 33 ms down for indicators, 25 / 45 ms for key lighting. Switch logic changes immediately. Do not count frames.
+- Use a beveled smoked meter window with two columns of twelve individually visible rectangular lenses. Keep green signal, amber warning, red peak, a bright core and subdued diffusion. Print 0, −2, −4, −6, −9, −12, −18, −24, −30, −36, −48, −60 dB between columns. Separate PFL and AFL lamps identify the active listen path. Keep metering shared.
+- Keep the seven GEQ tabs narrow, 4.2 × 9.6 mm inside a 6.2 mm slot with 6 mm extension beyond each stop. Show the pushed-in position for MAIN and raised for AUX 1/2.
+
+## Review the result
+
+1. Run [native captures and checks](STUDIO.md#verification) against the stock configuration before and after. Compare the same numbered views at 1920 × 1080, then inspect the 4K desk and a compressed screen share. Check the densest composition and shortest AUX configuration as well.
+2. Compare [1](reference/view1.png) for silhouette and hierarchy, [10](reference/view10.png) for relief and ink, [12](reference/view12.png) for row alignment, [25](reference/view25.png) for paper, [23](reference/view23.png) for fader registration, [27](reference/view27.png) for the directory and [29](reference/view29.png) for monitor sizes. Also inspect generated views 11/17, 18, 26, 28 and 31 for meters, compact layout, right tear and released switches.
+3. Check travel endpoints, unity, pointer centering, clickable edges, PFL separation, lit/unlit contrast, transparent borders and font legibility. Watch panning and zooming for crawling grain, dark mip fringes or neighboring atlas cells. Record meter, zoom and drag throughput against the 60 FPS target.
+4. Compare decoded pixels if uncertain. The initial clean Windows rebuild matched the original full view exactly. Some details differed by one 8-bit level. GPU and renderer variation is possible. Investigate coherent changes to edges, shadows, text or alignment even if a global average is small.
+5. For an intentional redesign, retain before/after evidence and replace only affected reference PNGs with full native captures. Lossless recompression is fine after checking equal dimensions and identical decoded pixels. Keep reference images in documentation only. Never crop, sharpen, recolor or stage a mockup as the baseline.

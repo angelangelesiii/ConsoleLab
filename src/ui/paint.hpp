@@ -20,9 +20,9 @@ struct Sheet {
 struct Paint {
     std::map<string, std::shared_ptr<Sheet>> images;
     std::vector<std::shared_ptr<Sheet>> retired;
-    std::vector<unsigned char> font, marker;
-    std::map<int, visage::Font> fonts, hand;
-    visage::Svg wordmark;
+    std::vector<unsigned char> font, marker, fallbackMarker;
+    std::map<int, visage::Font> fonts, hand, fallbackHand;
+    visage::Svg wordmark, fxBrand;
     Values brightness;
     double lastLight = -1;
     std::map<string, string> names;

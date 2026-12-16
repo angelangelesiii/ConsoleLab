@@ -203,7 +203,8 @@ Snapshot simulate(const Spec& s, const Layout& layout, const Values& v, double t
         measure(id, feed);
         lamp[id] = feed.peak();
     };
-    output("room", read("room.dim") ? amp(-20) : 1.f);
+    const float roomGain = read("room.dim") ? amp(-20) : 1.f;
+    output("room", read("room.mute") ? 0.f : roomGain);
     output("phones", 1.f);
     return out;
 }

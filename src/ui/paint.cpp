@@ -59,7 +59,7 @@ Sheet::Sheet(const Asset& a) : asset(a), stamp(fs::last_write_time(a.path)) {
                     px[0] = px[1] = px[2] = grain > 0 ? 255 : 0;
                     px[3] =
                         static_cast<unsigned char>(std::min(128, std::abs(grain) * (grain > 0 ? 2 : 6)));
-                } else if (px[3] < 240) {
+                } else if (px[3] < 240 && a.path.stem() != "tape") {
                     float edge = clamp(float(std::min({x, y, d - x - 1, d - y - 1})) / (d * .14f));
                     float strength = a.frames == 64 ? .39f : .56f;
                     px[3] = static_cast<unsigned char>(
@@ -92,14 +92,17 @@ void Paint::label(Canvas& c, const string& str, float x, float y, float w, float
     if (size < 2.3f || w <= 0)
         return;
     int key = std::max(3, int(std::round(size)));
-    auto& cache = tape ? hand : fonts;
-    auto& data = tape ? marker : font;
+    const bool measure = tape || (alignLeft && key > 3 && str.size() >= 8);
+    const auto text = measure ? visage::String::convertToUtf32(str) : std::u32string{};
+    const bool fallback = tape && std::any_of(text.begin(), text.end(),
+                                              [](char32_t ch) { return ch > 0x024f; });
+    auto& cache = !tape ? fonts : fallback ? fallbackHand : hand;
+    auto& data = !tape ? font : fallback ? fallbackMarker : marker;
     auto it = cache.find(key);
     if (it == cache.end())
         it = cache.try_emplace(key, float(key), data.data(), int(data.size())).first;
-    if (alignLeft && key > 3 && str.size() >= 8) {
-        // Long program names and sweep labels must stay inside the printed column.
-        const auto text = visage::String::convertToUtf32(str);
+    if (measure) {
+        // Fit the actual marker strokes, including wide letters, to the writing area.
         const float length = it->second.withDpiScale(c.dpiScale()).stringWidth(text);
         if (length > w) {
             key = std::max(3, int(key * w / length));
@@ -255,7 +258,7 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
     lip(l.h, 2, t.bed, 0xff636265);
     lip(l.h + 2, 7, 0xff636265, 0xff121214);
     // A single broad overhead source fixed in the physical plane of the desk.
-    auto surface = [&](float y, float h, unsigned color) {
+    auto surface = [&](float x, float y, float w, float h, unsigned color) {
         auto shade = [&](float yy) {
             int offset = int(std::round(t.wash * (.68f - yy / l.h)));
             unsigned rgb = 0xff000000;
@@ -264,11 +267,20 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
             return rgb;
         };
         c.setColor(visage::Brush::vertical(shade(y), shade(y + h)));
-        c.rectangle(-left * z, (y - top) * z, l.w * z, h * z);
+        c.rectangle((x - left) * z, (y - top) * z, w * z, h * z);
     };
-    surface(0, l.bed, t.panel);
-    surface(l.bed, l.h - l.bed, t.bed);
+    surface(0, 0, l.w, l.bed, t.panel);
+    surface(0, l.bed, l.w, l.h - l.bed, t.bed);
     rect(l.master, 0, l.w - l.master, l.bed, 0x12000000);
+    const auto& panel = l.processor;
+    constexpr unsigned fxInk = 0xff10171d;
+    // The processor is painted on the same enamel, beneath the continuous grain.
+    const auto& directory = l.directory;
+    const float controlsWidth = directory.x - panel.x;
+    surface(panel.x, panel.y, controlsWidth, panel.h, t.fxPaint);
+    rect(panel.x, panel.y, controlsWidth, .85f, t.fxAccent);
+    rect(panel.x, panel.y + panel.h - .85f, controlsWidth, .85f, t.fxAccent);
+    surface(directory.x, directory.y, directory.w, directory.h, t.programPaint);
     // One world-locked surface, continuous across every module.
     c.saveState();
     c.trimClampBounds(-left * z, -top * z, l.w * z, l.h * z);
@@ -296,8 +308,33 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
             image("screw", x, 3.7f, .55f);
     // The console's planes are already ordered. Avoid per-shape overlap searches.
     c.batchInDrawOrder(true);
+    // Clip the center of the Cycles paper tile between the two unique torn ends.
+    // All joins are in desk coordinates, independent of channel pitch or camera.
+    const auto& paper = l.tape;
+    if (left < paper.x + paper.w + 2 && right > paper.x - 2 &&
+        top < paper.y + paper.h + 2 && bottom > paper.y - 1) {
+        const float scale = paper.h / 21.f;
+        const float d = kit.art.at("tape").width * scale;
+        const float cy = paper.y + paper.h / 2;
+        auto piece = [&](float from, float to, float center) {
+            if (to <= left || from >= right)
+                return;
+            c.saveState();
+            c.trimClampBounds((from - left) * z, (cy - d / 2 - top) * z, (to - from) * z, d * z);
+            sprite("tape", center, cy, scale, 0, t.tapeTint);
+            c.restoreState();
+        };
+        const float edge = d * .25f, step = d * .5f;
+        // Allow for the 2 mm of clear backing beyond each tear in the 32 mm tile.
+        const float begin = paper.x - 2 * scale, end = paper.x + paper.w + 2 * scale;
+        piece(begin, begin + edge, begin + d / 2);
+        for (float start = begin + edge; start < end - edge; start += step)
+            piece(start, std::min(start + step, end - edge), start + step / 2);
+        piece(end - edge, end, end - d / 2);
+    }
     // Draw the tick rings as one pass underneath all potentiometers.
-    c.setColor(t.labels);
+    unsigned tickInk = t.labels;
+    c.setColor(tickInk);
     for (const auto& it : l.items) {
         if (it.type != Part::Pot)
             continue;
@@ -305,6 +342,11 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
         if (a > right + 3 || a + w < left - 3 || b > bottom + 3 || b + h < top - 3)
             continue;
         float x = a + w * .5f, y = b + h * .5f, r = w * .5f;
+        const unsigned color = panel.contains(x, y) ? fxInk : t.labels;
+        if (color != tickInk) {
+            tickInk = color;
+            c.setColor(tickInk);
+        }
         int count = it.id == "fx.select" ? int(kit.spec.effects.size()) - 1 : it.skin == "freq" ? 8 : 10;
         const bool send = it.isSend();
         for (int j = 0; j <= count; ++j) {
@@ -331,33 +373,26 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
         switch (it.type) {
         case Part::Tape: {
             bool writing = it.id == editing;
-            rect(a + .15f, b + .34f, w, h, 0x82070102, .24f);
-            c.setColor(visage::Brush::vertical(writing ? 0xffffeab1 : 0xffe9e1ce,
-                                               writing ? 0xfff3d69a : 0xffdbd2be));
-            c.rectangle((a - left) * z, (b - top) * z, w * z, h * z);
-            c.saveState();
-            c.trimClampBounds((a - left) * z, (b - top) * z, w * z, h * z);
-            sprite("enamel", x, y, std::max(w, h) / tile, 0, 0x48ffffff);
-            c.restoreState();
-            rect(a + .12f, b + .1f, w - .24f, .18f, 0x98ffffff);
+            if (writing)
+                rect(a + 2, b + h - .95f, w - 4, .38f, t.fxAccent);
             string name = writing ? draft + "|" : (names.contains(it.id) ? names.at(it.id) : "");
-            ink(name, x, y, w - 1,
-                std::min(std::min(h * .67f, 9.5f), 1.45f * (w - 1) / std::max(1.f, float(name.size()))),
-                0xff222127);
+            ink(name, x, y, w - 5.f, std::min(h * .68f, 11.4f), 0xff222127);
             break;
         }
         case Part::Text:
-            ink(it.label, x, y, w, h, it.skin == "number" ? 0xfff1bd7e : t.labels,
-                it.skin == "program");
+            ink(it.label, x, y, w, h, directory.contains(x, y) ? 0xffffffff :
+                it.skin == "fxInk" ? fxInk : t.labels, it.skin == "program");
             break;
         case Part::Line:
-            rect(a, b, w, std::max(.65f / z, h), 0xb5e9e6da);
+            rect(a, b, std::max(.75f / z, w), std::max(.75f / z, h),
+                 directory.contains(x, y) ? 0xdfffffff :
+                 it.skin == "accent" ? t.fxAccent : 0xb5e9e6da);
             break;
         case Part::Symbol: {
-            if (it.id == "wordmark") {
-                // The SVG keeps its own viewport across camera changes.
-                wordmark.setDimensions(int(std::round(w * z)), int(std::round(h * z)), 1.f);
-                c.svg(wordmark, (a - left) * z, (b - top) * z);
+            if (it.id == "wordmark" || it.id == "fx.brand") {
+                auto& mark = it.id == "wordmark" ? wordmark : fxBrand;
+                mark.setDimensions(int(std::round(w * z)), int(std::round(h * z)), 1.f);
+                c.svg(mark, (a - left) * z, (b - top) * z);
             } else if (it.id == "headphones") {
                 // A vector headband and padded earcups, independent of the font.
                 c.setColor(t.labels);
@@ -437,7 +472,7 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
                 }
             } else if (it.id == "fx.select" || it.id == "fx.value" || it.id == "room" ||
                        it.id == "phones") {
-                ink(title, x, y + 13.3f, 33, t.legend);
+                ink(title, x, y + 13.3f, 33, t.legend, panel.contains(x, y) ? fxInk : t.labels);
             } else {
                 if (!master && !eq)
                     ink(title, x - .339f * p, y - 8.65f, 11.5f, t.legend);
@@ -469,7 +504,7 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
                 image(phantom ? "phantomOff" : it.skin + "key", x, y);
             if (glow > .001f)
                 image(phantom ? "phantomOn"
-                      : mute  ? "muteLit"
+                      : mute  ? (it.skin == "wide" ? "muteLit" : "smallMuteLit")
                               : it.skin + "lit",
                       x, y, 1, 0, alpha(0xffffff, glow));
             const float face = y - (v ? .08f : .4f);
@@ -477,7 +512,8 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
             if (polarity || it.id.ends_with(".cut"))
                 marksToPrint.push_back({x, face, polarity});
             else {
-                const float fit = it.label == "MONO" ? w * .221f : w * 1.33f / float(it.label.size());
+                const bool compactLabel = it.label == "MONO" || (mute && it.skin.empty());
+                const float fit = compactLabel ? w * .221f : w * 1.33f / float(it.label.size());
                 const float fs = std::min(t.legend * 1.08f, fit);
                 ink(it.label, x, face, w * .98f, fs, phantom && !v ? 0xfffff0e0 : buttonInk);
             }

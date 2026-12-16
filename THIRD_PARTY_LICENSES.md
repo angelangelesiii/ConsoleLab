@@ -10,7 +10,8 @@ The active build is defined by the root CMake project. The source, original Cycl
 | [JSON for Modern C++](https://github.com/nlohmann/json/tree/v3.12.0) | Niels Lohmann, v3.12.0. Configuration parser. | MIT |
 | [stb](https://github.com/nothings/stb) | Sean Barrett and contributors, shipped by Visage. Image decoding and atlas utilities. | MIT or public domain |
 | [FreeType](https://freetype.org/) | Font rasterization, 2.14.1. Portions of this software are copyright © The FreeType Project. All rights reserved. | FreeType License |
-| [Shantell Sans](https://github.com/arrowtype/shantell-sans) | Copyright 2022 The Shantell Sans Project Authors. Tape only. Static instance of Google Fonts upright variable font made with fontTools at wght 600, INFM 50, BNCE 12, SPAC 0. [License](docs/Shantell-OFL.txt) | SIL OFL 1.1 |
+| [Permanent Marker](https://github.com/google/fonts/tree/main/apache/permanentmarker) | Copyright 2010 Font Diner, Inc. Unmodified PermanentMarker-Regular.ttf for input labels. [License](docs/PermanentMarker-LICENSE.txt) | Apache-2.0 |
+| [Shantell Sans](https://github.com/arrowtype/shantell-sans) | Copyright 2022 The Shantell Sans Project Authors. Fallback for non-Latin tape labels. Static instance of Google Fonts upright variable font made with fontTools at wght 600, INFM 50, BNCE 12, SPAC 0. [License](docs/Shantell-OFL.txt) | SIL OFL 1.1 |
 | Lato Regular 1.104 | Unmodified font from Visage by tyPoland Lukasz Dziedzic. See [font notice](docs/Lato-OFL.txt). | SIL OFL 1.1 |
 | Droid Sans Mono | Font embedded by Visage. | Apache-2.0 |
 | [Twemoji Mozilla](https://github.com/mozilla/twemoji-colr/blob/master/LICENSE.md) | Linux font embedded by Visage, Mozilla Foundation and Twemoji contributors. Unmodified. | Apache-2.0 code and [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) artwork |

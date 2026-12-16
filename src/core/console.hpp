@@ -42,7 +42,8 @@ struct Theme {
     std::map<string, string> skins;
     float midGap, fxGap, wood, masterWidth, groupGap, mainGap, ledRise, ledFall, keyRise, keyFall;
     float compToHigh, lowToSend, monitorSpacing, phonesClearance, fxSpacing, subFaderGap;
-    float returnLane, mainLane, monitorKeyOffset, monitorKeySpacing;
+    float returnLane, mainLane, monitorKeyOffset, monitorKeySpacing, fxShift, tapeOverhang;
+    unsigned tapeTint, fxPaint, fxAccent, programPaint;
 };
 struct Asset {
     fs::path path;
@@ -77,6 +78,7 @@ struct Strip {
 };
 struct Layout {
     float w{}, h{}, master{}, bed{}, pitch{}, firstSend{};
+    Rect tape, processor, directory, monitor;
     std::vector<float> columns;
     std::vector<Item> items;
     std::vector<Strip> strips;
