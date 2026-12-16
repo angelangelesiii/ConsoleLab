@@ -1,5 +1,7 @@
 # ConsoleLab — Vision & Product Charter
 
+> The [interactive console guide](STUDIO.md) describes the current implementation. The earlier design notes below are kept for historical context.
+
 ## 1. Why ConsoleLab Exists
 
 Teaching how an analog mixing console actually works over a video call is frustrating for both teacher and student:

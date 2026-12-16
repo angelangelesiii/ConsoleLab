@@ -1,5 +1,14 @@
 # ConsoleLab
 
+## ConsoleLab AM2442 interactive teaching prototype
+
+Run `.\run.cmd` on Windows. The console opens with 22 simulated inputs on 17 strips. Drag controls, press **2** to inspect a bank or **F2** to configure the desk. All signal activity is silent.
+
+See the [current build, controls, architecture and rendering guide](docs/STUDIO.md) and [dependency notices](THIRD_PARTY_LICENSES.md). The earlier planning material below is retained as history.
+
+---
+
+
 > **Project Status:** **Phase 0 — Foundation & Planning**  
 > Architecture, console specifications, licensing, and engineering rules are being established prior to implementation.
 

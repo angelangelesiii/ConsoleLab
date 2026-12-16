@@ -1,5 +1,7 @@
 # ConsoleLab — System Architecture & Technical Foundation
 
+> The [interactive console guide](STUDIO.md) describes the current implementation. The earlier design notes below are kept for historical context.
+
 ## 1. Research Findings & Stack Selection Rationale
 
 Before committing to a technology stack, we evaluated open-source DAWs, analog circuit DSP libraries, cross-platform audio I/O layers, and GPU skeuomorphic UI frameworks against ConsoleLab's specific constraints: **free and open source**, **ultra-lean footprint**, **cross-platform (Windows, macOS, Linux)**, **60 FPS skeuomorphic realism**, and **stable real-time audio on student laptops**.

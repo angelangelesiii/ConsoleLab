@@ -1,5 +1,7 @@
 # ConsoleLab — UI/UX & Skeuomorphic Rendering Design
 
+> The [interactive console guide](STUDIO.md) describes the current implementation. The earlier design notes below are kept for historical context.
+
 ## 1. Visual Direction: Tactile Realism Built for Clarity
 
 ConsoleLab bridges two worlds that rarely meet cleanly: the **warm, physical authority of classic pro-audio hardware emulations** (inspired by Arturia, Softube, and Universal Audio) and the **instant readability required by remote teachers over compressed video calls**.

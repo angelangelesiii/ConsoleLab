@@ -1,0 +1,28 @@
+diff --git a/visage_graphics/canvas.h b/visage_graphics/canvas.h
+index fa62afe..577d941 100644
+--- a/visage_graphics/canvas.h
++++ b/visage_graphics/canvas.h
+@@ -456,2 +456,8 @@ namespace visage {
+ 
++    // Scale the destination independently of the cached, native RGBA surface.
++    void sprite(const Image& src, float x, float y, float w, float h) {
++      addShape(ImageWrapper(state_.clamp, state_.brush, state_.x + pixels(x), state_.y + pixels(y),
++                            pixels(w), pixels(h), src, imageAtlas()));
++    }
++
+     template<typename T1, typename T2>
+diff --git a/visage_graphics/shapes.h b/visage_graphics/shapes.h
+index 72703bc..727dfec 100644
+--- a/visage_graphics/shapes.h
++++ b/visage_graphics/shapes.h
+@@ -444,2 +444,10 @@ namespace visage {
+       image_atlas->setImageCoordinates(vertices, packed_image);
++      // Account for the different texture and screen distances at clipped edges.
++      for (int i = 0; i < kVerticesPerQuad; ++i) {
++        auto& v = vertices[i];
++        float dx = std::clamp(v.x, v.clamp_left, v.clamp_right) - v.x;
++        float dy = std::clamp(v.y, v.clamp_top, v.clamp_bottom) - v.y;
++        v.texture_x += dx * (packed_image.w() / width - 1.0f);
++        v.texture_y += dy * (packed_image.h() / height - 1.0f);
++      }
+     }

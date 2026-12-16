@@ -1,5 +1,7 @@
 # ConsoleLab — Console Catalog, Signal Flow & Definition Schema
 
+> The [interactive console guide](STUDIO.md) describes the current implementation. The earlier design notes below are kept for historical context.
+
 ## 1. Clean-Room Naming Philosophy & Working Brand Catalog
 
 To ensure ConsoleLab remains 100% free of third-party trademark, logo, or trade-dress conflicts, every console in ConsoleLab belongs to an **original fictional brand and model line** engineered cleanly from standard analog console topologies and audio engineering principles.

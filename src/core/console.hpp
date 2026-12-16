@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <filesystem>
+#include <map>
+#include <string>
+#include <vector>
+#include <nlohmann/json.hpp>
+
+namespace lab {
+using std::string;
+using Json = nlohmann::json;
+namespace fs = std::filesystem;
+using Values = std::map<string, float>;
+using Counts = std::array<int, 2>;
+struct Program {
+    string name, parameter, unit;
+    float low, high;
+};
+struct Spec {
+    int inputs{}, aux{}, minAux{}, maxAux{};
+    Counts counts{};
+    std::map<int, Counts> presets;
+    std::vector<string> groups;
+    std::vector<int> bands;
+    Json types;
+    std::vector<string> sends;
+    std::vector<int> midHz;
+    std::vector<Program> effects;
+    int program(float v) const { return int(std::round(v * float(effects.size() - 1))); }
+    float snap(float v) const { return program(v) / float(effects.size() - 1); }
+    float frequency(float v) const;
+    string parameter(float selection, float value) const;
+    void validate() const;
+};
+struct Theme {
+    float pitch, row, knob, jacks, travel, panToMute, tapeHeight, knobX, faderX, routeX, legend, scale,
+        wash;
+    unsigned labels, panel, bed, rail;
+    std::map<string, string> skins;
+    float midGap, fxGap, wood, masterWidth, groupGap, mainGap, ledRise, ledFall, keyRise, keyFall;
+    float compToHigh, lowToSend, monitorSpacing, phonesClearance, fxSpacing, subFaderGap;
+};
+struct Asset {
+    fs::path path;
+    int frames;
+    float width, x, y;
+};
+struct Kit {
+    Spec spec;
+    Theme theme;
+    std::map<string, Asset> art;
+};
+Kit readKit(const fs::path& root);
+enum class Part { Pot, Button, Fader, Slider, Tape, Socket, Lamp, Display, Meter, Text, Line, Symbol };
+struct Rect {
+    float x, y, w, h;
+    bool contains(float a, float b) const { return a >= x && a < x + w && b >= y && b < y + h; }
+};
+struct Item {
+    Part type;
+    Rect box;
+    string id, label, skin;
+    float initial = 0, reset = 0;
+    bool active() const { return type <= Part::Slider; }
+    bool isSend() const {
+        return type == Part::Pot && (skin == "aux" || skin == "forest" ||
+                                     (skin == "fx" && id != "fx.select"));
+    }
+};
+struct Strip {
+    string id, number;
+    bool stereo;
+};
+struct Layout {
+    float w{}, h{}, master{}, bed{}, pitch{}, firstSend{};
+    std::vector<float> columns;
+    std::vector<Item> items;
+    std::vector<Strip> strips;
+    Values defaults(bool zero = false) const;
+    int hit(float x, float y) const;
+};
+Layout compose(const Spec&, const Theme&);
+void restore(Values& fresh, const Values& previous);
+struct Snapshot {
+    Values lamps;
+    bool listening = false, afl = false;
+};
+class TapTempo {
+  public:
+    void tap(double seconds);
+    bool lit(double seconds) const;
+
+  private:
+    double last = -1, period = 0;
+    std::array<double, 4> intervals{};
+    int count = 0, next = 0;
+};
+Snapshot simulate(const Spec&, const Layout&, const Values&, double time, const TapTempo& tempo = {});
+// Frame 32 is noon. The clockwise half of the rotary sheet contains 31 steps.
+inline constexpr float sendUnity = .5f + 16.f / 62.f;
+float sendGain(float position);
+inline constexpr std::array<int, 12> meterDb{0, -2, -4, -6, -9, -12, -18, -24, -30, -36, -48, -60};
+int meterSegments(float level);
+inline constexpr float faderCapWidth = 12.f;
+inline constexpr char boardName[] = "ConsoleLab AM2442";
+inline constexpr float geqCapWidth = 4.2f, geqCapHeight = 9.6f, geqSlotWidth = 6.2f, geqOverhang = 6.f;
+constexpr float unity = .76f;
+float db(float v);
+string readout(const Item&, float, const Spec&, const Values&);
+string frequencyLabel(float);
+float approach(float brightness, float target, float elapsedMs, float riseMs, float fallMs);
+inline string num(int i) {
+    return std::to_string(i);
+}
+inline constexpr int padReductionDb = 20;
+inline string padLegend() {
+    return "−" + num(padReductionDb) + " dB";
+}
+inline string groupPair(int index) {
+    return num(2 * index + 1) + "-" + num(2 * index + 2);
+}
+inline string auxName(int a) {
+    return "aux" + num(a + 1);
+}
+inline float clamp(float v) {
+    return std::clamp(v, 0.f, 1.f);
+}
+inline constexpr std::array<float, 12> marks{10, 6, 3, 0, -3, -6, -10, -15, -20, -30, -40, -100};
+inline constexpr std::array<float, 12> positions{1,    .91f, .835f, unity, .685f, .61f,
+                                                 .52f, .43f, .34f,  .23f,  .13f,  0};
+struct Camera {
+    float x = 0, y = 0, z = 1;
+    void frame(Rect r, float width, float height);
+    void zoom(float dx, float dy, float factor);
+};
+} // namespace lab

@@ -1,5 +1,7 @@
 # ConsoleLab — GUI Prototype & Cycles 3D CAD Asset Pipeline
 
+> The [interactive console guide](STUDIO.md) describes the current implementation. The earlier design notes below are kept for historical context.
+
 > **Status:** Active Look-Dev Foundation (`prototypes/gui-spike/`, Zero DSP / Zero Audio Backend)  
 > **Target Console:** **Solis Audio M-24** (`606 mm × 552 mm`, 17 input strips, 4 Auxes + 1 FX = 5 Auxes total, 6 Master faders) + **Aurelia Audio R-200** 1U outboard reverb.
 

@@ -1,0 +1,87 @@
+# ConsoleLab AM2442 teaching desk
+
+The simulator opens directly on the hardware. It is silent and uses deterministic signal envelopes. There is no input device, playback, recording or external audio routing. The previous GUI study in `prototypes/` is independent history.
+
+## Windows quick start
+
+From this worktree run `.\run.cmd` in PowerShell. This uses Git, CMake 3.24 or newer, Ninja, and the x64 C++ toolchain with the Windows SDK. The first build fetches dependencies. Close the running binary before relinking. Use `.\run.cmd --build-only` to skip launching.
+
+You can open `build/ConsoleLab.exe` directly. Keep `Lato-Regular.ttf` beside it and `studio/` in the parent directory or beside the executable. For a development build, leave the original studio folder in place. A startup failure writes `error.txt` in the binary directory.
+
+| Gesture | Result |
+|---|---|
+| Drag up or down | Adjust a knob or move a fader. Shift slows the change. Double-click returns to its calibrated position. |
+| Click a switch | Latch or release. Amber means active. MUTE and +48V use red. |
+| Click tape, type, Enter | Name the strip for the session. Escape cancels. Limit 12 characters. |
+| Wheel, middle drag or Space + drag | Zoom towards the pointer or pan across the surface. |
+| 1, 2, 3, 4 | Full console, four inputs around the last selection, fader bank, master controls. Pan vertically to inspect the rest of a channel. |
+| F2 | Choose input count, stereo composition and aux count. Each pair replaces two mono inputs. Apply or cancel. |
+| T, F5, F11 | Toggle engineering readouts, force a reload, or toggle fullscreen on Windows. Other platforms use maximize and resize. |
+| R, Enter | Restore neutral controls and lower all long faders. Escape cancels. |
+
+## Console definition
+
+`studio/console.json` selects 12, 16, 22, 24 or 32 inputs. Each preset lists mono and stereo counts. The default has 12 mono strips with inserts and five stereo-capable strips ending at 21/22. Every input has a −20 dB PAD ahead of gain, a 100Hz HPF, XLR-only +48V and MIC/LINE. The lit MIC button selects XLR and the raised button selects LINE. On pairs, MIC uses mono PAN and LINE uses stereo BAL. Inserts are normalled through with no external gear. Phantom and insert bypass illustrate switch state without changing level.
+
+All line and main outputs sit in the top bay. Subgroup pairs sit above the AUX and FX jacks, MAIN sits over the control room pair, and the PHONES jack sits directly above its level knob beside CONTROL ROOM below the meters. The send rows below retain level, MUTE and AFL controls.
+
+AUX 1 and 2 start post-fader and have individual PRE switches. AUX 3 and 4 are fixed pre-fader. PRE taps precede mute and fader. The fifth send is always post. Its master feeds a silent built-in effects model with a detented selector and a shared continuous VALUE control. The stereo return has its own fader, MUTE, independent MAIN, 1-2 and 3-4 assignments, AFL and post-return sends to each configured AUX. The post-fader wet signal enters assigned groups before their masters. Only MAIN starts assigned. AUX sends remain independent of assignments and cannot feed FX.
+
+The slashed circle above each input's assignment stack reverses polarity on the whole strip, including both sides of a pair. The simulator sums signed envelopes before measuring magnitudes. Inverting a single isolated signal preserves its indicated level. Cancellation in a mix is illustrative because the prototype has no audio waveforms.
+
+The channel and FX return switches marked 1-2 and 3-4 assign to SUB 1-2 and SUB 3-4. Odd faders control left and even faders control right. Each side has independent gain and a unity double-click reset. Each pair shares one name strip, MUTE, MAIN assignment and stereo AFL. Both the group jacks and AFL follow the two faders even with the pair unassigned from MAIN.
+
+The subgroup list in the definition retains its internal identifiers. Order determines the printed numbers. Each group now has separate .left.level and .right.level control IDs. The subFaderGap layout setting is the edge clearance in millimeters between adjacent 12 mm caps. The AM2442 wordmark uses original vector lettering in studio/AM2442.svg.
+
+Direct MAIN and both subgroup paths sum independently. The seven-band EQ feeds MAIN when the destination button is in and AUX 1/2 when out. Bypass disables its effect in either position. Phones, control room and the stereo meters follow summed input PFL first, then summed output AFL, then MAIN. AFL reflects output processing, level and mute. Listening never changes the program mix. CONTROL ROOM and PHONES each have their own MONO button. It feeds the average of the selected left and right signals to both sides. DIM reduces the control room by 20 dB. These controls follow monitor selection and leave the shared meter readings, routing and other output untouched.
+
+The console definition and layout generate stable control IDs and millimeter geometry. The Visage wrapper dispatches parameter changes and renders snapshots. The headless simulation uses deterministic envelopes, with no real-time audio thread. LED and key brightness follow separate elapsed-time envelopes. Switch logic responds immediately.
+
+The five MID FREQ marks are 100Hz, 300Hz, 1kHz, 3kHz and 8kHz. Each adjacent pair uses logarithmic interpolation across a quarter of the travel. Double-click returns to 1kHz. The red two-digit display centered above SELECT and VALUE indexes the printed directory in console definition order. The directory expands into columns for short desks or long lists. Neither processor knob shows a temporary readout. The effect selector snaps to each program. Changing programs leaves VALUE in its physical position. The first TAP press flashes the amber lamp. Subsequent presses set its repeating beat over 30–300 BPM, averaging up to four nearby intervals. A gap longer than two seconds starts a fresh sequence on the next tap. The lamp illustrates tempo without changing the program number, VALUE or audio. Zeroing the board clears the clock.
+
+AUX and FX send controls use a logarithmic taper from silence through the marked 0 dB position near two o’clock to +10 dB. The mark aligns with rotary frame 48. Masters start at unity. A red indicator under each gain knob mirrors that input’s +48V switch. A left socket marked L (mono) accepts the single line input on stereo strips. The graphic EQ route legend shows the low switch position for MAIN and the raised position for AUX 1/2.
+
+To migrate an earlier definition, combine stereo utility and stereo line counts into a single pair count. The templates now use an insert flag in place of the old source options. Each send entry specifies a fixed pre-fader tap or a switchable post-fader default. Keep the FX row separate. The two-position GEQ destination is independent of bypass.
+
+## Materials and iteration
+
+The shared L/R meter has twelve lenses per side at 0, −2, −4, −6, −9, −12, −18, −24, −30, −36, −48 and −60 dB. PFL and AFL indicators identify the monitored mix. Regenerate its Cycles components with the part names `meterOff`, `meterGreen`, `meterAmber` and `meterRed`.
+
+The GEQ tab base measures 4.2 × 9.6 mm inside a 6.2 mm opening. The well extends 6 mm past the calibrated stops for cap clearance. LED attack and release default to 17 and 33 ms to cover 90% of a change. Key lighting uses 25 and 45 ms. The four settings are editable in the layout file. The tape uses a static marker-style font, documented in the dependency inventory.
+
+`studio/layout.json` controls millimeter dimensions, normalized column positions, lettering, six-digit RGB inks, overhead lighting and interchangeable sprite names. The desk uses a common physical scale, independent of the monitor pixel pitch. Defaults include 36 mm spacing, a 15.3 mm knob skirt, a 6.35 mm phone socket bore, round XLR housings, 12 × 23 mm caps, 21 mm tape and 120 mm travel. The live layout sets center distances in mm with `compToHigh` (26), `lowToSend` (30), `fxSpacing` (32), `monitorSpacing` (34) and `phonesClearance` (32). Set `throw` to 100 for the shorter layout. Tick positions, readouts and the taper use the same normalized calibration table. The bottom stop is silent.
+
+`studio/assets.json` gives each asset a relative file, frame count, square field width and center offsets in millimeters. The field includes shadow padding. A rotary sheet is an 8 × 8 grid with frame 32 at center. Cycles rotates the actual grip and pointer through 270 degrees under fixed lighting. PNGs decode once per change. The renderer computes alpha-weighted mip levels at load time, selects a level for display density and samples it on the GPU via the small Visage sprite patch. The panel and gradient remain fixed to the desk when panning.
+
+Save any of the three JSON files or a referenced PNG. The watcher polls every 250 ms and waits about 320 ms after the latest edit. Valid changes preserve the camera, named tape and surviving control IDs. Invalid edits leave the last working version visible and display a diagnostic. F2 and tape edits are session-only. An explicit on-disk topology change replaces the session layout.
+
+Regenerate selected parts from the worktree root with Blender 5.3 and Cycles. Omit part names to regenerate all parts. Draft output replaces the corresponding final PNG until regenerated.
+
+```sh
+blender -b --factory-startup --python-exit-code 1 -P tools/parts.py -- --draft gain freq
+blender -b --factory-startup --python-exit-code 1 -P tools/parts.py -- gain freq xlr out trs
+```
+
+Draft uses 6 samples and 128 px per cell. Final uses 96 samples, 256 px per rotary frame and 512 px sockets. Rendering automatically selects a supported compute device or uses the CPU.
+
+## Verification
+
+For headless tests with no GPU, window or audio device, use a C++20 toolchain and run
+
+```sh
+cmake -S . -B build-core -DCONSOLE_UI=OFF -DCMAKE_BUILD_TYPE=Release
+cmake --build build-core --config Release
+ctest --test-dir build-core -C Release --output-on-failure
+```
+
+From a built Windows worktree, run these checks with the shipping definitions and a GPU available.
+
+```powershell
+ctest --test-dir build --output-on-failure
+Start-Process ./build/ConsoleLab.exe -ArgumentList '--capture','build/shots' -Wait
+Start-Process ./build/ConsoleLab.exe -ArgumentList '--capture-4k','build/shots' -Wait
+Start-Process ./build/ConsoleLab.exe -ArgumentList '--verify','build/perf' -Wait
+Get-Content build/perf/checks.txt
+```
+
+The `--capture-4k` option saves a 4096 × 3168 full desk as `ConsoleLab-AM2442-4K.png`. The first four numbered PNGs correspond to the camera keys at a fixed simulation time. Views 10 and 19 show the PAD and polarity controls. Views 20 and 21 compare the control room and phones switches. Views 22–24 show the AM2442 branding, paired output faders and input assignments. Views 6 and 12–14 show the effects directory, EQ, monitor controls and return assignments. Views 11 and 17 compare PFL and MAIN metering. View 18 shows the shortest AUX configuration. The timing loop measures windowless 1920 × 1080 throughput including a final readback. CPU submission percentiles exclude that readback. Monitor synchronization and screen-sharing overhead are outside the test.

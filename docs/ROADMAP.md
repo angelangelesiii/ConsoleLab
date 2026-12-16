@@ -1,5 +1,7 @@
 # ConsoleLab — Development Roadmap
 
+> The [interactive console guide](STUDIO.md) describes the current implementation. The earlier design notes below are kept for historical context.
+
 ConsoleLab is built incrementally from the inside out: **deterministic DSP and routing first**, **real-time audio streaming second**, **GPU skeuomorphic UI third**, and **teaching polish last**. Every phase has clear verification gates before moving forward.
 
 ---

@@ -1,0 +1,301 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "console.hpp"
+
+namespace lab {
+Layout compose(const Spec& s, const Theme& t) {
+    s.validate();
+    Layout l;
+    const float p = l.pitch = t.pitch, row = t.row;
+    const float padRow = 13.f, gain = t.jacks + padRow + row * .5f;
+    const float sourceY = gain + row * .91f, filterY = sourceY + 15;
+    const float comp = filterY + row, high = comp + t.compToHigh;
+    const float midStart = high + row + t.midGap, low = midStart + 2 * row + t.midGap;
+    const float sends = low + t.lowToSend, fx = sends + s.aux * row, pan = fx + row + t.fxGap;
+    const float mute = pan + t.panToMute;
+    l.firstSend = sends;
+    l.bed = mute + 7;
+    const float top = l.bed + 4 + t.tapeHeight + 14, end = top + t.travel;
+    l.h = end + 26;
+    auto add = [&](Part kind, float x, float y, float w, float h, string id, string label,
+                   string skin = "", float v = 0, float def = 0) {
+        l.items.push_back({kind, {x - w / 2, y - h / 2, w, h}, id, label, skin, v, def});
+    };
+    auto text = [&](string label, float x, float y, float w, float size) {
+        add(Part::Text, x, y, w, size, "", label);
+    };
+    auto line = [&](float x, float y, float len) { add(Part::Line, x, y, len, .23f, "", ""); };
+    auto knob = [&](string id, string label, string skin, float x, float y, float v, float def = 0) {
+        add(Part::Pot, x, y, t.knob, t.knob, id, label, skin, v, def);
+    };
+    auto key = [&](string id, string label, float x, float y, float w = 11, float v = 0, float def = 0) {
+        string size = w < 9 ? "pre" : w >= 15 ? "wide" : "";
+        float width = size == "wide" ? 15.3f : size == "pre" ? 8.1f : 11.f;
+        float height = size == "wide" ? 9.35f : size == "pre" ? 5.8f : 7.f;
+        add(Part::Button, x, y, width, height, id, label, size, v, def);
+    };
+    auto lamp = [&](string id, float x, float y, float d = 3.5f) { add(Part::Lamp, x, y, d, d, id, ""); };
+    auto socket = [&](string type, float x, float y, string id = "") {
+        bool phone = type == "trs";
+        add(Part::Socket, x, y, phone ? 14.2875f : 24.7f, phone ? 14.2875f : 27.f, id, "", type);
+    };
+    auto track = [&](float center, const string& id, const string& label, const string& skin,
+                     float initial) {
+        add(Part::Fader, center, (top + end) / 2, faderCapWidth, t.travel, id + ".level",
+            label, skin, initial, unity);
+    };
+    auto tape = [&](float x, float width, const string& id, const string& name) {
+        l.columns.push_back(x);
+        add(Part::Tape, x + width / 2, l.bed + 2 + t.tapeHeight / 2, width - 3.4f, t.tapeHeight, id, name);
+    };
+    auto fader = [&](float x, string id, string name, string skin, float initial) {
+        tape(x, p, id, name);
+        track(x + p * t.faderX, id, name, skin, initial);
+        text(name, x + p / 2, end + 17, p - 2, name.size() > 3 ? 4.4f : 5.4f);
+    };
+    auto assignments = [&](const string& id, float right) {
+        key(id + ".main", "MAIN", right, top + .33f * t.travel, 11, 1, 1);
+        float y = top + .45f * t.travel;
+        for (int i = 0; i < int(s.groups.size()); ++i) {
+            key(id + ".sub" + s.groups[i], groupPair(i), right, y);
+            y += .12f * t.travel;
+        }
+    };
+    const char* types[] = {"mono_mic_line", "stereo_line"};
+    int n = 1;
+    float x = 0;
+    for (int k = 0; k < int(s.counts.size()); ++k) {
+        const auto& features = s.types.at(types[k]);
+        for (int i = 0; i < s.counts[k]; ++i, x += p) {
+            bool pair = k > 0;
+            string number = num(n) + (pair ? "/" + num(n + 1) : "");
+            string id = "ch" + number;
+            l.strips.push_back({id, number, pair});
+            n += pair ? 2 : 1;
+            float cx = x + p * t.knobX, right = x + p * t.routeX;
+            socket("xlr", x + p / 2, 18);
+            socket("trs", x + p / 2, 44);
+            socket("trs", x + p / 2, 63);
+            const float labelWidth = p / 2 - 8;
+            text(pair ? "L (mono)" : "LINE", x + (labelWidth + .7f) / 2, 44, labelWidth,
+                 pair ? std::min(t.scale, labelWidth / 4.2f) : t.scale);
+            text(pair ? "R" : "INS", x + 5, 63, 9, t.scale);
+            text(number, x + p / 2, t.jacks - 5, p - 2, 4.3f);
+            line(x + p / 2, t.jacks - 1, p - 2);
+            const float padY = t.jacks + padRow / 2;
+            key(id + ".pad", "PAD", cx, padY);
+            const float labelStart = cx + 7, space = x + p - 1.2f - labelStart;
+            add(Part::Text, labelStart + space / 2, padY, space, std::min(t.legend, space / 3.4f),
+                id + ".padLabel", padLegend());
+            knob(id + ".gain", "GAIN", "gain", cx, gain, .37f + .04f * (n % 5));
+            lamp(id + ".sig", x + p - 4, gain - 4);
+            text("SIG", x + p - 4, gain - 8, 7, t.scale);
+            float leftKey = x + p * .26f, rightKey = x + p * .74f;
+            float mic = pair ? 0.f : 1.f;
+            key(id + ".mic", "MIC", leftKey, sourceY, 11, mic, mic);
+            text("MIC/LINE", leftKey, sourceY + 6.3f, 15, 2.48f);
+            lamp(id + ".phantom", rightKey, gain + 12, 3.65f);
+            key(id + ".phantom", "+48V", rightKey, sourceY);
+            key(id + ".cut", "HPF", leftKey, filterY);
+            text("100Hz", leftKey, filterY + 6.3f, 14, 2.48f);
+            if (features.at("insert")) {
+                key(id + ".insertBypass", "BYP", rightKey, filterY);
+                text("INSERT", rightKey, filterY + 6.3f, 15, 2.48f);
+            }
+            if (features.at("compressor")) {
+                knob(id + ".comp", "COMP", "comp", cx, comp, .18f + .1f * (n % 3));
+                lamp(id + ".gr", x + p - 4, comp - 4);
+                text("GR", x + p - 4, comp - 8, 7, t.scale);
+            } else
+                text("STEREO", x + p / 2, comp, p - 3, 3.2f);
+            line(x + p / 2, (high + comp) * .5f, p - 2);
+            auto eq = features.at("eq");
+            if (eq != "none") {
+                knob(id + ".hi", "HIGH", "eq", cx, high, .5f, .5f);
+                if (eq == "sweep")
+                    knob(id + ".freq", "MID FREQ", "freq", cx, midStart, .5f, .5f);
+                knob(id + ".mid", "MID", "eq", cx, midStart + (eq == "sweep" ? row : .5f * row), .5f,
+                     .5f);
+                knob(id + ".low", "LOW", "eq", cx, low, .5f, .5f);
+            }
+            line(x + p / 2, (low + sends) * .5f, p - 2);
+            for (int a = 0; a < s.aux; ++a) {
+                float y = sends + a * row;
+                string send = id + "." + auxName(a);
+                knob(send, "AUX " + num(a + 1), a < 2 ? "aux" : "forest", cx, y,
+                     .38f + .10f * ((n + a) % 5));
+                if (s.sends[a] == "switch")
+                    key(send + ".pre", "PRE", x + p * .857f, y + row * .39f, 8.1f);
+                else
+                    text("PRE", x + p * .855f, y + 7.5f, 9, t.scale);
+            }
+            knob(id + ".fx", "FX", "fx", cx, fx, n % 6 ? .22f + .08f * (n % 6) : 0.f);
+            knob(id + ".pan", pair ? "BAL" : "PAN", "pan", cx, pan, .5f, .5f);
+            key(id + ".mute", "MUTE", x + p * .42f, mute, 15);
+            lamp(id + ".mute", x + p * .78f, mute, 4.7f);
+            fader(x, id, number, "channelFader", .52f + .047f * ((n * 3) % 7));
+            key(id + ".polarity", "POLARITY", right, top + .09f * t.travel);
+            line(right, top + .21f * t.travel, 11);
+            assignments(id, right);
+            line(right, end - .30f * t.travel, 11);
+            key(id + ".pfl", "PFL", right, end - .16f * t.travel, 10.8f);
+        }
+    }
+    l.master = x;
+    // Reserve at least 4.6 mm per printed program, adding columns on short desks.
+    const int programs = int(s.effects.size());
+    const float directoryHeight = fx - sends + 20;
+    const int capacity = int(directoryHeight / 4.6f);
+    const int columns = (programs + capacity - 1) / capacity;
+    const int rows = (programs + columns - 1) / columns;
+    const float columnWidth = 50, directoryWidth = columns * columnWidth;
+    const float mainWidth = 60;
+    const float minBayWidth = mainWidth + 18.f * std::max(2 * int(s.groups.size()), s.aux + 1);
+    const int pairs = int(s.groups.size());
+    const float separation = faderCapWidth + t.subFaderGap;
+    // Keep the two caps together. Extra panel width belongs between banks.
+    const float pairWidth = 42 + separation;
+    const float bankWidth = (pairWidth + t.groupGap) * pairs;
+    const float minFaders = 2 * p + bankWidth + t.mainGap;
+    const float w = std::max({t.masterWidth, minFaders, minBayWidth, p + 96 + directoryWidth});
+    const float mid = x + .5f * w, mainX = x + w - p;
+    const float firstPair = x + p + t.groupGap + (w - minFaders) * .5f;
+    l.w = x + w;
+    const float bandTop = pan - row * .5f, bandHeight = mute - 8 - bandTop;
+    const float heading = bandTop + bandHeight * .81f;
+    auto muteKey = [&](const string& id, float center) {
+        key(id + ".mute", "MUTE", center - 3, mute, 15);
+        lamp(id + ".mute", center + 10, mute, 4.7f);
+    };
+    auto aflKey = [&](const string& id, float right) {
+        line(right, end - .3f * t.travel, 11);
+        key(id + ".afl", "AFL", right, end - .16f * t.travel);
+    };
+    text("FX RETURN", x + p / 2, heading, p - 1, 3.7f);
+    muteKey("return", x + p / 2);
+    fader(x, "return", "FX RTN", "fxFader", unity);
+    assignments("return", x + p * t.routeX);
+    aflKey("return", x + p * t.routeX);
+    for (int i = 0; i < pairs; ++i) {
+        const string id = "sub" + s.groups[i], name = "SUB " + groupPair(i);
+        const float bx = firstPair + i * (pairWidth + t.groupGap);
+        const float center = bx + pairWidth / 2, keys = bx + pairWidth - 8;
+        text(name, center, heading, pairWidth - 2, 4.25f);
+        muteKey(id, center);
+        tape(bx, pairWidth, id, name);
+        for (int side : {0, 1}) {
+            const float axis = bx + 13 + side * separation;
+            const string channel = num(2 * i + side + 1) + (side ? " R" : " L");
+            track(axis, id + (side ? ".right" : ".left"), "SUB " + channel, "subFader", unity);
+            text(channel, axis, end + 17, separation, 4.5f);
+        }
+        key(id + ".main", "MAIN", keys, top + .20f * t.travel, 11, 1, 1);
+        aflKey(id, keys);
+    }
+    text("MAIN L/R", mainX + p / 2, heading, p - 1, 3.7f);
+    muteKey("main", mainX + p / 2);
+    fader(mainX, "main", "MAIN", "masterFader", unity);
+    const float lineWidth = w - mainWidth;
+    auto port = [&](const string& label, float cx, float cy, bool xlr = false) {
+        socket(xlr ? "out" : "trs", cx, cy);
+        text(label, cx, cy + (xlr ? 17.f : 11.5f), xlr || label.starts_with("C / ROOM") ? 26.f : 17.5f,
+             t.legend);
+    };
+    for (int i = 0; i < pairs; ++i) {
+        const float bay = lineWidth / pairs, center = x + (i + .5f) * bay;
+        text("SUB " + groupPair(i), center, 6, bay - 4, 3.2f);
+        port(num(2 * i + 1) + " L", center - bay * .218f, 19);
+        port(num(2 * i + 2) + " R", center + bay * .218f, 19);
+    }
+    line(x + lineWidth / 2, 36, lineWidth - 6);
+    for (int i = 0; i <= s.aux; ++i) {
+        float cx = x + (i + .5f) * lineWidth / (s.aux + 1);
+        port(i == s.aux ? "FX" : "AUX " + num(i + 1), cx, 51);
+    }
+    for (int i = 0; i < 2; ++i) {
+        float cx = x + lineWidth + (i + .5f) * mainWidth / 2;
+        port(i ? "MAIN R" : "MAIN L", cx, 18, true);
+        port(i ? "C / ROOM R" : "C / ROOM L", cx, 51);
+    }
+    line(mid, t.jacks - 8, w - 6);
+    float graphic = x + .26f * w;
+    const float masterTop = gain - padRow;
+    text("STEREO GRAPHIC EQ", graphic, masterTop - 6, w * .43f, 3.6f);
+    for (int j = 0; j < int(s.bands.size()); ++j) {
+        float xx = x + w * (.081f + .363f * j / float(s.bands.size() - 1));
+        int hz = s.bands[j];
+        string label = hz >= 1000 ? num(hz / 1000) + "k" : num(hz);
+        add(Part::Slider, xx, masterTop + 27, geqSlotWidth + 1, 41, "geq" + num(j), label, "", .5f, .5f);
+        text(label, xx, masterTop + 56, 9, 2.55f);
+    }
+    for (int i : {-1, 0, 1})
+        text(i == 0 ? "0" : i < 0 ? "+15" : "–15", x + w * .031f, masterTop + 27 + i * 20.5f, 9, 2.4f);
+    key("bypass", "BYPASS", x + .14f * w, masterTop + 69, 15);
+    const float routeX = x + .303f * w;
+    key("geq.main", "ROUTE", routeX, masterTop + 69, 15, 1, 1);
+    for (bool in : {true, false}) {
+        const float cy = masterTop + (in ? 65.5f : 72.5f);
+        add(Part::Symbol, routeX + 15, cy, 8, 5, in ? "switch.in" : "switch.out", "");
+        text(in ? "MAIN" : "AUX 1/2", routeX + 27, cy, 15, 2.85f);
+    }
+    const float monitorX = x + .744f * w;
+    add(Part::Meter, monitorX, masterTop + 38, std::min(w * .43f, 82.f), 95, "meter", "");
+    const float module = std::max(masterTop + 89.f, sends - 91.f - padRow);
+    const float knobY = module + 49;
+    line(mid, module, w - 6);
+    text("STEREO EFFECTS", graphic, module + 7, w * .46f, 3.5f);
+    add(Part::Display, graphic, module + 22, 28, 18, "display", "");
+    knob("fx.select", "SELECT", "fx", graphic - t.fxSpacing / 2, knobY, 0);
+    knob("fx.value", "VALUE", "pan", graphic + t.fxSpacing / 2, knobY, .5f, .5f);
+    const float tapX = graphic + 37;
+    key("fx.tap", "TAP", tapX, module + 24, 15);
+    lamp("fx.beat", tapX, module + 14, 4.5f);
+    text("TEMPO", tapX, module + 32, 19, t.legend);
+    const float phonesX = monitorX + t.monitorSpacing / 2;
+    socket("trs", phonesX, knobY - t.phonesClearance, "phones.jack");
+    add(Part::Symbol, phonesX - 15, knobY - t.phonesClearance, 9, 9, "headphones", "");
+    const float roomX = monitorX - t.monitorSpacing / 2;
+    knob("room", "CONTROL ROOM", "pan", roomX, knobY, .48f);
+    knob("phones", "PHONES", "pan", phonesX, knobY, .4f);
+    const float monitorKeys = knobY + 24;
+    key("room.dim", "DIM", roomX - 7.5f, monitorKeys);
+    key("room.mono", "MONO", roomX + 7.5f, monitorKeys);
+    key("phones.mono", "MONO", phonesX, monitorKeys);
+    const float mx = x + p, listX = l.w - directoryWidth, mw = listX - mx;
+    line(mid, sends - 18, w - 6);
+    text("FX RETURN", x + p / 2, sends - 14, p - 1, 2.8f);
+    text("OUTPUT MASTERS", mx + mw / 2, sends - 14, mw - 4, 3.15f);
+    text("EFFECTS", listX + directoryWidth / 2, sends - 14, directoryWidth - 4, 3.15f);
+    line(mid, sends - 11, w - 6);
+    const float leading = std::min(6.75f, directoryHeight / rows);
+    for (int i = 0; i < programs; ++i) {
+        float col = listX + columnWidth * (i / rows);
+        float yy = sends - 10 + leading * (i % rows + .5f);
+        add(Part::Text, col + 6, yy, 7, 3.45f, "", (i < 9 ? "0" : "") + num(i + 1), "number");
+        add(Part::Text, col + 29, yy, 37, 3.45f, "", s.effects[i].name, "program");
+    }
+    for (int i = 0; i <= s.aux; ++i) {
+        float yy = sends + i * row;
+        bool effect = i == s.aux;
+        auto id = effect ? string("fx") : auxName(i);
+        auto name = effect ? string("FX") : "AUX " + num(i + 1);
+        string skin = effect ? "fx" : i < 2 ? "aux" : "forest";
+        if (!effect)
+            knob("return." + id, name, skin, x + p / 2, yy, 0);
+        else
+            line(x + p / 2, yy, p * .5f);
+        if (i)
+            line(x + (p + mw) / 2, yy - row * .5f, p + mw - 6);
+        text(name, mx + .105f * mw, yy, mw * .19f, 3.45f);
+        knob(id + ".level", "", skin, mx + .328f * mw, yy, sendUnity, sendUnity);
+        key(id + ".mute", "MUTE", mx + .592f * mw, yy, 15);
+        lamp(id + ".mute", mx + .721f * mw, yy, 4.5f);
+        key(id + ".afl", "AFL", mx + .884f * mw, yy);
+    }
+    line(mid, bandTop, w - 6);
+    const float logoWidth = std::min({w - 18, 176.f, bandHeight * 6.f});
+    add(Part::Symbol, mid, bandTop + bandHeight * .36f, logoWidth, logoWidth / 12,
+        "wordmark", boardName);
+    line(mid, mute - 8, w - 6);
+    return l;
+}
+} // namespace lab

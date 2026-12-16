@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "core/console.hpp"
+#include <visage/app.h>
+#include <memory>
+
+namespace lab {
+using Canvas = visage::Canvas;
+struct Tile {
+    int size;
+    std::vector<unsigned char> rgba;
+    Tile smaller() const;
+};
+struct Sheet {
+    Asset asset;
+    fs::file_time_type stamp;
+    std::vector<std::vector<Tile>> cells;
+    explicit Sheet(const Asset& a);
+};
+struct Paint {
+    std::map<string, std::shared_ptr<Sheet>> images;
+    std::vector<std::shared_ptr<Sheet>> retired;
+    std::vector<unsigned char> font, marker;
+    std::map<int, visage::Font> fonts, hand;
+    visage::Svg wordmark;
+    Values brightness;
+    double lastLight = -1;
+    std::map<string, string> names;
+    string editing, draft;
+    void load(const Kit&, bool force);
+    void label(Canvas&, const string&, float x, float y, float w, float fs, unsigned color,
+               bool tape = false, bool alignLeft = false);
+    void draw(Canvas&, float width, float height, const Camera&, const Kit&, const Layout&, const Values&,
+              const Snapshot&, double time);
+};
+} // namespace lab
