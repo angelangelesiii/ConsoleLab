@@ -120,18 +120,24 @@ Kit readKit(const fs::path& root) {
                value("fxGap", 4, 12),
                value("wood", 10, 22),
                value("masterWidth", 165, 245),
-               value("groupGap", 6, 16),
-               value("mainGap", 7, 18),
+               value("groupGap", 4, 16),
+               value("mainGap", 6, 18),
                value("ledRise", 1, 150),
                value("ledFall", 1, 200),
                value("keyRise", 1, 150),
                value("keyFall", 1, 200),
                value("compToHigh", 24, 36),
                value("lowToSend", 26, 40),
-               value("monitorSpacing", 30, 46),
+               value("monitorSpacing", 36, 46),
                value("phonesClearance", 28, 36),
                value("fxSpacing", 28, 40),
-               value("subFaderGap", 1, 5)};
+               value("subFaderGap", 1, 5),
+               value("returnLane", 34, 46),
+               value("mainLane", 30, 46),
+               value("monitorKeyOffset", 18, 22),
+               value("monitorKeySpacing", 10, 13)};
+    require(k.theme.monitorSpacing - k.theme.monitorKeyOffset >= 18.f,
+            "PHONES MONO too close to CONTROL ROOM");
     auto assets = load(root / "assets.json");
     for (auto& [name, entry] : assets.items()) {
         auto bytes = entry.at("file").get<string>();

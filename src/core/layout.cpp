@@ -47,10 +47,11 @@ Layout compose(const Spec& s, const Theme& t) {
         l.columns.push_back(x);
         add(Part::Tape, x + width / 2, l.bed + 2 + t.tapeHeight / 2, width - 3.4f, t.tapeHeight, id, name);
     };
-    auto fader = [&](float x, string id, string name, string skin, float initial) {
-        tape(x, p, id, name);
-        track(x + p * t.faderX, id, name, skin, initial);
-        text(name, x + p / 2, end + 17, p - 2, name.size() > 3 ? 4.4f : 5.4f);
+    auto fader = [&](float x, float width, float axis, const string& id, const string& name,
+                     const string& skin, float initial) {
+        tape(x, width, id, name);
+        track(x + width * axis, id, name, skin, initial);
+        text(name, x + width / 2, end + 17, width - 2, name.size() > 3 ? 4.4f : 5.4f);
     };
     auto assignments = [&](const string& id, float right) {
         key(id + ".main", "MAIN", right, top + .33f * t.travel, 11, 1, 1);
@@ -132,7 +133,7 @@ Layout compose(const Spec& s, const Theme& t) {
             knob(id + ".pan", pair ? "BAL" : "PAN", "pan", cx, pan, .5f, .5f);
             key(id + ".mute", "MUTE", x + p * .42f, mute, 15);
             lamp(id + ".mute", x + p * .78f, mute, 4.7f);
-            fader(x, id, number, "channelFader", .52f + .047f * ((n * 3) % 7));
+            fader(x, p, t.faderX, id, number, "channelFader", .52f + .047f * ((n * 3) % 7));
             key(id + ".polarity", "POLARITY", right, top + .09f * t.travel);
             line(right, top + .21f * t.travel, 11);
             assignments(id, right);
@@ -155,10 +156,10 @@ Layout compose(const Spec& s, const Theme& t) {
     // Keep the two caps together. Extra panel width belongs between banks.
     const float pairWidth = 42 + separation;
     const float bankWidth = (pairWidth + t.groupGap) * pairs;
-    const float minFaders = 2 * p + bankWidth + t.mainGap;
+    const float minFaders = t.returnLane + bankWidth + t.mainLane + t.mainGap;
     const float w = std::max({t.masterWidth, minFaders, minBayWidth, p + 96 + directoryWidth});
-    const float mid = x + .5f * w, mainX = x + w - p;
-    const float firstPair = x + p + t.groupGap + (w - minFaders) * .5f;
+    const float mid = x + .5f * w, mainX = x + w - t.mainLane;
+    const float firstPair = x + t.returnLane + t.groupGap + (w - minFaders) * .5f;
     l.w = x + w;
     const float bandTop = pan - row * .5f, bandHeight = mute - 8 - bandTop;
     const float heading = bandTop + bandHeight * .81f;
@@ -170,11 +171,12 @@ Layout compose(const Spec& s, const Theme& t) {
         line(right, end - .3f * t.travel, 11);
         key(id + ".afl", "AFL", right, end - .16f * t.travel);
     };
-    text("FX RETURN", x + p / 2, heading, p - 1, 3.7f);
-    muteKey("return", x + p / 2);
-    fader(x, "return", "FX RTN", "fxFader", unity);
-    assignments("return", x + p * t.routeX);
-    aflKey("return", x + p * t.routeX);
+    const float returnCenter = x + t.returnLane / 2;
+    text("FX RETURN", returnCenter, heading, t.returnLane - 1, 3.7f);
+    muteKey("return", returnCenter);
+    fader(x, t.returnLane, t.faderX, "return", "FX RTN", "fxFader", unity);
+    assignments("return", x + t.returnLane * t.routeX);
+    aflKey("return", x + t.returnLane * t.routeX);
     for (int i = 0; i < pairs; ++i) {
         const string id = "sub" + s.groups[i], name = "SUB " + groupPair(i);
         const float bx = firstPair + i * (pairWidth + t.groupGap);
@@ -191,9 +193,10 @@ Layout compose(const Spec& s, const Theme& t) {
         key(id + ".main", "MAIN", keys, top + .20f * t.travel, 11, 1, 1);
         aflKey(id, keys);
     }
-    text("MAIN L/R", mainX + p / 2, heading, p - 1, 3.7f);
-    muteKey("main", mainX + p / 2);
-    fader(mainX, "main", "MAIN", "masterFader", unity);
+    const float mainCenter = mainX + t.mainLane / 2;
+    text("MAIN L/R", mainCenter, heading, t.mainLane - 1, 3.7f);
+    muteKey("main", mainCenter);
+    fader(mainX, t.mainLane, .5f, "main", "MAIN", "masterFader", unity);
     const float lineWidth = w - mainWidth;
     auto port = [&](const string& label, float cx, float cy, bool xlr = false) {
         socket(xlr ? "out" : "trs", cx, cy);
@@ -240,7 +243,7 @@ Layout compose(const Spec& s, const Theme& t) {
     const float monitorX = x + .744f * w;
     add(Part::Meter, monitorX, masterTop + 38, std::min(w * .43f, 82.f), 95, "meter", "");
     const float module = std::max(masterTop + 89.f, sends - 91.f - padRow);
-    const float knobY = module + 49;
+    const float knobY = module + 55;
     line(mid, module, w - 6);
     text("STEREO EFFECTS", graphic, module + 7, w * .46f, 3.5f);
     add(Part::Display, graphic, module + 22, 28, 18, "display", "");
@@ -250,16 +253,16 @@ Layout compose(const Spec& s, const Theme& t) {
     key("fx.tap", "TAP", tapX, module + 24, 15);
     lamp("fx.beat", tapX, module + 14, 4.5f);
     text("TEMPO", tapX, module + 32, 19, t.legend);
-    const float phonesX = monitorX + t.monitorSpacing / 2;
+    // Balance the two knobs and their left-hand switches beneath the meters.
+    const float roomX = monitorX - (t.monitorSpacing - t.monitorKeyOffset) / 2 - 2;
+    const float phonesX = roomX + t.monitorSpacing;
     socket("trs", phonesX, knobY - t.phonesClearance, "phones.jack");
     add(Part::Symbol, phonesX - 15, knobY - t.phonesClearance, 9, 9, "headphones", "");
-    const float roomX = monitorX - t.monitorSpacing / 2;
     knob("room", "CONTROL ROOM", "pan", roomX, knobY, .48f);
     knob("phones", "PHONES", "pan", phonesX, knobY, .4f);
-    const float monitorKeys = knobY + 24;
-    key("room.dim", "DIM", roomX - 7.5f, monitorKeys);
-    key("room.mono", "MONO", roomX + 7.5f, monitorKeys);
-    key("phones.mono", "MONO", phonesX, monitorKeys);
+    key("room.dim", "DIM", roomX - t.monitorKeyOffset, knobY - t.monitorKeySpacing / 2);
+    key("room.mono", "MONO", roomX - t.monitorKeyOffset, knobY + t.monitorKeySpacing / 2);
+    key("phones.mono", "MONO", phonesX - t.monitorKeyOffset, knobY);
     const float mx = x + p, listX = l.w - directoryWidth, mw = listX - mx;
     line(mid, sends - 18, w - 6);
     text("FX RETURN", x + p / 2, sends - 14, p - 1, 2.8f);

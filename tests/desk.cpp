@@ -36,10 +36,20 @@ void checkMaster(const Layout& board, const Spec& spec, const Theme& theme) {
               near(x("fx.tap"), x("fx.beat")), "Tap control clearance");
     check(x("headphones") < box("phones.jack").x &&
               y("switch.in") < y("switch.out"), "Connector and routing symbols");
-    check(near(x("phones.mono"), x("phones")) &&
-              near((x("room.dim") + x("room.mono")) / 2, x("room")) &&
-              near(y("room.dim"), y("phones.mono")) &&
-              y("phones.mono") + 4 < board.firstSend - 18, "Monitor key placement");
+    check(near(x("room.dim"), x("room.mono")) &&
+              near(x("room") - x("room.dim"), theme.monitorKeyOffset) &&
+              near((y("room.mono") + y("room.dim")) / 2, y("room")) &&
+              near(y("room.mono") - y("room.dim"), theme.monitorKeySpacing),
+          "DIM over MONO left of CONTROL ROOM");
+    check(near(x("phones") - x("phones.mono"), theme.monitorKeyOffset) &&
+              near(y("phones.mono"), y("phones")) &&
+              box("phones.mono").x > box("room").x + box("room").w + 3 &&
+              box("phones.mono").x + box("phones.mono").w + 3 < box("phones").x,
+          "PHONES MONO left of its knob and clear of both scales");
+    check(near(box("return").w, theme.returnLane - 3.4f) &&
+              near(box("main").w, theme.mainLane - 3.4f) &&
+              near(x("main.level"), board.w - theme.mainLane / 2) &&
+              near(x("main.level"), x("main")), "Master lane widths and MAIN centering");
     for (const auto& strip : board.strips) {
         const auto& id = strip.id;
         const auto pad = box(id + ".pad");
@@ -295,6 +305,7 @@ int main(int argc, char** argv) {
         check(tempo.lit(5) && !tempo.lit(5.3), "Restart tempo after pause");
         tempo.tap(5.5);
         auto demo = compose(spec, k.theme);
+        check(std::abs(demo.w - demo.master - 190.f) < .001f, "Default compact master bay");
         auto values = demo.defaults();
         check(simulate(spec, demo, values, 6, tempo).lamps.at("fx.beat") == 1 &&
                   simulate(spec, demo, values, 6.2, tempo).lamps.at("fx.beat") == 0,
@@ -313,6 +324,10 @@ int main(int argc, char** argv) {
             theme.compToHigh = 28;
             theme.lowToSend = 27;
             theme.monitorSpacing = 44;
+            theme.monitorKeySpacing = 12;
+            theme.monitorKeyOffset = 21;
+            theme.returnLane = 37;
+            theme.mainLane = 33;
             theme.phonesClearance = 35;
             for (int aux = spec.minAux; aux <= spec.maxAux; ++aux) {
                 custom.aux = aux;

@@ -42,6 +42,7 @@ struct Theme {
     std::map<string, string> skins;
     float midGap, fxGap, wood, masterWidth, groupGap, mainGap, ledRise, ledFall, keyRise, keyFall;
     float compToHigh, lowToSend, monitorSpacing, phonesClearance, fxSpacing, subFaderGap;
+    float returnLane, mainLane, monitorKeyOffset, monitorKeySpacing;
 };
 struct Asset {
     fs::path path;

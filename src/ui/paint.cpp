@@ -288,12 +288,12 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
     }
     rect(l.master - .45f, 0, .9f, l.h, 0xff16171b);
     for (float x : l.columns) {
-        if (x > right || x + p < left)
-            continue;
-        image("screw", x + 3.2f, l.h - 5, .55f);
-        if (x == 0 || x + p >= l.w - .1f)
-            image("screw", x == 0 ? 3.2f : x + p - 3.2f, 3.7f, .55f);
+        if (x + 3.2f >= left - 3 && x + 3.2f <= right + 3)
+            image("screw", x + 3.2f, l.h - 5, .55f);
     }
+    for (float x : {3.2f, l.w - 3.2f})
+        if (x >= left - 3 && x <= right + 3)
+            image("screw", x, 3.7f, .55f);
     // The console's planes are already ordered. Avoid per-shape overlap searches.
     c.batchInDrawOrder(true);
     // Draw the tick rings as one pass underneath all potentiometers.

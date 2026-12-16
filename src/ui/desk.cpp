@@ -843,7 +843,9 @@ struct Desk : visage::ApplicationWindow {
                 const auto room = std::find_if(board.items.begin(), board.items.end(),
                                                [](const auto& part) { return part.id == "room"; });
                 const auto& r = room->box;
-                cam = {r.x + (r.w + kit.theme.monitorSpacing) / 2 - 3, r.y + r.h / 2 + 10, 23};
+                const float span = kit.theme.monitorKeyOffset + kit.theme.monitorSpacing + 30;
+                cam = {r.x + (r.w + kit.theme.monitorSpacing - kit.theme.monitorKeyOffset) / 2 + 3,
+                       r.y + r.h / 2 + 2, 1920 / span};
                 controls.at("room.dim") = controls.at("phones.mono") = i == 20;
                 controls.at("room.mono") = i == 21;
             }
