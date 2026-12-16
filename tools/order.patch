@@ -1,0 +1,9 @@
+diff --git a/visage_graphics/canvas.h b/visage_graphics/canvas.h
+--- a/visage_graphics/canvas.h
++++ b/visage_graphics/canvas.h
+@@ -620,2 +620,5 @@
+     ImageAtlas* dataAtlas() { return &data_atlas_; }
++    void batchInDrawOrder(bool enable) {
++      state_.current_region->shape_batcher_.setManualBatching(enable);
++    }
+     GradientAtlas* gradientAtlas() { return &gradient_atlas_; }

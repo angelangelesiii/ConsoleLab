@@ -1,5 +1,7 @@
 # ConsoleLab — Legal, Licensing & Clean-Room Policy
 
+> The [interactive console guide](STUDIO.md) describes the current implementation. The earlier design notes below are kept for historical context.
+
 ## 1. Project License: `GNU GPL-3.0-or-later`
 
 ConsoleLab is dedicated as a **free, open-source educational tool** for teachers and students worldwide. Choosing the **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)** protects that mission in three ways:

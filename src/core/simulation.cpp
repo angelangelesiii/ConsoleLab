@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "console.hpp"
+
+namespace lab {
+namespace {
+// Deterministic envelope model for silent demonstrations, never samples or audio.
+struct Stereo {
+    float l = 0, r = 0;
+    Stereo scaled(float factor) const { return {l * factor, r * factor}; }
+    float peak() const { return std::max(std::abs(l), std::abs(r)); }
+    Stereo mono() const {
+        const float sum = (l + r) * .5f;
+        return {sum, sum};
+    }
+    void add(Stereo b) {
+        l += b.l;
+        r += b.r;
+    }
+};
+float amp(float decibels) {
+    return std::pow(10.f, decibels / 20.f);
+}
+float taper(float v) {
+    return v == 0 ? 0 : amp(db(v));
+}
+float monitorGain(float v) {
+    return 3.162278f * v * std::sqrt(v);
+}
+} // namespace
+
+float sendGain(float position) {
+    // A linear zero at the bottom and exponential rise to +10 dB at full travel.
+    static const float slope = (.5f + std::log10(sendUnity)) / (1 - sendUnity);
+    return (position / sendUnity) * std::pow(10.f, slope * (position - sendUnity));
+}
+
+void TapTempo::tap(double seconds) {
+    double dt = seconds - last;
+    if (last < 0) {
+        last = seconds;
+        return;
+    }
+    if (dt < .2 - 1e-6)
+        return;
+    last = seconds;
+    if (dt > 2 || (period && std::abs(dt - period) > .2 * period)) {
+        count = next = 0;
+        period = 0;
+    }
+    if (dt > 2)
+        return;
+    intervals[next] = dt;
+    next = (next + 1) % int(intervals.size());
+    count = std::min(count + 1, int(intervals.size()));
+    period = 0;
+    for (int i = 0; i < count; ++i)
+        period += intervals[i] / count;
+}
+
+bool TapTempo::lit(double seconds) const {
+    if (last < 0 || seconds < last)
+        return false;
+    double elapsed = seconds - last;
+    return (period ? std::fmod(elapsed + 1e-8, period) : elapsed) < .085;
+}
+
+int meterSegments(float level) {
+    static const auto thresholds = [] {
+        std::array<float, meterDb.size()> result{};
+        std::transform(meterDb.rbegin(), meterDb.rend(), result.begin(),
+                       [](int value) { return amp(float(value)); });
+        return result;
+    }();
+    return int(std::upper_bound(thresholds.begin(), thresholds.end(), level) - thresholds.begin());
+}
+Snapshot simulate(const Spec& s, const Layout& layout, const Values& v, double time, const TapTempo& tempo) {
+    Snapshot out;
+    auto& lamp = out.lamps;
+    lamp["fx.beat"] = tempo.lit(time) ? 1.f : 0.f;
+    std::map<string, Stereo> buses;
+    auto read = [&](const string& key, float fallback = 0.f) {
+        auto it = v.find(key);
+        return it == v.end() ? fallback : it->second;
+    };
+    auto assign = [&](const string& id, Stereo signal) {
+        if (read(id + ".main"))
+            buses["main"].add(signal);
+        for (const auto& g : s.groups)
+            if (read(id + ".sub" + g))
+                buses["sub" + g].add(signal);
+    };
+    int index = 0;
+    Stereo solo;
+    float fx = 0;
+    for (auto& channel : layout.strips) {
+        const auto& id = channel.id;
+        auto get = [&](const string& param, float fallback = 0.f) {
+            return read(id + "." + param, fallback);
+        };
+        const float n = float(++index);
+        const float phase = float(time) * (1.7f + .217f * n) + n * 1.89f;
+        float raw = (.052f + .044f * std::sin(phase)) * amp(get("gain") * 50 - 24);
+        if (get("pad"))
+            raw *= amp(-padReductionDb);
+        const bool stereo = channel.stereo && !get("mic");
+        if (!get("mic"))
+            raw *= .9f;
+        lamp[id + ".sig"] = raw;
+        float comp = get("comp");
+        float reduction = comp * std::max(0.f, 20 * std::log10(.0001f + raw) + 32);
+        lamp[id + ".gr"] = reduction / 12;
+        float tone = (get("low", .5f) - .5f) * 8 +
+                     (get("mid", .5f) - .5f) * (5 + std::log2(s.frequency(get("freq", .5f)) / 250.f)) +
+                     (get("hi", .5f) - .5f) * 6 - 2 * get("cut");
+        float a = raw * amp(tone - reduction + comp * 4);
+        // Keep polarity through all taps and summing stages. Meters read magnitudes.
+        if (get("polarity"))
+            a = -a;
+        Stereo pre{a, stereo ? a * (.75f + .24f * std::cos(phase)) : a};
+        if (get("pfl")) {
+            out.listening = true;
+            solo.add(pre);
+        }
+        Stereo post = pre.scaled(get("mute") ? 0.f : taper(get("level")));
+        for (int i = 0; i < s.aux; ++i) {
+            auto key = auxName(i);
+            Stereo tap = (s.sends[i] == "pre" || get(key + ".pre")) ? pre : post;
+            float mono = (tap.l + tap.r) * .5f * sendGain(get(key));
+            buses[key].add({mono, mono});
+        }
+        fx += sendGain(get("fx")) * (post.l + post.r) * .5f;
+        float pan = get("pan");
+        Stereo mix =
+            stereo ? Stereo{post.l * clamp(2 - 2 * pan), post.r * clamp(2 * pan)}
+                   : Stereo{post.l * std::cos(pan * 1.57079633f), post.r * std::sin(pan * 1.57079633f)};
+        assign(id, mix);
+    }
+    Stereo after;
+    auto measure = [&](const string& id, Stereo signal) {
+        lamp[id + ".l"] = std::abs(signal.l);
+        lamp[id + ".r"] = std::abs(signal.r);
+    };
+    auto listen = [&](const string& id, Stereo signal) {
+        lamp[id + ".sig"] = signal.peak();
+        measure(id, signal);
+        if (read(id + ".afl")) {
+            out.afl = true;
+            after.add(signal);
+        }
+    };
+    auto level = [&](const string& id, bool rotary = false) {
+        float pos = read(id + ".level");
+        return read(id + ".mute") ? 0.f : (rotary ? sendGain(pos) : taper(pos));
+    };
+    fx *= level("fx", true);
+    listen("fx", {fx, fx});
+    // Illustrate a stereo wet return without any audio buffers or feedback to the FX bus.
+    float preset = float(s.program(read("fx.select")));
+    float value = read("fx.value");
+    float wet = fx * (.18f + .42f * value) * (.88f + .12f * std::cos(preset));
+    Stereo ret = Stereo{wet, wet * (.87f + .12f * std::sin(preset + value))}.scaled(level("return"));
+    listen("return", ret);
+    assign("return", ret);
+    for (int a = 0; a < s.aux; ++a) {
+        string id = auxName(a);
+        float amount = (ret.l + ret.r) * .5f * sendGain(read("return." + id));
+        buses[id].add({amount, amount});
+    }
+    for (auto& g : s.groups) {
+        string id = "sub" + g;
+        Stereo sub = buses[id];
+        if (read(id + ".mute"))
+            sub = {};
+        else {
+            sub.l *= taper(read(id + ".left.level"));
+            sub.r *= taper(read(id + ".right.level"));
+        }
+        listen(id, sub);
+        if (read(id + ".main"))
+            buses["main"].add(sub);
+    }
+    float equalizer = 1;
+    if (!read("bypass")) {
+        float sum = 0;
+        for (int i = 0; i < int(s.bands.size()); ++i)
+            sum += read("geq" + num(i)) - .5f;
+        equalizer = amp(30 * sum / float(s.bands.size()));
+    }
+    bool onMain = read("geq.main") != 0;
+    for (int a = 0; a < s.aux; ++a) {
+        string id = auxName(a);
+        float filter = !onMain && a < 2 ? equalizer : 1;
+        listen(id, buses[id].scaled(level(id, true) * filter));
+    }
+    auto main = buses["main"].scaled(level("main") * (onMain ? equalizer : 1.f));
+    listen("main", main);
+    Stereo monitor = out.listening ? solo : out.afl ? after : main;
+    lamp["L"] = std::abs(monitor.l);
+    lamp["R"] = std::abs(monitor.r);
+    auto output = [&](const string& id, float attenuation) {
+        auto feed = read(id + ".mono") ? monitor.mono() : monitor;
+        feed = feed.scaled(monitorGain(read(id)) * attenuation);
+        measure(id, feed);
+        lamp[id] = feed.peak();
+    };
+    const float roomGain = read("room.dim") ? amp(-20) : 1.f;
+    output("room", read("room.mute") ? 0.f : roomGain);
+    output("phones", 1.f);
+    return out;
+}
+} // namespace lab

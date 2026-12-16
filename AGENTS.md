@@ -4,6 +4,16 @@ This document defines the non-negotiable engineering, architectural, licensing, 
 
 ---
 
+## Start here for the AM2442 foundation
+
+Read [Studio](docs/STUDIO.md) and [the current architecture](docs/ARCHITECTURE.md) before changing the desk. For topology and controls read [the definition contract](docs/CONSOLES.md). Before any visual or asset change, read the [visual standard](docs/UI_UX_DESIGN.md) and [Cycles recipe](docs/GUI_PROTOTYPE_PIPELINE.md). Inspect the relevant [native reference PNGs](docs/reference/) at full resolution. Treat `docs/history/` and `prototypes/` as historical context only. Never import their assets, build targets, schemas or layout into the active application.
+
+- Preserve the approved AM2442 unless the user requests a design change. The desk opens directly on the hardware, with 16 mono strips and three stereo pairs, four AUX rows, one built-in FX unit, two split stereo subgroups and MAIN. Keep the silent simulation explicit. Do not add recording, transport, external processors or permanent app chrome by inference.
+- Keep topology in `studio/console.json`, geometry and color in `studio/layout.json`, and export registration in `studio/assets.json`. Use the same millimeter geometry for paint and hits. Retain stable control IDs. Do not fix one camera view with a screen-space offset.
+- Model in `tools/parts.py`. Render drafts in an isolated folder. Ship only final, original components and retain the recipe alongside the result. Never retouch a PNG as the source, bake a whole desk into the runtime or use screenshots as textures.
+- Run the [verification commands](docs/STUDIO.md#verification). Check `desk` and `artwork` headlessly. For UI changes compare affected native captures with the references at full-desk and close-up scales, run the interaction checks, and report timing and any unverified platforms. Show actual screenshots for visual work. Preserve the approved references during comparison.
+- When intentionally revising a standard, update the source, tests, affected guides and relevant reference captures together. Explain what changed and why. Never refresh a baseline solely to make a regression pass.
+
 ## 1. Mission & Non-Negotiables
 
 ConsoleLab is a **free, open-source educational analog mixing console simulator** built for remote audio teachers and students. Every technical decision must serve four priorities in order:
@@ -34,18 +44,18 @@ The real-time audio callback runs on an OS high-priority thread under strict mil
 
 ## 3. Data-Driven Console Discipline
 
-ConsoleLab supports configurable input counts (12, 16, 24, 32), configurable aux counts, and multiple console families.
+ConsoleLab supports configurable input counts (12, 16, 22, 24, 32), configurable aux counts, and multiple console families.
 
 - **Never Hardcode Topology:** Do not hardcode `24` channels, `2` auxes, or fixed strip pixel offsets inside `dsp/` or `ui/` widgets.
 - **Schema-Driven Generation:** Both the compiled DSP routing graph and the orthographic UI surface must be generated from validated Console Definition specs (see [docs/CONSOLES.md](docs/CONSOLES.md)).
-- **Uniform Strip & Bus Templates:** Channel strip types (`mono_mic_line`, `stereo_line`, `stereo_utility`) and buses (`main`, `sub`, `aux`, `fx`, `pfl`) must be composed from reusable, parameterized building blocks rather than copy-pasted per-channel code.
+- **Uniform Strip & Bus Templates:** Channel strip types (`mono_mic_line`, `stereo_line`) and buses (`main`, `sub`, `aux`, `fx`, `pfl`) must be composed from reusable, parameterized building blocks rather than copy-pasted per-channel code.
 
 ---
 
 ## 4. UI & Skeuomorphic Rendering Rules
 
 - **Strict DSP / UI Separation:** The UI never owns audio buffers, DSP filter state, or routing math. The UI only dispatches control changes and renders snapshots/meters.
-- **Raytraced Modular Asset Kit + Crisp Vector Silkscreen:** Use our reproducible Blender Cycles 3D CAD pipeline (`tools/` Python `bpy` scripts) to generate compact, GPU-mipmapped modular sprite atlases (256px 64-frame raytraced knob strips, jacks, fader caps, switches, optical LEDs, brushed gunmetal & walnut surface panels) composited cleanly on the GPU alongside resolution-independent vector silkscreen text and scales (see [docs/UI_UX_DESIGN.md](docs/UI_UX_DESIGN.md)). Keep asset atlases modular and data-driven so 12/16/24/32-channel consoles reuse the same shared component kit without duplicating full-desk bitmaps.
+- **Raytraced Modular Asset Kit + Crisp Vector Silkscreen:** Use our reproducible Blender Cycles 3D CAD pipeline (`tools/` Python `bpy` scripts) to generate compact, mipmapped modular sprite atlases (256px 64-frame raytraced knob strips, jacks, fader caps, switches, optical LEDs, graphite enamel & walnut surface panels) composited cleanly on the GPU alongside resolution-independent vector silkscreen text and scales (see [docs/UI_UX_DESIGN.md](docs/UI_UX_DESIGN.md)). Keep asset atlases modular and data-driven so 12/16/22/24/32-channel consoles reuse the same shared component kit without duplicating full-desk bitmaps.
 - **Video-Call Readability:** Typography and silkscreen markings must maintain high contrast and clean kerning across 100% full-desk views and zoomed-in strip views on 1080p compressed streams.
 - **Thin Internal UI Wrapper:** Keep direct `Visage` calls isolated behind our internal `src/ui/` abstractions so core panels, console layouts, and teaching overlays remain decoupled from third-party API churn.
 
@@ -78,7 +88,7 @@ ConsoleLab is public, open-source software (`GPL-3.0-or-later`). Legal and clean
 
 1. **Documentation-First Changes:** If a change alters DSP topology, Console Definition schemas, threading boundaries, or licensing, update the corresponding document under `docs/` in the same change.
 2. **Headless-First Testing:**
-   - Every DSP processor, analog summing rule, routing truth-table edge case (`MUTE`, `PFL`, `Pre/Post Aux`, `Sub/Main` assign, `LIVE/DAW/MTR` mode), and Console Definition validator must have deterministic unit tests under `tests/`.
+   - Every DSP processor, analog summing rule, routing truth-table edge case (`MUTE`, `PFL`, `Pre/Post Aux`, `Sub/Main` assign, `AFL`, monitor priority), and Console Definition validator must have deterministic unit tests under `tests/`.
    - All core and DSP tests must run headlessly in CI without requiring an audio device or GPU window.
 3. **Source License Headers:** Once implementation begins, every ConsoleLab `.hpp`/`.cpp` file must carry:
    ```cpp

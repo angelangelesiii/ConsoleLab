@@ -4,22 +4,13 @@ Welcome! **ConsoleLab** is a free, open-source educational analog console simula
 
 ---
 
-## Before You Start
+## Before you start
 
-1. Read [AGENTS.md](AGENTS.md) — it contains the mandatory engineering, real-time audio safety, clean-room, and cross-platform rules for both human contributors and AI coding agents.
-2. Read [docs/VISION.md](docs/VISION.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) to understand what ConsoleLab is (and intentionally is *not*).
-3. Check [docs/ROADMAP.md](docs/ROADMAP.md) to see what phase the project is currently in.
+Read [AGENTS.md](AGENTS.md), [Studio](docs/STUDIO.md) and [Architecture](docs/ARCHITECTURE.md). The root CMake build is the AM2442 foundation. Keep the historical experiments independent.
 
----
-
-## Ways to Contribute
-
-- **Audio Educators & Students:** Review console signal-flow behavior in [docs/CONSOLES.md](docs/CONSOLES.md), suggest classroom teaching scenarios, report unintuitive controls, or donate `CC0` / `CC-BY-4.0` practice multitrack stems.
-- **DSP & Audio Engineers:** Implement or refine WDF circuit stages, analog summing behavior, meter ballistics, and headless routing truth-table tests.
-- **Graphics & UI Engineers:** Help craft crisp `Visage` shaders, dynamic shadows, orthographic pan/zoom ergonomics, and legible video-call typography.
-- **Cross-Platform Testers:** Test audio device behavior (WASAPI, CoreAudio, PipeWire, JACK) and GPU rendering across everyday Windows, macOS, and Linux laptops.
-
----
+- For controls and simulation, follow the [routing exercises](docs/CONSOLES.md). Add deterministic tests for changed behavior.
+- For industrial design, compare the [approved native views](docs/UI_UX_DESIGN.md) before editing. Use the [Cycles workflow](docs/GUI_PROTOTYPE_PIPELINE.md) to regenerate only affected components.
+- Run [verification](docs/STUDIO.md#verification). Include the tested configuration, commands, results and remaining gaps. For visual changes show before and after captures from the same camera, including a full desk, plus meter, zoom and drag timings.
 
 ## Pull Request & Compliance Checklist
 

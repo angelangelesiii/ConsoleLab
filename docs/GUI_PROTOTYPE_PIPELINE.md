@@ -1,123 +1,87 @@
-# ConsoleLab — GUI Prototype & Cycles 3D CAD Asset Pipeline
+# Reproduce the AM2442 component kit
 
-> **Status:** Active Look-Dev Foundation (`prototypes/gui-spike/`, Zero DSP / Zero Audio Backend)  
-> **Target Console:** **Solis Audio M-24** (`606 mm × 552 mm`, 17 input strips, 4 Auxes + 1 FX = 5 Auxes total, 6 Master faders) + **Aurelia Audio R-200** 1U outboard reverb.
+[tools/parts.py](../tools/parts.py) is the source scene. It builds original meshes, shaders, camera and lights in an empty Blender session. There is no manual scene setup, imported model, screenshot tracing or post-render painting. The application loads [the final components](../studio/art/) through [assets.json](../studio/assets.json). See [the visual standard](UI_UX_DESIGN.md) for the intended result and material colors.
 
-This document explains **exactly how the ConsoleLab GUI prototype was engineered**, why we pivoted away from pure 2D procedural shaders to a **Blender Cycles 3D CAD modular asset kit + GPU mipmapped atlas compositor**, how to reproduce every asset and build step locally, and what visual gaps remain to be refined before locking the final production UI.
+## Rehearse one change safely
 
----
+Use Blender 5.3 with Cycles (verified with 5.3.1), CMake 3.24+ and the repository root as the working directory. Put `blender` on PATH or substitute its executable. Start with a clean art directory in Git. Check existing changes before overwriting any part.
 
-## 1. Architectural Evolution: Why Procedural 2D Shaders Hit a Ceiling
+The exporter derives its output from **the script's location**. The separator `--` passes the remaining arguments to Python. Selectors are case-sensitive. Omitting names regenerates the entire kit. A misspelled selector can produce no file even with a successful exit. Confirm the new file and its size.
 
-During look-dev, we went through three distinct visual iterations:
-
-1. **Iteration 1 (2D Canvas + Tiled Raster Textures):** Fast to scaffold, but screen-space PNG tiling showed visible seams and texture swimming on zoom, proportions were stretched, and vector circles lacked tactile hardware weight.
-2. **Iteration 2 (Custom Direct3D 11 Procedural PBR Fragment Shaders):** Eliminated tiling seams and achieved exact CAD millimeter spacing, real optical LED bloom, and true-scale typography—**but 2D SDF Blinn-Phong shading hit an unmistakable realism ceiling.** Without real 3D geometry (knob barrel height, 24 vertical grip flutes, horizontal fader finger ridges, recessed metal switch pockets, multi-bounce cast shadows, and subtle camera elevation), controls still read as flat 2D graphics.
-3. **Iteration 3 (Current — Blender Cycles 3D CAD Modular Asset Kit + GPU Mipmapped Atlas Compositing):** Matches how flagship pro-audio UIs achieve touchable 3D-in-2D realism while remaining lightweight and 100% data-driven across 12/16/24/32 channels:
-   - Offline **Blender Cycles** (OptiX GPU raytracing, reproducible Python `bpy` CAD scripts) renders physical millimeter-accurate 3D hardware components once into transparent RGBA sprites with real multi-bounce `Shadow Catcher` alpha shadows.
-   - Runtime **C++20 / Visage** composites those GPU-mipmapped sprites over matte-satin brushed metal surfaces alongside razor-sharp, resolution-independent **true-scale vector silkscreen typography and scales**.
-
----
-
-## 2. Blender Cycles 3D CAD Asset Pipeline (`prototypes/gui-spike/tools/`)
-
-All visual assets are generated reproducibly by open-source Python `bpy` scripts under `prototypes/gui-spike/tools/` using **Blender 5.3+ Cycles** (OptiX GPU acceleration on NVIDIA RTX hardware, with automatic CUDA/HIP/OneAPI/CPU + OpenImageDenoise fallback).
-
-### 2.1 Camera Relief & Studio Lighting Rig
-- **Physical Scale:** `1 Blender unit = 1 millimeter` converted cleanly to meters (`S = 0.001`), ensuring physically accurate bevel radii, shadow falloff, and component proportions.
-- **Camera Angle (`~9°` Front-Overhead Orthographic Relief):** Pure `90°` straight top-down cameras hide knob barrel height, switch travel, and fader thickness. Tilting an orthographic camera **`9°` forward-down** reveals physical cylindrical depth, fluted grip ribs, and recessed switch pockets while preserving a strict distortion-free 2D alignment grid across 24–32 channels.
-- **Matte-Satin Diffused Studio Lighting (Anti-Glare Calibration):**
-  - Uses infinite-distance parallel **`SUN`** lights (`KeySun` upper-left `18°` angular softness, subtle cool `FillSun` right `35°`, gentle top `RimSun` `26°`) plus neutral cool-gray ambient world sky.
-  - Because `SUN` rays are mathematically parallel across the entire scene, **all 64 cells in an `8×8` rotating knob atlas receive 100% identical lighting direction and cast shadow angle** with zero specular hotspot blowout.
-  - Materials are calibrated for **matte-satin studio legibility** (`Roughness 0.44–0.56`, `Coat Weight = 0.0` on polymer/metal) so silkscreen legends remain readable and controls never look like shiny wet plastic.
-- **Cycles `Shadow Catcher` Alpha Baking:** Every interactive sprite sits on a ground plane with `obj.is_shadow_catcher = True` and `scene.render.film_transparent = True`. Cycles bakes the **real multi-bounce ambient occlusion and soft directional cast shadow directly into the PNG alpha channel**, so shadows naturally darken both the brushed metal faceplate and underlying vector silkscreen ticks at runtime.
-
-### 2.2 Single-Pass 64-Frame `256×256` Cylindrical Knob Atlases
-To keep studio lighting physically anchored while knobs rotate (avoiding cheap rotating highlights):
-- `render_cycles_kit.py` models a **cylindrical rotary pot** (`16.2 mm` stepped base flange, straight-sided `~4°` draft 24-flute vertical grip barrel `14.6 → 13.5 mm`, flat chamfered `12.0 mm` satin color cap, and bold inlaid pointer bar continuing down the front chamfer).
-- All **64 rotation angles** (`270°` sweep from 7 o'clock to 5 o'clock) are placed in an **`8×8` orthographic grid** (`28.0 mm` cell pitch so shadows never bleed into neighbors) and rendered in **one single `2048×2048` RGBA Cycles pass** (~32 seconds per color on an RTX 3050 Ti).
-- Generated atlases (`prototypes/gui-spike/assets/cycles/`):
-  - `knob_red_64.png` (`GAIN`)
-  - `knob_teal_64.png` (`COMP`)
-  - `knob_blue_64.png` (`EQ`)
-  - `knob_amber_64.png` (`AUX 1–4`)
-  - `knob_orange_64.png` (`FX` / Aux 5)
-  - `knob_ivory_64.png` (`PAN / BAL / Monitor`)
-  - `knob_silver_64.png` (`Multi-Jog` & `Aurelia R-200`)
-
-### 2.3 Ridged 100mm Faders, Jacks, Switches, LEDs & Panel Surfaces
-Rendered in the same script with matching `9°` relief and `Shadow Catcher` alpha:
-- **Ridged 100mm Concave Saddle Faders (`128×256` RGBA):** Sculpted `11.2 × 23.4 mm` concave finger dish with **5 machined horizontal grip ridges on both upper and lower finger slopes** + inlaid center calibration bar (`fader_white.png`, `fader_amber.png`, `fader_gold.png`, `fader_red.png`).
-- **Hardware I/O (`256×256` RGBA):** 21mm die-cast Female Mic XLR (`xlr_female.png` with latch tab, screws, 3 sockets), Male 3-pin Output XLR (`xlr_male.png` with 3 protruding chrome pins), and satin-chrome 6-sided hex-nut 1/4" TRS jack (`trs_jack.png`).
-- **Molded Tactile Switches (`128×128` RGBA):** Recessed black cutout bezel + raised/depressed polymer keycaps (`switch_up.png`, `switch_down.png`, `switch_rec_up.png`, `switch_rec_lit.png`).
-- **Optical Epoxy Dome LEDs (`128×128` RGBA):** Recessed anodized collar + hemispherical translucent glass dome (`led_{green,red,amber}_{off,on}.png`), paired at runtime with soft radial GPU bloom halos when lit.
-- **Matte-Satin Modular Surface Plates:** Bead-blasted brushed gunmetal (`panel_gunmetal.png`), cool slate fader bed (`panel_fader_slate.png`), satin titanium Master plate (`panel_master_plate.png`), beveled satin oiled walnut cheek (`panel_walnut.png`), and cobalt brushed aluminum (`panel_reverb_cobalt.png`).
-
-### 2.4 Re-Generating the Cycles Asset Kit
-```powershell
-$env:OPTIX_CACHE_PATH = "$env:TEMP\consolelab_optix_cache"
-& "C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" `
-  --background `
-  --python "prototypes/gui-spike/tools/render_cycles_kit.py" `
-  -- "prototypes/gui-spike/assets/cycles"
-```
-*(Optional Stage-1 full-strip macro proof script: `prototypes/gui-spike/tools/render_hero_proof.py`.)*
-
----
-
-## 3. Runtime GPU Compositing & Zero-Stutter Zoom (`Visage` + C++20)
-
-### 3.1 Why Stock `Canvas::image` Needed a Sub-Rect Extension
-In stock `Visage`, `Canvas::image(data, size, x, y, w, h)` keys its internal `ImageAtlas` by `(data, size, w, h)` and runs `stbi_load_from_memory` + `stbir_resize_uint8_srgb` on the CPU whenever `(w, h)` changes—causing repacks and frame drops during smooth mouse-wheel zooming.
-
-To achieve locked **60–144 FPS smooth zoom** with our Cycles sprite atlases:
-1. **Minimal Visage Sub-Rect Patch (`prototypes/gui-spike/cmake/visage_subrect.patch`):** Adds `uv_x, uv_y, uv_w, uv_h` to `ImageWrapper` (`shapes.h`) and `Canvas::imageSubRect(image, x, y, w, h, u0, v0, u1, v1)` (`canvas.h`). This decouples the GPU destination quad size `(w, h)` from the native atlas texture dimensions and allows zero-copy UV slicing of `8×8` 64-frame knob atlases.
-2. **Startup Decode + Premultiplied-Alpha-Aware MIP Pyramid (`src/assets.cpp`):**
-   - Decodes each Cycles PNG **once at startup** via `stb_image.h` into straight RGBA8 (`image.raw = true`, matching Visage's `fs_tinted_texture.sc`).
-   - Builds a 3-level box-filtered MIP chain (`256px` / `128px` / `64px` per knob cell) using alpha-weighted averaging so dark fringes never appear around soft Cycles shadows.
-   - `MipSprite::selectForCellSize()` selects the right MIP level for the current zoom factor, and `drawCyclesKnob()` applies a `0.75 / texSize` half-texel UV inset to eliminate bilinear neighbor bleed between cells.
-
-### 3.2 True-Scale World-Locked Silkscreen Typography
-Early iterations clamped font sizes to a `7.0 px` minimum floor, causing labels to visually balloon and shift relative to buttons when zooming out.
-- `assets.cpp` now caches `Segoe UI` / `Segoe UI Semibold` / `Consolas` (with bundled `Lato` / `DroidSansMono` fallback) at **`0.25 px` continuous granularity from `2.5 px` to `120 px`**.
-- Every silkscreen label in `studio_canvas.cpp` is authored strictly in **millimeters** and rendered at `fontMm * pxPerMm` with zero minimum floor clamp (smoothly fading below `1.8 px`). Text stays 100% glued to the metal faceplate at every zoom level.
-
-### 3.3 Unified Millimeter CAD Layout (`606 mm × 552 mm`, 5-Aux Solis M-24)
-All hit-testing rects, patch jacks, and draw calls derive from one millimeter coordinate table in `src/studio_canvas.cpp` (`kMm = 2.8f`):
-- **17 equal-width (`25.18 mm`) input strips:** `1–12` (Mono Mic/Line w/ Comp & 4-knob sweep-mid EQ), `13/14–19/20` (Stereo Line w/ 3-knob EQ), `21/22` (RCA/3.5mm + Utility module).
-- **5 Auxiliary Sends per strip:** `AUX 1`, `AUX 2`, `AUX 3`, `AUX 4` (Amber) + `FX` / Aux 5 (Orange).
-- **100mm Ridged Fader Bay:** Left-shifted `113 mm` slot with white silkscreen dB ladder (`+10` to `-∞`), `REC` and `MUTE` (+ LED) above, and `MAIN` / `SUB` / `PFL` molded switches stacked cleanly down the right column beside the lower fader travel.
-- **Master Section (`132 mm` wide):** `SUB L/R` & `FOOTSWITCH`, dual Male 3-pin `MAIN OUTPUT` XLRs, 5 `AUX OUTPUT` TRS jacks (`AUX 1–4`, `FX`), `CONTROL ROOM L/R` & `PHONES`, 7-band Stereo GEQ, `+48V PHANTOM`, `EXT. LIMITER`, recessed ice-blue matrix LCD + glowing 12-segment stereo meter + Multi-Jog, 5 row-aligned Master Aux/FX knobs, 16-program Digital Effect Processor table, 3 `PAN`-aligned Monitor knobs, and **6 aligned 100mm Master ridged faders** (`SUB`, `AUX 1`, `AUX 2`, `AUX 3`, `AUX 4`, `MAIN`).
-- **Native Chrome & Multi-Window Layout:**
-  - `src/title_bar.cpp`: `32 px` native Windows 11 merged title/menu bar (`Decoration::Client`).
-  - `src/transport_hud.cpp`: Compact `508 × 40 px` repositionable floating transport bar with segmented transport switches, obsidian timecode display, glowing stereo micro-meter, Cycles optical Limiter LED, and `Tracks` launcher.
-  - `src/multitrack_window.cpp`: Separate native OS pop-out Multitrack timeline window (Ruler, Grid, Playhead, 8 waveform tracks, `M`/`S`/`-> CH #` routing—no Record Arm or Input Monitoring).
-
----
-
-## 4. Building & Visual Verification Workflow (Windows / MSVC + Ninja)
-
-```powershell
-# 1. Configure (Ninja + MSVC x64 + Embedded /Z7 debug info)
-cmd /c 'call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" && cmake -S prototypes/gui-spike -B prototypes/gui-spike/build-ninja -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_DEFAULT_CMP0141=NEW -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded'
-
-# 2. Build (zero-warning /W4)
-cmd /c 'call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" && cmake --build prototypes/gui-spike/build-ninja --config Release'
-
-# 3. Run interactively
-.\prototypes\gui-spike\build-ninja\consolelab_gui_spike.exe
-
-# 4. Deterministic visual verification screenshots (4 camera presets)
-.\prototypes\gui-spike\build-ninja\consolelab_gui_spike.exe --screenshot .\screenshots
+```sh
+cmake -E make_directory build-lookdev/tools
+cmake -E copy tools/parts.py build-lookdev/tools/parts.py
+blender -b --factory-startup --python-exit-code 1 -P build-lookdev/tools/parts.py -- --draft gain smallMuteLit
 ```
 
----
+Inspect `build-lookdev/studio/art/gain.png` and `smallMuteLit.png`. A draft sheet is 1024 × 1024. A draft key is 128 × 128. Change only the source generator in `tools/` and repeat the copy before each preview. Keep drafts outside the live kit. For an isolated final comparison repeat the last command without `--draft`. On the foundation host a fresh final `smallMuteLit` differed in four pixels by one level from the original 256 × 256 image. Expect minor device variation.
 
-## 5. Honest Assessment & Next Visual Polish Backlog
+## Export to the live kit
 
-While switching to the Blender Cycles 3D CAD pipeline closed a huge realism gap compared to pure 2D shaders, this is still a **look-dev milestone** rather than final art direction. Key areas to elevate in the next visual pass:
+Run only the applicable final command. The first example regenerates the standard unlit housing, amber cap and red small MUTE variant. The second illustrates a rotary and socket change.
 
-1. **Higher-Craft Faceplate & Recessed Module Depth:** Today the brushed gunmetal/slate panels are flat tiled textures with 2D vector borders. Baking subtle **3D beveled chassis sub-panels, recessed OLED glass bevels with subtle reflection, recessed fader slot cavities, and physical screw bosses** in Cycles will give the whole board unified physical depth instead of sprites sitting on flat fills.
-2. **Knob & Fader Proportion/Detail Polish:** Further refine knob skirt knurling contrast, add subtle engraved index lines on the skirt rim, sharpen fader cap bevels & dB scale typography kerning, and replace the remaining flat vector parts (7-band GEQ sliders, `MODE` slide switch, RCA jacks, stereo meter bezel) with dedicated Cycles-rendered modular sprites.
-3. **Cohesive Pro-Audio Chrome (Transport HUD & Multitrack Window):** Upgrade the floating transport bar and multitrack timeline headers with subtle machined surface depth, crisp custom vector iconography, and tighter visual continuity with the console hardware.
-4. **Data-Driven Console Definition Loader (Phase 1+):** Move the hardcoded `Solis M-24` millimeter table in `studio_canvas.cpp` into declarative JSON Console Definitions so `M-12`, `M-16`, `M-24`, `M-32`, and `Vektor C-Series` generate dynamically from the same Cycles modular kit.
+```sh
+blender -b --factory-startup --python-exit-code 1 -P tools/parts.py -- key lit smallMuteLit
+blender -b --factory-startup --python-exit-code 1 -P tools/parts.py -- freq xlr trs
+cmake -P tests/artwork.cmake
+git status --short -- studio/art studio/assets.json tools/parts.py
+```
+
+For a deliberate full rebuild run `blender -b --factory-startup --python-exit-code 1 -P tools/parts.py`. The exporter stages each PNG as `*.tmp.png` beside its destination and replaces the final file on completion. One file is replaced at a time. Avoid simultaneous renders of the same selector. Wait for all affected exports before reviewing the kit. Never commit temporary images or the preview folder.
+
+The watcher polls about every 250 ms and waits roughly 320 ms after the latest change. Use **F5** to reload explicitly. If nothing changes, check selector spelling, the destination, the diagnostic and the loaded studio path. A `studio/` beside the executable takes precedence over its parent's `studio/`. Keep development builds one directory below the project root. Restart after changing bundled fonts or SVGs.
+
+## Scene and material recipe
+
+- One Blender unit represents 1 mm. Factory reset to an empty scene. Cycles, transparent film, square RGBA PNG, 100% resolution, three bounces. Draft uses 6 samples, final uses 96. The script tries OPTIX, CUDA, HIP, METAL and ONEAPI in order, then CPU. Record Blender version and device when investigating a difference.
+- Orthographic camera at radius 500, tilted 8° about X toward the hardware. A 420-unit shadow catcher grounds each part. The camera sees relief while the layout remains planar. Single-part placement compensates the projected Y dimension by `1 / cos(tilt)`. Walnut, tape and enamel use a straight overhead camera.
+- World RGB is `(0.32, 0.33, 0.35)`. Keep the three suns fixed across all frames. The script tracks local Z to each vector with Y up.
+
+| Purpose | Vector | Energy | Angular size |
+|---|---|---|---|
+| Key | (−0.52, 0.69, 1.25) | 2.72 | 27° |
+| Fill | (0.75, −0.10, 1) | 0.65 | 54° |
+| Rim | (−0.22, 1, 0.37) | 1.45 | 27° |
+
+Use `finish()` and Principled BSDF. It converts each input component with `(byte / 255)^2.2` and controls roughness, metallic response, emission and grain. Normal grain uses Noise scale 115 and Bump strength 0.16, distance 0.024. Preserve the order of scene settings even when rendering just one part. Meter lenses, slider and screw precede the rotary look. Rotaries use AgX Medium High Contrast without denoising. Caps and subsequent parts return to look None with denoising enabled. Enamel turns denoising off.
+
+### Geometry that defines the look
+
+- **Grips.** Revolve the profile in `knob()` at 192 samples per ring. Vary the radius with twelve scallops that diminish toward the slightly dished crown. Use roughness 0.37. The contrasting rounded pointer is a raised 1.08 × 4.58 × 0.53 solid. Rotate grip and pointer together. A flat rotated photograph would rotate the shadows and highlights as well.
+- **Fader caps.** Build the physical saddle and overlapping calibration bar together. Use roughness 0.43, a dark line on ivory and a light line on colored caps. Use the dedicated narrow `slider` geometry inside GEQ wells.
+- **Connectors.** Use the ring profiles, recesses, cutouts and separate contacts in `jack()`. Scale TRS by 6.35 / 8 for the bore and XLR assemblies by 1.22. Leave the shadow allowance inside the field. Preserve the difference between socket and pin faces.
+- **Keys and optics.** Render the housing and recessed cap geometry for both states with the same origin. Keep changing legends and symbols in the application. Use distinct red MUTE and phantom materials. Round indicators and rectangular meter lenses have independent off and emissive variants. Review the light spill over graphite, not on a checkerboard alone.
+- **Surface tiles.** Use the procedural wood shader in `walnut()`. Enamel uses a neutral `#bdbdbd` source with roughness 0.62, noise scale 245 and bump strength 0.82, distance 0.18. Its luminance supplies relief to the runtime paint. Tape uses seeded randomness (2442), 384 edge subdivisions, paper grain and 0.1 mm thickness. Keep the middle free of torn edges for horizontal repetition.
+
+## Export and registration table
+
+A field is the square millimeter extent of **one frame**, including the transparent margins. The manifest stores `file`, `frames`, `width`, `x` and `y`. Offsets below are in millimeters. All final PNGs are 8-bit RGBA. Single parts use one frame. Only the first row uses 64. Use exact selector spelling.
+
+| Selectors | Final PNG side in pixels | Field | Offset (x, y) |
+|---|---:|---:|---|
+| `gain comp eq freq aux forest fx pan` | 2048 | 30 | 1.2, 1.98 |
+| `ivory blue orange red gold` | 256 | 36 | 0, 0.85 |
+| `slider` | 256 | 15 | 0, 0.42 |
+| `xlr out` | 512 | 38 | 0, 0 |
+| `trs` | 512 | 22 | 0, 0 |
+| `key lit prekey prelit widekey widelit` | 256 | 21 | 0, 0 |
+| `muteLit smallMuteLit phantomOff phantomOn` | 256 | 21 | 0, 0 |
+| `off amber green clip redLed` | 256 | 11 | 0, 0 |
+| `meterOff meterGreen meterAmber meterRed` | 256 | 17 | 0, 0 |
+| `screw` | 256 | 10 | 0, 0 |
+| `walnut enamel` | 512 | 64 | 0, 0 |
+| `tape` | 512 | 32 | 0, 0 |
+
+Use `art/<selector>.png` except for `aux`, which writes `art/aux-knob.png` because the bare stem is reserved on Windows. Gold remains an available cap. The approved desk uses orange for FX return. Draft cells are 128 px except enamel, which always renders at 512 px. The header check cannot detect low samples in a full-size tile.
+
+### Rotary alignment
+
+The atlas is an 8 × 8 row-major grid from top left, 256 pixels per final frame. Frame `i` has rotation `(32 − i) × 135° / (32 if i < 32 else 31)` in Blender. Frames 0, 32 and 63 are the two stops and exact noon, in that order. The unequal halves are intentional. The generator offsets the assembly −1.2 mm in X and +1 mm in projected Y within the field. The manifest registers the apparent control center including relief. If geometry changes, check all three positions plus the send unity mark at frame 48. Never trim transparent pixels or center the PNG by its bounding box.
+
+## Composition and review
+
+1. [paint.cpp](../src/ui/paint.cpp) decodes and separates each cell before building reduced levels. It feathers translucent catcher pixels near the outer 14% of the cell with baseline strength 0.39 for grips and 0.56 for other parts. Opaque surfaces retain their shape. Tape bypasses the catcher adjustment.
+2. Enamel uses the red channel minus 184. Positive values become light with alpha scaled by 2, negatives become dark with alpha scaled by 6, capped at 128. Apply grain in desk coordinates over the overhead wash. Maintain continuous illumination across module boundaries.
+3. Build alpha-weighted levels by halving each cell down to 32 px at load time. Choose the level using projected size, zoom and display density with the existing 1.62 factor. Sample on the GPU. Preserve [sprite sizing and clipping](../tools/sprite.patch) and [batch order](../tools/order.patch). Avoid per-frame CPU resizing and atlas bleed.
+4. Composite panel finishes and section rules, calibrated legends, hardware and optical feedback in their intended order. Use Lato Regular for the faceplate, Permanent Marker and the Shantell Sans fallback for tape. Keep the two original SVG marks separate. Record every external asset in [the licensing inventory](../THIRD_PARTY_LICENSES.md).
+5. Run [headless and native verification](STUDIO.md#verification). The [artwork check](../tests/artwork.cmake) covers every registered export path, grid count, field, offset, PNG dimensions and RGBA header. It cannot validate lighting, decoded content or frame order. Follow [the visual review](UI_UX_DESIGN.md#review-the-result). For new parts update the generator, manifest, selector use, export checks and this table together. Commit the generator and final PNGs with the change.

@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="100" viewBox="0 0 800 100">
+  <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+  <title>Kessler-Vogt Labs</title>
+  <g transform="translate(2 0)">
+    <path fill="#b64b12" d="M1 14H14V86H1Z M19 44L42 14H59L33 47L46 64L63 14H77L53 86H45L19 52Z"/>
+    <path fill="#ed8022" d="M19 59L39 86H19Z"/>
+    <path transform="translate(88 25)" fill="#261f1b" d="M0 0H11V19L26 0H39L20 23L40 50H26L12 30H11V50H0Z"/>
+    <path transform="translate(134 25)" fill="#261f1b" d="M0 0H34V10H11V20H31V30H11V40H34V50H0Z"/>
+    <path transform="translate(174 25)" fill="#261f1b" d="M35 0V10H14Q10 10 10 15T15 20H22Q36 20 36 34Q36 50 21 50H0V40H21Q26 40 26 35Q26 30 21 30H14Q0 30 0 15Q0 0 14 0Z"/>
+    <path transform="translate(216 25)" fill="#261f1b" d="M35 0V10H14Q10 10 10 15T15 20H22Q36 20 36 34Q36 50 21 50H0V40H21Q26 40 26 35Q26 30 21 30H14Q0 30 0 15Q0 0 14 0Z"/>
+    <path transform="translate(258 25)" fill="#261f1b" d="M0 0H11V40H33V50H0Z"/>
+    <path transform="translate(297 25)" fill="#261f1b" d="M0 0H34V10H11V20H31V30H11V40H34V50H0Z"/>
+    <path transform="translate(337 25)" fill="#261f1b" d="M0 0H21Q38 0 38 16Q38 27 29 31L40 50H27L17 33H11V50H0Z M11 10V23H20Q27 23 27 16Q27 10 20 10Z"/>
+    <path transform="translate(383 25)" fill="#261f1b" d="M0 20H25V30H0Z"/>
+    <path transform="translate(414 25)" fill="#261f1b" d="M0 0H12L22 36L32 0H44L29 50H15Z"/>
+    <path transform="translate(464 25)" fill="#261f1b" d="M21 -1Q42 -1 42 21V29Q42 51 21 51Q0 51 0 29V21Q0 -1 21 -1Z M21 9Q11 9 11 21V29Q11 41 21 41Q31 41 31 29V21Q31 9 21 9Z"/>
+    <path transform="translate(512 25)" fill="#261f1b" d="M39 2V13Q32 9 23 9Q11 9 11 24V28Q11 42 23 41L30 40V30H21V21H40V48Q32 51 22 51Q0 51 0 28V23Q0 -1 23 -1Q32 -1 39 2Z"/>
+    <path transform="translate(558 25)" fill="#261f1b" d="M0 0H40V10H26V50H14V10H0Z"/>
+    <path transform="translate(620 25)" fill="#a0420b" d="M0 0H11V40H33V50H0Z"/>
+    <path transform="translate(659 25)" fill="#a0420b" d="M0 50L15 0H29L44 50H32L29 40H15L12 50Z M17 31H27L22 12Z"/>
+    <path transform="translate(709 25)" fill="#a0420b" d="M0 0H22Q37 0 37 13Q37 21 30 24Q39 27 39 36Q39 50 23 50H0Z M11 9V20H21Q26 20 26 14Q26 9 21 9Z M11 29V41H22Q28 41 28 35Q28 29 21 29Z"/>
+    <path transform="translate(754 25)" fill="#a0420b" d="M35 0V10H14Q10 10 10 15T15 20H22Q36 20 36 34Q36 50 21 50H0V40H21Q26 40 26 35Q26 30 21 30H14Q0 30 0 15Q0 0 14 0Z"/>
+  </g>
+</svg>

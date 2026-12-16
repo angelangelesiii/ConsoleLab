@@ -1,0 +1,282 @@
+{
+  "tape": {
+    "file": "art/tape.png",
+    "frames": 1,
+    "width": 32,
+    "x": 0,
+    "y": 0
+  },
+  "freq": {
+    "file": "art/freq.png",
+    "frames": 64,
+    "width": 30,
+    "x": 1.2,
+    "y": 1.98
+  },
+  "screw": {
+    "file": "art/screw.png",
+    "frames": 1,
+    "width": 10,
+    "x": 0,
+    "y": 0
+  },
+  "eq": {
+    "file": "art/eq.png",
+    "frames": 64,
+    "width": 30,
+    "x": 1.2,
+    "y": 1.98
+  },
+  "pan": {
+    "file": "art/pan.png",
+    "frames": 64,
+    "width": 30,
+    "x": 1.2,
+    "y": 1.98
+  },
+  "gain": {
+    "file": "art/gain.png",
+    "frames": 64,
+    "width": 30,
+    "x": 1.2,
+    "y": 1.98
+  },
+  "comp": {
+    "file": "art/comp.png",
+    "frames": 64,
+    "width": 30,
+    "x": 1.2,
+    "y": 1.98
+  },
+  "aux": {
+    "file": "art/aux-knob.png",
+    "frames": 64,
+    "width": 30,
+    "x": 1.2,
+    "y": 1.98
+  },
+  "fx": {
+    "file": "art/fx.png",
+    "frames": 64,
+    "width": 30,
+    "x": 1.2,
+    "y": 1.98
+  },
+  "ivory": {
+    "file": "art/ivory.png",
+    "frames": 1,
+    "width": 36,
+    "x": 0,
+    "y": 0.85
+  },
+  "blue": {
+    "file": "art/blue.png",
+    "frames": 1,
+    "width": 36,
+    "x": 0,
+    "y": 0.85
+  },
+  "gold": {
+    "file": "art/gold.png",
+    "frames": 1,
+    "width": 36,
+    "x": 0,
+    "y": 0.85
+  },
+  "red": {
+    "file": "art/red.png",
+    "frames": 1,
+    "width": 36,
+    "x": 0,
+    "y": 0.85
+  },
+  "xlr": {
+    "file": "art/xlr.png",
+    "frames": 1,
+    "width": 38,
+    "x": 0,
+    "y": 0
+  },
+  "trs": {
+    "file": "art/trs.png",
+    "frames": 1,
+    "width": 22,
+    "x": 0,
+    "y": 0
+  },
+  "out": {
+    "file": "art/out.png",
+    "frames": 1,
+    "width": 38,
+    "x": 0,
+    "y": 0
+  },
+  "key": {
+    "file": "art/key.png",
+    "frames": 1,
+    "width": 21,
+    "x": 0,
+    "y": 0
+  },
+  "lit": {
+    "file": "art/lit.png",
+    "frames": 1,
+    "width": 21,
+    "x": 0,
+    "y": 0
+  },
+  "off": {
+    "file": "art/off.png",
+    "frames": 1,
+    "width": 11,
+    "x": 0,
+    "y": 0
+  },
+  "amber": {
+    "file": "art/amber.png",
+    "frames": 1,
+    "width": 11,
+    "x": 0,
+    "y": 0
+  },
+  "green": {
+    "file": "art/green.png",
+    "frames": 1,
+    "width": 11,
+    "x": 0,
+    "y": 0
+  },
+  "clip": {
+    "file": "art/clip.png",
+    "frames": 1,
+    "width": 11,
+    "x": 0,
+    "y": 0
+  },
+  "enamel": {
+    "file": "art/enamel.png",
+    "frames": 1,
+    "width": 64,
+    "x": 0,
+    "y": 0
+  },
+  "prekey": {
+    "file": "art/prekey.png",
+    "frames": 1,
+    "width": 21,
+    "x": 0,
+    "y": 0
+  },
+  "prelit": {
+    "file": "art/prelit.png",
+    "frames": 1,
+    "width": 21,
+    "x": 0,
+    "y": 0
+  },
+  "widekey": {
+    "file": "art/widekey.png",
+    "frames": 1,
+    "width": 21,
+    "x": 0,
+    "y": 0
+  },
+  "widelit": {
+    "file": "art/widelit.png",
+    "frames": 1,
+    "width": 21,
+    "x": 0,
+    "y": 0
+  },
+  "slider": {
+    "file": "art/slider.png",
+    "frames": 1,
+    "width": 15,
+    "x": 0,
+    "y": 0.42
+  },
+  "forest": {
+    "file": "art/forest.png",
+    "frames": 64,
+    "width": 30,
+    "x": 1.2,
+    "y": 1.98
+  },
+  "orange": {
+    "file": "art/orange.png",
+    "frames": 1,
+    "width": 36,
+    "x": 0,
+    "y": 0.85
+  },
+  "walnut": {
+    "file": "art/walnut.png",
+    "frames": 1,
+    "width": 64,
+    "x": 0,
+    "y": 0
+  },
+  "redLed": {
+    "file": "art/redLed.png",
+    "frames": 1,
+    "width": 11,
+    "x": 0,
+    "y": 0
+  },
+  "smallMuteLit": {
+    "file": "art/smallMuteLit.png",
+    "frames": 1,
+    "width": 21,
+    "x": 0,
+    "y": 0
+  },
+  "muteLit": {
+    "file": "art/muteLit.png",
+    "frames": 1,
+    "width": 21,
+    "x": 0,
+    "y": 0
+  },
+  "phantomOn": {
+    "file": "art/phantomOn.png",
+    "frames": 1,
+    "width": 21,
+    "x": 0,
+    "y": 0
+  },
+  "phantomOff": {
+    "file": "art/phantomOff.png",
+    "frames": 1,
+    "width": 21,
+    "x": 0,
+    "y": 0
+  },
+  "meterOff": {
+    "file": "art/meterOff.png",
+    "frames": 1,
+    "width": 17,
+    "x": 0,
+    "y": 0
+  },
+  "meterGreen": {
+    "file": "art/meterGreen.png",
+    "frames": 1,
+    "width": 17,
+    "x": 0,
+    "y": 0
+  },
+  "meterAmber": {
+    "file": "art/meterAmber.png",
+    "frames": 1,
+    "width": 17,
+    "x": 0,
+    "y": 0
+  },
+  "meterRed": {
+    "file": "art/meterRed.png",
+    "frames": 1,
+    "width": 17,
+    "x": 0,
+    "y": 0
+  }
+}
