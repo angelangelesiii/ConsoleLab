@@ -503,12 +503,12 @@ void Stage::drawMenu(Canvas& c, Paint& paint, float width, float height) {
     const bool desk = popup == Popup::Console || popup == Popup::Set;
     if (desk) {
         w = popup == Popup::Set ? 334.f : 252.f;
-        h = popup == Popup::Set ? 344.f : 273.f;
+        h = popup == Popup::Set ? 344.f : 305.f;
     }
     // Open beside the source or output jack, leaving the connector visible as its properties change.
     float menuAnchor = menuPoint.x;
     if (desk)
-        menuAnchor -= w / 2;
+        menuAnchor = menuPoint.x - w + 49.f;
     else if (!order)
         menuAnchor += menuAnchor + w + 84 < width ? 76 : -w - 76;
     float x = std::clamp(menuAnchor, 8.f, std::max(8.f, width - w - 8));
@@ -560,9 +560,10 @@ void Stage::drawMenu(Canvas& c, Paint& paint, float width, float height) {
             entry(Field::Group, 2 * int(GroupSet::Pan), "Center pan and balance", 78);
             entry(Field::Group, 2 * int(GroupSet::Eq), "Flatten channel EQ and GEQ", 110);
             entry(Field::Group, 2 * int(GroupSet::Listen), "Clear PFL and AFL", 142);
-            fill({x + 14, y + 182, w - 28, 1}, 0x34ffffff);
-            entry(Field::Group, 2 * int(GroupSet::Reset), "Reset board…", 191, true);
-            entry(Field::Group, 2 * int(GroupSet::Disconnect), "Clear all connections…", 223, true);
+            entry(Field::Group, 2 * int(GroupSet::InheritNames), "Inherit source names", 174);
+            fill({x + 14, y + 214, w - 28, 1}, 0x34ffffff);
+            entry(Field::Group, 2 * int(GroupSet::Reset), "Reset board…", 223, true);
+            entry(Field::Group, 2 * int(GroupSet::Disconnect), "Clear all connections…", 255, true);
         } else {
             entry(Field::Set, 0, "‹    Set levels", 7);
             label("UNITY", 215, 53, 62, 12, muted);

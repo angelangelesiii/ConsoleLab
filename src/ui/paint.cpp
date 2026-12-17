@@ -281,9 +281,10 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
                 c.setColor(visage::Brush::vertical(visage::Color(0xffdae0e5), visage::Color(0xff555b61)));
                 c.circle(x, y, 2.5f * z);
             }
-        label(c, "OPTIONS", (l.w * .5f - 6 - left) * z, (opts.y + 10.6f - top) * z, 69 * z, 12 * z,
-              0xffe1e6ec);
-        float arrowX = (l.w * .5f + 30 - left) * z, arrowY = (opts.y + 11 - top) * z;
+        const float optsCenterX = opts.x + opts.w * .5f;
+        label(c, "OPTIONS", (optsCenterX - 6 - left) * z, (opts.y + 10.6f - top) * z, 69 * z,
+              12 * z, 0xffe1e6ec);
+        float arrowX = (optsCenterX + 30 - left) * z, arrowY = (opts.y + 11 - top) * z;
         c.setColor(0xffd3d8df);
         c.triangle(arrowX - 4 * z, arrowY + 2 * z, arrowX + 4 * z, arrowY + 2 * z, arrowX,
                    arrowY - 2 * z);
@@ -443,7 +444,15 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
             if (writing)
                 rect(a + 2, b + h - .95f, w - 4, .38f, t.fxAccent);
             string name = writing ? draft + "|" : (names.contains(it.id) ? names.at(it.id) : "");
-            ink(name, x, y, w - 5.f, std::min(h * .68f, 11.4f), 0xff222127);
+            if (auto nl = name.find('\n'); nl != string::npos) {
+                const string line1 = name.substr(0, nl);
+                const string line2 = name.substr(nl + 1);
+                const float fs = std::min(h * .41f, 7.6f);
+                ink(line1, x, y - h * .21f, w - 4.5f, fs, 0xff222127);
+                ink(line2, x, y + h * .22f, w - 4.5f, fs, 0xff222127);
+            } else {
+                ink(name, x, y, w - 5.f, std::min(h * .68f, 11.4f), 0xff222127);
+            }
             break;
         }
         case Part::Text:

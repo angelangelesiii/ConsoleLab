@@ -751,12 +751,19 @@ struct Desk : visage::ApplicationWindow {
     void textInput(const string& str) override {
         if (!receivesTextInput())
             return;
+        auto currentLineChars = [&]() {
+            size_t nl = paint.draft.rfind('\n');
+            size_t from = nl == string::npos ? 0 : nl + 1;
+            size_t n = 0;
+            for (size_t i = from; i < paint.draft.size(); ++i)
+                if ((static_cast<unsigned char>(paint.draft[i]) & 192) != 128)
+                    ++n;
+            return n;
+        };
         for (unsigned char ch : str) {
             if (ch < 32 || ch == 127)
                 continue;
-            if ((ch & 192) != 128 &&
-                std::count_if(paint.draft.begin(), paint.draft.end(),
-                              [](unsigned char b) { return (b & 192) != 128; }) >= 12)
+            if ((ch & 192) != 128 && currentLineChars() >= 12)
                 break;
             paint.draft += char(ch);
         }
@@ -797,6 +804,18 @@ struct Desk : visage::ApplicationWindow {
                         confirm = true;
                         clearConnections = action == GroupSet::Disconnect;
                         buttons.clear();
+                    } else if (action == GroupSet::InheritNames) {
+                        int updated = 0;
+                        for (const auto& strip : board.strips) {
+                            string inherited = resolveStripInheritedName(strip, stage.bay,
+                                                                         stage.registry, controls);
+                            if (!inherited.empty()) {
+                                paint.names[strip.id] = std::move(inherited);
+                                ++updated;
+                            }
+                        }
+                        flash(updated ? "Inherited source names (" + std::to_string(updated) + ")"
+                                      : "No patched sources to inherit");
                     } else {
                         setGroup(board, controls, action, up);
                         syncAudioControls();
@@ -1050,16 +1069,19 @@ struct Desk : visage::ApplicationWindow {
         if (receivesTextInput()) {
             if (e.keyCode() == Key::Escape)
                 finishName(false);
-            else if (e.keyCode() == Key::Return || e.keyCode() == Key::KPEnter)
-                finishName(true);
-            else if (e.keyCode() == Key::Backspace && !paint.draft.empty()) {
+            else if (e.keyCode() == Key::Return || e.keyCode() == Key::KPEnter) {
+                if (e.isShiftDown() && paint.draft.find('\n') == string::npos)
+                    paint.draft += '\n';
+                else
+                    finishName(true);
+            } else if (e.keyCode() == Key::Backspace && !paint.draft.empty()) {
                 size_t i = paint.draft.size() - 1;
                 while (i && (static_cast<unsigned char>(paint.draft[i]) & 192) == 128)
                     --i;
                 paint.draft.resize(i);
             }
             return e.keyCode() == Key::Escape || e.keyCode() == Key::Return ||
-                   e.keyCode() == Key::Backspace;
+                   e.keyCode() == Key::KPEnter || e.keyCode() == Key::Backspace;
         }
         if (space && e.isCtrlDown())
             spaceMoved = true;

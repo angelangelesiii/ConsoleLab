@@ -220,6 +220,232 @@ void setGroup(const Layout& board, Values& state, GroupSet group, bool unityLeve
                                                                            : 0.f;
     }
 }
+
+namespace {
+size_t utf8Len(const string& s) {
+    size_t count = 0;
+    for (unsigned char b : s)
+        if ((b & 0xc0u) != 0x80u)
+            ++count;
+    return count;
+}
+string utf8Truncate(const string& s, size_t maxChars) {
+    size_t count = 0;
+    size_t i = 0;
+    while (i < s.size()) {
+        if ((static_cast<unsigned char>(s[i]) & 0xc0u) != 0x80u) {
+            if (count == maxChars)
+                break;
+            ++count;
+        }
+        ++i;
+    }
+    return s.substr(0, i);
+}
+bool isAsciiVowel(char c) {
+    const char l = char(std::tolower(static_cast<unsigned char>(c)));
+    return l == 'a' || l == 'e' || l == 'i' || l == 'o' || l == 'u';
+}
+// FOH Sharpie abbreviation: keep leading character, digits, and consonant skeleton; drop interior vowels.
+string abbreviateWord(const string& word, size_t targetLen) {
+    if (utf8Len(word) <= targetLen)
+        return word;
+    // Strip interior vowels first while preserving first char and trailing digits.
+    string out;
+    out.reserve(word.size());
+    for (size_t i = 0; i < word.size(); ++i) {
+        const unsigned char ch = static_cast<unsigned char>(word[i]);
+        if (i == 0 || ch >= 0x80u || std::isdigit(ch) || !isAsciiVowel(word[i])) {
+            // Collapse doubled ASCII consonants if still too long.
+            if (!out.empty() && ch < 0x80u && std::isalpha(ch) &&
+                std::tolower(static_cast<unsigned char>(out.back())) == std::tolower(ch) &&
+                utf8Len(word) > targetLen + 1)
+                continue;
+            out.push_back(word[i]);
+        }
+    }
+    if (utf8Len(out) <= targetLen)
+        return out;
+    // Preserve trailing digits if present (e.g. "1", "2") when trimming further.
+    size_t digitStart = out.size();
+    while (digitStart > 0 && std::isdigit(static_cast<unsigned char>(out[digitStart - 1])))
+        --digitStart;
+    if (digitStart < out.size() && (out.size() - digitStart) < targetLen) {
+        const string digits = out.substr(digitStart);
+        return utf8Truncate(out.substr(0, digitStart), targetLen - digits.size()) + digits;
+    }
+    return utf8Truncate(out, targetLen);
+}
+std::vector<string> splitWords(const string& s) {
+    std::vector<string> words;
+    size_t i = 0;
+    while (i < s.size()) {
+        while (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r'))
+            ++i;
+        size_t j = i;
+        while (j < s.size() && s[j] != ' ' && s[j] != '\t' && s[j] != '\r')
+            ++j;
+        if (j > i)
+            words.push_back(s.substr(i, j - i));
+        i = j;
+    }
+    return words;
+}
+bool packIntoTwoLines(const std::vector<string>& words, size_t maxPerLine, string& outLine1,
+                      string& outLine2) {
+    if (words.empty())
+        return false;
+    // Try every split point [0..k) on line 1 and [k..n) on line 2, choosing the most balanced valid pair.
+    bool found = false;
+    size_t bestImbalance = ~size_t(0);
+    for (size_t k = 1; k < words.size(); ++k) {
+        string a, b;
+        for (size_t i = 0; i < k; ++i) {
+            if (!a.empty())
+                a += ' ';
+            a += words[i];
+        }
+        for (size_t i = k; i < words.size(); ++i) {
+            if (!b.empty())
+                b += ' ';
+            b += words[i];
+        }
+        const size_t la = utf8Len(a), lb = utf8Len(b);
+        if (la <= maxPerLine && lb <= maxPerLine) {
+            const size_t imb = la > lb ? la - lb : lb - la;
+            if (!found || imb < bestImbalance) {
+                found = true;
+                bestImbalance = imb;
+                outLine1 = std::move(a);
+                outLine2 = std::move(b);
+            }
+        }
+    }
+    return found;
+}
+} // namespace
+
+string formatScribbleStripName(const string& raw, size_t maxCharsPerLine, size_t maxLines) {
+    if (maxCharsPerLine == 0 || maxLines == 0)
+        return {};
+    // Respect explicit user newlines first.
+    if (auto nl = raw.find('\n'); nl != string::npos && maxLines >= 2) {
+        string l1 = formatScribbleStripName(raw.substr(0, nl), maxCharsPerLine, 1);
+        string l2 = formatScribbleStripName(raw.substr(nl + 1), maxCharsPerLine, 1);
+        if (l1.empty())
+            return l2;
+        if (l2.empty())
+            return l1;
+        return l1 + "\n" + l2;
+    }
+    auto words = splitWords(raw);
+    if (words.empty())
+        return {};
+
+    // Reconstruct normalized single line.
+    string single;
+    for (const auto& w : words) {
+        if (!single.empty())
+            single += ' ';
+        single += w;
+    }
+    if (utf8Len(single) <= maxCharsPerLine)
+        return single;
+
+    if (maxLines == 1) {
+        if (words.size() == 1)
+            return abbreviateWord(words[0], maxCharsPerLine);
+        // Abbreviate words progressively until joined fits on 1 line.
+        for (size_t target = maxCharsPerLine; target >= 3; --target) {
+            string cand;
+            for (const auto& w : words) {
+                if (!cand.empty())
+                    cand += ' ';
+                cand += abbreviateWord(w, target);
+            }
+            if (utf8Len(cand) <= maxCharsPerLine)
+                return cand;
+        }
+        return abbreviateWord(single, maxCharsPerLine);
+    }
+
+    // 2-line path: try clean word wrap first without modifying any words.
+    string l1, l2;
+    if (packIntoTwoLines(words, maxCharsPerLine, l1, l2))
+        return l1 + "\n" + l2;
+
+    if (words.size() == 1)
+        return abbreviateWord(words[0], maxCharsPerLine);
+
+    // Abbreviate long words step-by-step until balanced 2-line wrap fits.
+    std::vector<string> abbr = words;
+    for (auto& w : abbr)
+        if (utf8Len(w) > 5)
+            w = abbreviateWord(w, std::min(maxCharsPerLine, std::max<size_t>(4, utf8Len(w) - 2)));
+    if (packIntoTwoLines(abbr, maxCharsPerLine, l1, l2))
+        return l1 + "\n" + l2;
+
+    for (size_t target = maxCharsPerLine; target >= 3; --target) {
+        std::vector<string> shrunk;
+        shrunk.reserve(words.size());
+        for (const auto& w : words)
+            shrunk.push_back(abbreviateWord(w, target));
+        if (packIntoTwoLines(shrunk, maxCharsPerLine, l1, l2))
+            return l1 + "\n" + l2;
+    }
+
+    // Final guaranteed fit: split words halfway and abbreviate each half to maxCharsPerLine.
+    size_t mid = (words.size() + 1) / 2;
+    string a, b;
+    for (size_t i = 0; i < mid; ++i) {
+        if (!a.empty())
+            a += ' ';
+        a += words[i];
+    }
+    for (size_t i = mid; i < words.size(); ++i) {
+        if (!b.empty())
+            b += ' ';
+        b += words[i];
+    }
+    l1 = formatScribbleStripName(a, maxCharsPerLine, 1);
+    l2 = formatScribbleStripName(b, maxCharsPerLine, 1);
+    return l2.empty() ? l1 : (l1 + "\n" + l2);
+}
+
+string resolveStripInheritedName(const Strip& strip, const PatchBay& bay, const SourceRegistry& reg,
+                                 const Values& controls) {
+    auto itMic = controls.find(strip.id + ".mic");
+    const bool isMic = (itMic == controls.end()) ? !strip.stereo : (itMic->second != 0.f);
+    auto nameForSocket = [&](const string& socketId) -> std::pair<SourceId, string> {
+        const SourceId sid = bay.at(socketId);
+        if (!bay.cables.contains(sid))
+            return {{0, ~0u}, {}};
+        auto it = reg.sources.find(sid);
+        if (it == reg.sources.end())
+            return {{0, ~0u}, {}};
+        return {sid, it->second.name};
+    };
+    if (isMic || !strip.stereo) {
+        auto [_, name] = nameForSocket(strip.id + (isMic ? ".xlr" : ".line"));
+        return name.empty() ? string{} : formatScribbleStripName(name);
+    }
+    auto [sidL, nameL] = nameForSocket(strip.id + ".line");
+    auto [sidR, nameR] = nameForSocket(strip.id + ".right");
+    if (nameL.empty() && nameR.empty())
+        return {};
+    if (nameR.empty())
+        return formatScribbleStripName(nameL);
+    if (nameL.empty())
+        return formatScribbleStripName(nameR);
+    // Merge matching stereo pair (e.g. "Keys L" + "Keys R" from same track -> "Keys").
+    if (!sidL.live() && sidL.track == sidR.track) {
+        if (nameL.size() > 2 && nameL.ends_with(" L") && nameR.size() > 2 && nameR.ends_with(" R") &&
+            nameL.substr(0, nameL.size() - 2) == nameR.substr(0, nameR.size() - 2)) {
+            return formatScribbleStripName(nameL.substr(0, nameL.size() - 2));
+        }
+    }
+    return formatScribbleStripName(nameL + "\n" + nameR);
+}
 void WorkspaceLayout::init(float deskWidth) {
     columns = std::max(2, int(std::round(deskWidth / cellWidth)));
     float width = columns * cellWidth + 2 * margin;

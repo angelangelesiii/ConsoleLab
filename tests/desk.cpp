@@ -1172,6 +1172,85 @@ int main(int argc, char** argv) {
             check(drop.tracks.size() == 4 && drop.tracks[3].clips[0].start == 0.0,
                   "Negative drop time clamps to 0.0");
         }
+
+        // Component 2: 2-line scribble strip abbreviation, inherit source names, lower-right options tab.
+        {
+            auto checkLines = [](const string& formatted, size_t maxPerLine = 12, size_t maxLines = 2) {
+                std::vector<string> lines;
+                size_t start = 0;
+                while (true) {
+                    size_t nl = formatted.find('\n', start);
+                    lines.push_back(nl == string::npos ? formatted.substr(start)
+                                                       : formatted.substr(start, nl - start));
+                    if (nl == string::npos)
+                        break;
+                    start = nl + 1;
+                }
+                if (lines.size() > maxLines)
+                    return false;
+                for (const auto& line : lines) {
+                    size_t cp = 0;
+                    for (unsigned char b : line)
+                        if ((b & 0xc0u) != 0x80u)
+                            ++cp;
+                    if (cp > maxPerLine)
+                        return false;
+                }
+                return !formatted.empty();
+            };
+            check(formatScribbleStripName("Kick") == "Kick", "Short scribble name stays on 1 line");
+            check(formatScribbleStripName("Acoustic Guitar") == "Acoustic\nGuitar",
+                  "Two-word scribble name wraps cleanly onto 2 lines");
+            const string bgv = formatScribbleStripName("Background Vocals 1");
+            check(checkLines(bgv) && bgv.find('1') != string::npos,
+                  "Long scribble name abbreviates within 2x12 chars and preserves trailing number");
+            const string oh = formatScribbleStripName("Overhead Left Condenser");
+            check(checkLines(oh) && oh.find('\n') != string::npos,
+                  "Very long scribble name abbreviates onto 2 lines within 12 chars/line");
+            const string singleHuge = formatScribbleStripName("Supercalifragilistic");
+            check(checkLines(singleHuge) && singleHuge[0] == 'S',
+                  "Oversized single word abbreviates cleanly within 12 chars");
+
+            Session ex = Session::example();
+            SourceRegistry reg;
+            reg.sync(ex, 2);
+            PatchBay bay;
+            auto vals = l.defaults();
+            vals["ch1.mic"] = 1.f;
+            vals["ch2.mic"] = 0.f;
+            check(bay.connect({{0, 0}, "ch1.xlr"}, reg, l, true), "Patch Live 1 -> ch1.xlr");
+            check(bay.connect({{ex.tracks[0].id, 0}, "ch2.line"}, reg, l, true),
+                  "Patch Drums -> ch2.line");
+            size_t stIdx = 0;
+            while (stIdx < l.strips.size() && !l.strips[stIdx].stereo)
+                ++stIdx;
+            const auto& stStrip = l.strips.at(stIdx);
+            vals[stStrip.id + ".mic"] = 0.f;
+            // Keys is track index 3 (stereo).
+            check(bay.connect({{ex.tracks[3].id, 0}, stStrip.id + ".line"}, reg, l, true) &&
+                      bay.connect({{ex.tracks[3].id, 1}, stStrip.id + ".right"}, reg, l, true),
+                  "Patch Keys L/R -> stereo strip");
+
+            check(resolveStripInheritedName(l.strips[0], bay, reg, vals) == "Live 1",
+                  "Mono MIC strip inherits XLR source name");
+            check(resolveStripInheritedName(l.strips[1], bay, reg, vals) == "Drums",
+                  "Mono LINE strip inherits LINE source name");
+            check(resolveStripInheritedName(l.strips[2], bay, reg, vals).empty(),
+                  "Unpatched strip returns empty inherited name");
+            check(resolveStripInheritedName(stStrip, bay, reg, vals) == "Keys",
+                  "Stereo pair Keys L + Keys R merges to 'Keys'");
+
+            // Distinct L & R on stereo strip stack onto 2 lines.
+            check(bay.connect({{ex.tracks[1].id, 0}, stStrip.id + ".line"}, reg, l, true) &&
+                      bay.connect({{ex.tracks[2].id, 0}, stStrip.id + ".right"}, reg, l, true),
+                  "Patch Bass + Guitar -> stereo strip");
+            check(resolveStripInheritedName(stStrip, bay, reg, vals) == "Bass\nGuitar",
+                  "Distinct L and R sources stack onto 2 scribble strip lines");
+
+            const Rect opts = WorkspaceLayout::optionsTab(l.w, l.h);
+            check(std::abs((opts.x + opts.w) - l.w) < 0.01f && opts.y > l.h,
+                  "Console options tab sits at lower-right corner of board");
+        }
         std::cout << "15 layouts, calibrated faders, hit regions, routing and validation passed\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
