@@ -2,18 +2,28 @@
 
 A free educational mixing desk for teaching gain structure, sends, routing and monitoring over a screen share. Move the physical controls and follow the simulated meters. The current application is silent and uses deterministic signal envelopes. The title bar contains the menus. A floating transport controls a detachable, color-coded WAV timeline.
 
-![AM2442 full console, captured in the application](docs/reference/view1.png)
+![ConsoleLab workspace with source meters, the AM2442 desk and transport](docs/reference/workspace.png)
 
 ## Run on Windows
 
 Install Git, CMake 3.24+, Ninja and Visual Studio C++ Build Tools with the x64 Windows SDK. From the repository root in PowerShell run `.\run.cmd`. The first build downloads dependencies. The final artwork is checked in, so Blender is optional.
 
-Drag vertically, hold Shift for precision and double-click to reset. Zoom at the pointer with the wheel and pan with middle drag or Space + drag. Press **1** for the full desk, **2** for four strips, **3** for faders and **4** for masters. **5** fits the desk and Source Cloud. **6** focuses the cloud. The desk starts unpatched. Click a red live source, then a MIC jack, to see the simulated signal. Right-click a source to edit its properties or choose its icon. Watch the five LEDs for activity before connecting. Use OPTIONS below the console to set groups of levels, reset the mix or remove cables. Drag the top grip to move the desk or use Ctrl + Space and drag to pan. **F2** changes the desk for this session. **F3** toggles Tracks. **Space** runs the silent playhead. **F5** reloads the studio files. See [workspace and import controls](docs/STUDIO.md#workspace-and-tracks).
+## Try the desk
+
+The desk opens unpatched. Click a red live connector, then a channel MIC jack. The five LEDs show activity at the source. Console meters follow the patch and the selected input.
+
+- **5** frames the workspace. **6** focuses the Source Cloud. **1–4** show the desk, four strips, faders and masters.
+- **F3** opens Tracks. Press **Space** to start the silent playhead. Try patching Keys L and R to the stereo LINE inputs on 17/18.
+- Drag the top grip to move the desk. Hold **Ctrl + Space** and drag to pan. The wheel zooms at the pointer.
+- Right-click a source to choose its icon or edit its properties. **OPTIONS** below the desk sets levels, resets the board or removes cables.
+
+See [Studio](docs/STUDIO.md) for fine adjustments, setup, WAV import and shortcuts.
 
 ## Maintain the foundation
 
 | Task | Start here |
 |---|---|
+| Resume work on main and review known limitations | [Current handoff](HANDOFF.md) |
 | Operate, configure, build, take screenshots or run checks | [Studio guide](docs/STUDIO.md) |
 | Understand routing and generated geometry | [Console definition](docs/CONSOLES.md) · [Architecture](docs/ARCHITECTURE.md) |
 | Match the approved finish and physical scale | [Visual standards and native references](docs/UI_UX_DESIGN.md) |

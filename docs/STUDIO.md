@@ -2,7 +2,7 @@
 
 The simulator opens on the desk and Source Cloud. It is silent and uses deterministic signal envelopes. The timeline previews imported waveform envelopes. There is no audible playback, recording or external audio routing. The previous GUI study in `prototypes/` is independent history.
 
-See [architecture](ARCHITECTURE.md), [definition and routing](CONSOLES.md), [visual standards](UI_UX_DESIGN.md) and the [Cycles workflow](GUI_PROTOTYPE_PIPELINE.md) for the implementation contract.
+See the [handoff](../HANDOFF.md) for the current build and test results. See [architecture](ARCHITECTURE.md), [definition and routing](CONSOLES.md), [visual standards](UI_UX_DESIGN.md) and the [Cycles workflow](GUI_PROTOTYPE_PIPELINE.md) for the implementation contract.
 
 ## Windows quick start
 
@@ -131,6 +131,6 @@ Start-Process ./build/ConsoleLab.exe -ArgumentList '--verify','build/perf' -Wait
 Get-Content build/perf/checks.txt
 ```
 
-The workspace checks also capture `patch.png`, `trace.png`, `side.png` and `confirm.png` using test-only connections. The normal workspace always opens unpatched.
+The workspace checks capture `patch.png`, `trace.png`, `side.png` and `confirm.png` using test-only connections. Review `instruments.png` and `icon-picker.png` for the source artwork. Check `options.png`, `levels.png` and `small-options.png` for the console actions and minimum window size. The normal workspace always opens unpatched.
 
 The `--capture-4k` option saves a 4096 × 3168 full desk as `ConsoleLab-AM2442-4K.png`. Views 9 and 16 cover the spring-retained MIC and main output sockets. The first four numbered PNGs correspond to the camera keys at a fixed simulation time. Views 10 and 19 show the PAD and polarity controls. Views 20 and 21 compare the control room and phones switches. Views 25 and 26 show both ends of the tape. Views 27 and 28 show the effects unit and monitor bay. Views 29 and 31 compare the pressed and raised control room mute. Views 22–24 show the AM2442 branding, paired output faders and input assignments. Views 6 and 12–14 show the send masters, EQ, processor and return assignments. Views 11 and 17 compare PFL and MAIN metering. View 18 shows the shortest AUX configuration. Compare [reference views](UI_UX_DESIGN.md#review-the-result) before accepting visual changes. The timing loop measures windowless 1920 × 1080 throughput including a final readback. CPU submission percentiles exclude that readback. Monitor synchronization and screen-sharing overhead are outside the test.

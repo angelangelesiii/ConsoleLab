@@ -7,6 +7,8 @@ _deps/
 
 # Python / Blender caches
 __pycache__/
+.ruff_cache/
+/studio/art/*.tmp.png
 *.pyc
 optix7cache.db
 
