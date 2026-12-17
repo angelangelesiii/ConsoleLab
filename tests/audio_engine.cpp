@@ -56,8 +56,29 @@ void alignedFree(void* ptr) noexcept {
         std::free(reinterpret_cast<void**>(ptr)[-1]);
     }
 }
+
+bool skipNativeDeviceProbe() noexcept {
+#if defined(_WIN32)
+    char* value = nullptr;
+    size_t valueSize = 0;
+    const auto status = _dupenv_s(&value, &valueSize, "CONSOLELAB_SKIP_NATIVE_DEVICE_PROBE");
+    const bool skip = status == 0 && value != nullptr && std::strcmp(value, "1") == 0;
+    std::free(value);
+    return skip;
+#else
+    const char* value = std::getenv("CONSOLELAB_SKIP_NATIVE_DEVICE_PROBE");
+    return value != nullptr && std::strcmp(value, "1") == 0;
+#endif
+}
 } // namespace
 
+#if defined(__GNUC__) && !defined(__clang__)
+// GCC misdiagnoses the matching malloc/free pairs in this test's global
+// allocation replacements as mismatched new/delete. Keep the exception scoped
+// to the harness that counts real-time allocations.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmismatched-new-delete"
+#endif
 void* operator new(std::size_t size) {
     recordAlloc();
     void* p = std::malloc(size);
@@ -157,6 +178,9 @@ void operator delete(void* ptr, std::align_val_t, const std::nothrow_t&) noexcep
 void operator delete[](void* ptr, std::align_val_t, const std::nothrow_t&) noexcept {
     alignedFree(ptr);
 }
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 namespace {
 class ScopedNoAlloc {
@@ -2322,8 +2346,7 @@ void testAudioEngineDeviceOpenFailureFallback(const lab::Kit& kit) {
           "Failed open must leave running=false with non-empty error");
 
     // Headless POSIX CTest uses NullAudioBackend and avoids host audio services.
-    const char* skipNativeProbe = std::getenv("CONSOLELAB_SKIP_NATIVE_DEVICE_PROBE");
-    if (skipNativeProbe == nullptr || std::strcmp(skipNativeProbe, "1") != 0) {
+    if (!skipNativeDeviceProbe()) {
         lab::audio::MiniaudioBackend realBackend;
         (void)realBackend.enumerateOutputDevices();
         check(!realBackend.start("nonexistent-consolelab-device-id", 256,

@@ -346,7 +346,10 @@ Session Session::example() {
         bool keys = track.name == "Keys";
         track.channels = keys ? 2u : 1u;
         for (auto [start, length] : ranges) {
-            Clip clip{start, length, 0.0, length, {}};
+            Clip clip;
+            clip.start = start;
+            clip.length = length;
+            clip.sourceDuration = length;
             auto& trace = clip.traces.emplace_back();
             constexpr int resolution = 600;
             trace.bins.reserve(size_t(length * resolution));
