@@ -18,8 +18,9 @@ The active build is defined by the root CMake project. The source, original Cycl
 | Lucide and Feather | Cursor resources included by Visage. | ISC and MIT |
 | [glslang](https://github.com/KhronosGroup/glslang/blob/vulkan-sdk-1.4.341.0/LICENSE.txt) and [SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross/tree/vulkan-sdk-1.4.341.0) | Shader build tools, vulkan-sdk-1.4.341.0. | glslang per-file permissive notices and SPIRV-Cross Apache-2.0 |
 | [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers/tree/v1.4.341) | Conditional graphics headers v1.4.341. | Apache-2.0 or MIT |
+| [miniaudio](https://github.com/mackron/miniaudio/tree/0.11.26) | David Reid, v0.11.26 (incl. bundled `dr_wav`, `dr_flac`, `dr_mp3` decoders and resampler). | MIT-0 or public domain |
 
-The development build copies notices into `build/notices`. Retain applicable notices and corresponding source when distributing. No audio library or audio media is included in the interactive console.
+The development build copies notices into `build/notices`. Retain applicable notices and corresponding source when distributing. No third-party audio media is included in the interactive console.
 
 ## Historical planning inventory
 
