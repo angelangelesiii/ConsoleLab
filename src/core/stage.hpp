@@ -37,6 +37,7 @@ struct Source {
     unsigned number = 0, color = 0;
     Properties properties;
     Icon icon = Icon::Auto, suggested = Icon::Auto;
+    bool hidden = false;
     Icon illustration() const;
 };
 struct SourceRegistry {
@@ -46,6 +47,7 @@ struct SourceRegistry {
     bool sync(const Session&, int live);
     SourceLevels levels(const Session&, double time) const;
     std::vector<SourceId> sourcesForTracks(const std::vector<TrackId>& trackIds) const;
+    size_t hiddenCount() const;
 };
 struct Cable {
     SourceId source;

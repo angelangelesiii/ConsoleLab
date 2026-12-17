@@ -10,15 +10,30 @@ constexpr size_t fanout = 8;
 }
 void Envelope::build() {
     overview.clear();
-    for (auto& bin : bins)
+    for (auto& bin : bins) {
         if (bin.low > bin.high)
-            bin = {0, 0};
+            bin = {0, 0, 0};
+        else {
+            const float peakAbs = std::max(-bin.low, bin.high);
+            if (bin.rms <= 0.f)
+                bin.rms = peakAbs * 0.55f;
+            else
+                bin.rms = std::min(bin.rms, peakAbs);
+        }
+    }
     while ((overview.empty() ? bins : overview.back()).size() >= fanout) {
         const auto& src = overview.empty() ? bins : overview.back();
         std::vector<Peak> next(src.size() / fanout);
-        for (size_t i = 0; i < next.size(); ++i)
-            for (size_t k = 0; k < fanout; ++k)
-                next[i].merge(src[i * fanout + k]);
+        for (size_t i = 0; i < next.size(); ++i) {
+            float sumSq = 0.f;
+            for (size_t k = 0; k < fanout; ++k) {
+                const auto& child = src[i * fanout + k];
+                next[i].low = std::min(next[i].low, child.low);
+                next[i].high = std::max(next[i].high, child.high);
+                sumSq += child.rms * child.rms;
+            }
+            next[i].rms = std::sqrt(sumSq / float(fanout));
+        }
         overview.push_back(std::move(next));
     }
 }
@@ -29,17 +44,30 @@ Peak Envelope::range(double from, double to) const {
     size_t a = size_t(std::clamp(from, 0., 1.) * count);
     size_t b = size_t(std::ceil(std::clamp(to, 0., 1.) * count));
     if (a >= b || from >= to)
-        return {0, 0};
+        return {0, 0, 0};
     Peak peak;
+    double sumSq = 0.0;
+    double weightSum = 0.0;
+    double blockWeight = 1.0;
+    auto accum = [&](const Peak& p) {
+        peak.low = std::min(peak.low, p.low);
+        peak.high = std::max(peak.high, p.high);
+        sumSq += double(p.rms) * double(p.rms) * blockWeight;
+        weightSum += blockWeight;
+    };
     for (size_t level = 0; a < b; ++level) {
         const auto& data = level ? overview[level - 1] : bins;
         while (a < b && (a % fanout || level == overview.size()))
-            peak.merge(data[a++]);
+            accum(data[a++]);
         while (a < b && b % fanout)
-            peak.merge(data[--b]);
+            accum(data[--b]);
         a /= fanout;
         b /= fanout;
+        blockWeight *= double(fanout);
     }
+    peak.rms = weightSum > 0.0 ? float(std::sqrt(sumSq / weightSum)) : 0.f;
+    const float peakAbs = std::max(-peak.low, peak.high);
+    peak.rms = std::min(peak.rms, peakAbs);
     return peak;
 }
 float Clip::at(double seconds, unsigned channel) const {
@@ -150,6 +178,52 @@ bool Session::moveTrack(size_t from, size_t to) {
     tracks.erase(tracks.begin() + static_cast<std::ptrdiff_t>(from));
     tracks.insert(tracks.begin() + static_cast<std::ptrdiff_t>(to), std::move(item));
     ++revision;
+    return true;
+}
+bool Session::setTrackColor(TrackId id, unsigned color) {
+    if (id == 0)
+        return false;
+    for (auto& t : tracks) {
+        if (t.id == id) {
+            t.color = color % trackColors;
+            ++revision;
+            return true;
+        }
+    }
+    return false;
+}
+bool Session::canMoveClipToTrack(size_t fromTrack, size_t clipIdx, size_t toTrack,
+                                 double newStart) const {
+    if (fromTrack >= tracks.size() || toTrack >= tracks.size() ||
+        clipIdx >= tracks[fromTrack].clips.size() || !std::isfinite(newStart) || newStart < 0.0)
+        return false;
+    const auto& srcTrack = tracks[fromTrack];
+    const auto& dstTrack = tracks[toTrack];
+    if (srcTrack.channels != dstTrack.channels)
+        return false;
+    const double a0 = newStart;
+    const double a1 = a0 + srcTrack.clips[clipIdx].length;
+    for (size_t i = 0; i < dstTrack.clips.size(); ++i) {
+        if (fromTrack == toTrack && i == clipIdx)
+            continue;
+        const double b0 = dstTrack.clips[i].start;
+        const double b1 = b0 + dstTrack.clips[i].length;
+        if (a0 < b1 - 1e-6 && b0 < a1 - 1e-6)
+            return false;
+    }
+    return true;
+}
+bool Session::moveClipToTrack(size_t fromTrack, size_t clipIdx, size_t toTrack, double newStart) {
+    if (!canMoveClipToTrack(fromTrack, clipIdx, toTrack, newStart))
+        return false;
+    Clip moved = std::move(tracks[fromTrack].clips[clipIdx]);
+    tracks[fromTrack].clips.erase(tracks[fromTrack].clips.begin() +
+                                  static_cast<std::ptrdiff_t>(clipIdx));
+    moved.start = std::max(0.0, newStart);
+    auto& dstClips = tracks[toTrack].clips;
+    dstClips.push_back(std::move(moved));
+    std::sort(dstClips.begin(), dstClips.end(),
+              [](const Clip& a, const Clip& b) { return a.start < b.start; });
     return true;
 }
 void Session::setAllOn(bool on) {
@@ -308,7 +382,10 @@ Session Session::example() {
                 if (i % 42 == 0)
                     accent = .62f + .5f * noise();
                 env = std::min(env * accent, 1.f);
-                trace.bins.push_back({-env * (.32f + .56f * noise()), env * (.37f + .63f * noise())});
+                const float lo = -env * (.32f + .56f * noise());
+                const float hi = env * (.37f + .63f * noise());
+                const float rms = env * (.26f + .22f * phrase);
+                trace.bins.push_back({lo, hi, std::min(rms, std::max(-lo, hi))});
             }
             if (keys) {
                 // A shared phrase with independent left and right emphasis. Keep the
@@ -319,9 +396,11 @@ Session Session::example() {
                     float t = float(i) / resolution;
                     auto& p = trace.bins[i];
                     float balance = .36f * std::sin(t * 2.13f) + .13f * std::cos(t * 4.68f);
-                    right.bins.push_back({p.low * (.88f + balance), p.high * (.91f + balance)});
+                    right.bins.push_back({p.low * (.88f + balance), p.high * (.91f + balance),
+                                          p.rms * (.90f + balance)});
                     p.low *= .92f - balance;
                     p.high *= .9f - balance;
+                    p.rms *= .91f - balance;
                 }
                 trace.build();
                 right.build();
@@ -401,9 +480,11 @@ Track scanWave(std::istream& in, uint64_t fileBytes, string name) {
     clip.sourceOffset = 0.0;
     clip.sourceDuration = clip.length;
     size_t count =
-        std::min<size_t>(size / stride, size_t(std::clamp(std::ceil(clip.length * 1000), 1., 500000.)));
-    count = std::min<size_t>(count, 1000000 / channels);
+        std::min<size_t>(size / stride, size_t(std::clamp(std::ceil(clip.length * 2000), 1., 600000.)));
+    count = std::min<size_t>(count, 1200000 / channels);
     clip.traces.resize(channels);
+    std::vector<std::vector<double>> sumSq(channels, std::vector<double>(count, 0.0));
+    std::vector<std::vector<uint32_t>> hits(channels, std::vector<uint32_t>(count, 0u));
     for (auto& trace : clip.traces)
         trace.bins.resize(count);
     in.seekg(std::streamoff(data));
@@ -420,16 +501,26 @@ Track scanWave(std::istream& in, uint64_t fileBytes, string name) {
                           : bits == 8 ? (float(raw) - 128) / 128
                                       : float(std::bit_cast<int32_t>(raw << (32 - bits))) / 2147483648.f;
                 if (std::isfinite(x)) {
-                    auto& trace = clip.traces[k / (bits / 8)];
+                    const size_t ch = k / (bits / 8);
+                    auto& trace = clip.traces[ch];
                     x = std::clamp(x, -1.f, 1.f);
-                    trace.bins[index].merge({x, x});
+                    trace.bins[index].low = std::min(trace.bins[index].low, x);
+                    trace.bins[index].high = std::max(trace.bins[index].high, x);
+                    sumSq[ch][index] += double(x) * double(x);
+                    hits[ch][index] += 1u;
                 }
             }
         }
         pos += bytes;
     }
-    for (auto& trace : clip.traces)
+    for (unsigned ch = 0; ch < channels; ++ch) {
+        auto& trace = clip.traces[ch];
+        for (size_t idx = 0; idx < count; ++idx) {
+            if (hits[ch][idx] > 0)
+                trace.bins[idx].rms = float(std::sqrt(sumSq[ch][idx] / double(hits[ch][idx])));
+        }
         trace.build();
+    }
     track.clips.push_back(std::move(clip));
     return track;
 }

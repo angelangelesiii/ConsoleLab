@@ -64,8 +64,8 @@ Get-Content build/perf/checks.txt
 ## Last verification and open work
 
 - **Windows x64 MSVC 2022 (`/W4`, 0 warnings):**
-  - `build-core` (`CONSOLE_UI=OFF`): **3/3 CTests PASS** (`desk`, `artwork`, `audio_engine`), zero audio-thread allocations (`ScopedNoAlloc`), 32-strip / 4-aux / 48 kHz / 256-sample average DSP block time **`~0.24 ms`** (`~4.5%` of the `5.33 ms` callback budget).
-  - `build` (`CONSOLE_UI=ON`): **3/3 CTests PASS**, **`--workspace-shots` 165/165 PASS** (`~65 FPS` workspace with 11 cables, `~240 FPS` tracks), **`--verify` 37/37 PASS** (`52.9 FPS` meter / `50.0 FPS` drag on default 22-in desk; `46.2 FPS` meter / `38.3 FPS` drag on 32-mono stress case), **`--capture` 31/31 bare hardware views clean** (audition glow suppressed when `workspace == false`).
+  - `build-core` (`CONSOLE_UI=OFF`): **3/3 CTests PASS** (`desk`, `artwork`, `audio_engine`), zero audio-thread allocations (`ScopedNoAlloc`), 32-strip / 4-aux / 48 kHz / 256-sample average DSP block time **`~0.24–0.36 ms`**.
+  - `build` (`CONSOLE_UI=ON`): **3/3 CTests PASS**, **`--workspace-shots` 177/177 PASS** (`~83.4 FPS` workspace with 11 cables, `~194.4 FPS` tracks with dual-layer Peak+RMS waveforms & vertical waveform zoom), **`--verify` 37/37 PASS** (`67.8 FPS` meter / `70.9 FPS` drag on default 22-in desk; `59.5 FPS` meter / `54.0 FPS` drag on 32-mono stress case), **`--capture` 31/31 bare hardware views clean** (audition glow suppressed when `workspace == false`).
 - **Open / Future work:**
   - Channel 3-band EQ, 100 Hz HPF, 7-band Master GEQ, 1-knob compressor, and 16 Kessler-Vogt FX DSP algorithms.
   - Project save/load (`.consolelab`), device presets, undo/redo, live hardware mic capture, and optional disk streaming behind `TrackReader`.

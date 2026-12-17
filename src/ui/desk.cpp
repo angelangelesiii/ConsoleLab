@@ -61,6 +61,9 @@ struct Desk : visage::ApplicationWindow {
             return visage::HitTestResult::Client;
         return visage::ApplicationWindow::hitTest(point);
     }
+    void mouseExit(const visage::MouseEvent&) override {
+        setCursorStyle(visage::MouseCursor::Arrow);
+    }
     void mouseMove(const visage::MouseEvent& e) override {
         shell.move(e.position);
         stage.mouse = e.position;
@@ -394,6 +397,7 @@ struct Desk : visage::ApplicationWindow {
             mixStr(input);
             if (auto it = stage.registry.sources.find(src); it != stage.registry.sources.end()) {
                 const auto& p = it->second.properties;
+                mix(it->second.hidden ? 1u : 0u);
                 mix(uint64_t(p.signal));
                 mix(uint64_t(p.connector));
                 mix(p.balanced ? 1u : 0u);
@@ -836,6 +840,26 @@ struct Desk : visage::ApplicationWindow {
                     flash(audition.bus == AuditionBus::None
                               ? "Auditioning off"
                               : "Auditioning " + ui::auditionLabel(audition, board));
+                }
+                if (stage.colorCommand) {
+                    auto [targets, col] = std::move(*stage.colorCommand);
+                    stage.colorCommand.reset();
+                    bool changed = false;
+                    for (SourceId sid : targets) {
+                        if (!sid.live() && shell.session.setTrackColor(sid.track, col))
+                            changed = true;
+                    }
+                    if (changed) {
+                        stage.sync(shell.session, board);
+                        if (tracks.isShowing())
+                            tracks.redraw();
+                    }
+                }
+                if (stage.hiddenChanged) {
+                    stage.hiddenChanged = false;
+                    syncAudioSessionAndPatch();
+                    if (tracks.isShowing())
+                        tracks.redraw();
                 }
                 syncAudioSessionIfChanged();
                 if (stage.popup == ui::Stage::Popup::None && (view == 5 || view == 6))
@@ -2231,10 +2255,76 @@ struct Desk : visage::ApplicationWindow {
         repaint(tracks);
         tracks.keyPress(visage::KeyEvent(Key::L, visage::kModifierShift, true));
         check(std::abs(tracks.offset - s.loopIn) < .001 &&
-                  std::abs(s.duration() / tracks.zoom - (s.loopOut - s.loopIn)) < .001,
+                  std::abs(tracks.timelineLength() / tracks.zoom - (s.loopOut - s.loopIn)) < .001,
               "Zoom to loop");
         click(tracks.panel, A::Fit);
         repaint(tracks);
+        // Waveform Zoom vertical slider popover (0% bottom -> 300% top, double-click resets to 0%).
+        {
+            click(tracks.panel, A::WaveZoom);
+            repaint(tracks);
+            check(tracks.popup.action == A::WaveZoom, "Waveform zoom button opens vertical slider");
+            Mouse wzDrag;
+            wzDrag.button_id = visage::kMouseButtonLeft;
+            wzDrag.position = {tracks.waveZoomSliderRect.x + tracks.waveZoomSliderRect.w * .5f,
+                               tracks.waveZoomSliderRect.y + 6.f};
+            tracks.mouseDown(wzDrag);
+            tracks.mouseUp(wzDrag);
+            repaint(tracks);
+            check(tracks.waveformZoom > 0.98f && tracks.waveformZoomScale() > 3.9f,
+                  "Waveform zoom top sets 300% vertical stretch");
+            shot(tracks, "tracks-wavezoom");
+            wzDrag.repeat_click_count = 2;
+            tracks.mouseDown(wzDrag);
+            tracks.mouseUp(wzDrag);
+            check(tracks.waveformZoom == 0.f && tracks.waveformZoomScale() == 1.f,
+                  "Double-clicking waveform zoom slider resets to 0%");
+            tracks.keyPress(visage::KeyEvent(Key::Escape, 0, true));
+            repaint(tracks);
+        }
+        // Moving full-length clip freely right past previous arrangement end + cross-track clip drag indication.
+        {
+            const auto savedClips0 = s.tracks[0].clips;
+            const auto savedClips1 = s.tracks[1].clips;
+            auto findClip = [&](int trIdx, int clIdx) {
+                auto it = std::find_if(tracks.panel.zones.begin(), tracks.panel.zones.end(),
+                                       [&](const auto& z) {
+                                           return z.action == A::Move && z.index == trIdx &&
+                                                  z.clip == clIdx;
+                                       });
+                check(it != tracks.panel.zones.end(), "Clip hit zone present");
+                return it->box;
+            };
+            // Move Drums full-length clip (0..120s) right past 120s!
+            const double prevDur = s.duration();
+            Rect c0 = findClip(0, 0);
+            Mouse mv;
+            mv.button_id = visage::kMouseButtonLeft;
+            mv.position = {c0.x + c0.w * .5f, c0.y + c0.h * .5f};
+            tracks.mouseDown(mv);
+            mv.position.x += 60.f;
+            tracks.mouseDrag(mv);
+            tracks.mouseUp(mv);
+            check(s.tracks[0].clips[0].start > 1.0 && s.duration() > prevDur + 1.0,
+                  "Full-length clip moves freely right past original arrangement end");
+            s.tracks[0].clips = savedClips0;
+            repaint(tracks);
+
+            // Drag Bass clip 1 vertically onto Drums lane (past 120s) to test cross-track visual indicator.
+            Rect c1 = findClip(1, 1);
+            mv.position = {c1.x + c1.w * .5f, c1.y + c1.h * .5f};
+            tracks.mouseDown(mv);
+            mv.position.x += 180.f;
+            mv.position.y -= tracks.laneHeight;
+            tracks.mouseDrag(mv);
+            repaint(tracks);
+            check(tracks.dragClipTargetTrack == 0, "Cross-track clip drag highlights destination lane");
+            shot(tracks, "tracks-clip-drag");
+            tracks.mouseUp(mv);
+            s.tracks[0].clips = savedClips0;
+            s.tracks[1].clips = savedClips1;
+            repaint(tracks);
+        }
         {
             bool timelineFired = false;
             bool timelineSeek = false;
@@ -2476,7 +2566,30 @@ struct Desk : visage::ApplicationWindow {
             check(!props.balanced && !props.condenser && !props.requiresPhantom &&
                       props.signal == Signal::Custom && props.dbu == -27,
                   "Individual source settings");
+            // Change playback source color from Source Cloud -> linked Track color updates automatically.
+            field(Field::ColorChoice, 4);
+            check(s.tracks[0].color == 4 && registry.at(first).color == 4,
+                  "Changing playback source color from Source Cloud updates linked track color");
+            field(Field::ColorChoice, 7);
             field(Field::Close);
+            // Hide & disable a live source, verify Hidden (1) drawer appears and restores it cleanly.
+            {
+                SourceId liveHide{0, 2};
+                gesture(pos(liveHide), true);
+                check(stage.popup == ui::Stage::Popup::Properties, "Open live source properties");
+                field(Field::HideSource);
+                check(stage.registry.sources.at(liveHide).hidden && stage.registry.hiddenCount() == 1 &&
+                          !layout.positions.contains(liveHide),
+                      "Hide & disable removes source from cloud and increments hiddenCount");
+                auto hBtn = screen(layout.cloud.x + layout.cloud.w - 150.f, layout.cloud.y + 12.f);
+                gesture(hBtn);
+                check(stage.popup == ui::Stage::Popup::Hidden, "Hidden (N) button opens hidden drawer");
+                shot(*this, "cloud-hidden-drawer");
+                field(Field::ShowSource, 0);
+                check(!stage.registry.sources.at(liveHide).hidden && stage.registry.hiddenCount() == 0 &&
+                          layout.positions.contains(liveHide),
+                      "Show button in Hidden drawer restores source to Source Cloud");
+            }
             float oldX = layout.positions.at(first).x;
             gesture(pos(first), false, 440, 0);
             check(std::abs(layout.positions.at(first).x - oldX - 440) < .01f,

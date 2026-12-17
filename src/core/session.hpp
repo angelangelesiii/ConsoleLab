@@ -13,10 +13,11 @@ using TrackId = uint64_t;
 constexpr unsigned trackColors = 16;
 // Offline envelopes only. Stereo retains two independent traces.
 struct Peak {
-    float low = 1, high = -1;
+    float low = 1, high = -1, rms = 0;
     void merge(Peak p) {
         low = std::min(low, p.low);
         high = std::max(high, p.high);
+        rms = std::max(rms, p.rms);
     }
 };
 struct Envelope {
@@ -57,6 +58,9 @@ struct Session {
     void append(std::vector<Track> added);
     void appendAt(std::vector<Track> added, double startSeconds, int targetTrackIndex = -1);
     bool moveTrack(size_t from, size_t to);
+    bool setTrackColor(TrackId id, unsigned color);
+    bool canMoveClipToTrack(size_t fromTrack, size_t clipIdx, size_t toTrack, double newStart) const;
+    bool moveClipToTrack(size_t fromTrack, size_t clipIdx, size_t toTrack, double newStart);
     void setAllOn(bool on);
     void soloOn(const std::vector<size_t>& indices);
     void setSelectedOn(const std::vector<size_t>& indices, bool on);

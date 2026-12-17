@@ -41,6 +41,8 @@ enum class Action {
     ResetOutputVolume,
     Zoom,
     Fit,
+    WaveZoom,
+    WaveZoomSlider,
     Timeline,
     Brace,
     VerticalScroll,
@@ -161,12 +163,18 @@ struct Tracks : visage::ApplicationWindow {
     void textInput(const string&) override;
     float scroll = 0, heightScale = 0, viewHeight = 1, dragY = 0;
     bool zoomDrag = false, snap = true;
+    float waveformZoom = 0.0f; // 0.0 = 0% (1.0x), 1.0 = 300% (4.0x)
+    Rect waveZoomPopupRect{}, waveZoomSliderRect{};
+    bool draggingWaveZoom = false;
     double offset = 0, zoom = 1, anchor = 0, clipStart = 0, gridStep = 1.0;
     float laneWidth = 1, laneHeight = 1;
     Hit active{}, popup{};
     bool reordering = false;
     int reorderFrom = -1, reorderInsert = -1;
     float reorderStartY = 0.f;
+    int dragClipTargetTrack = -1;
+    double dragClipTargetStart = 0.0;
+    bool dragClipValid = false;
     enum class SourceOverlay { None, Properties, Icons };
     SourceOverlay sourceOverlay = SourceOverlay::None;
     std::vector<SourceId> sourceTargets;
@@ -184,6 +192,9 @@ struct Tracks : visage::ApplicationWindow {
     std::vector<TrackId> selectedTrackIds() const;
     void openSourcePropertiesForSelected(visage::Point pos);
     void deleteSelectedTracks();
+    float waveformZoomScale() const { return 1.0f + 3.0f * std::clamp(waveformZoom, 0.f, 1.f); }
+    double timelineLength() const;
+    void updateCursor(visage::Point p);
     void open();
     void importFromDialog(void* ownerWindow = nullptr);
     void loadWaves(std::vector<fs::path>, double dropSeconds = 0.0, int targetTrack = -1);
@@ -195,8 +206,16 @@ struct Tracks : visage::ApplicationWindow {
     void mouseDown(const visage::MouseEvent&) override;
     void mouseDrag(const visage::MouseEvent&) override;
     void mouseUp(const visage::MouseEvent&) override;
+    void mouseEnter(const visage::MouseEvent& e) override {
+        panel.mouse = e.position;
+        updateCursor(e.position);
+    }
+    void mouseExit(const visage::MouseEvent&) override {
+        setCursorStyle(visage::MouseCursor::Arrow);
+    }
     void mouseMove(const visage::MouseEvent& e) override {
         panel.mouse = e.position;
+        updateCursor(e.position);
         redraw();
     }
     bool mouseWheel(const visage::MouseEvent&) override;

@@ -8,7 +8,7 @@ struct Stage {
     WorkspaceLayout layout;
     int live = 10;
     enum class Drag { None, Desk, Cloud, Source, Level, Resize, Marquee };
-    enum class Popup { None, Arrange, Properties, Icons, Confirm, Console, Set, Audition };
+    enum class Popup { None, Arrange, Properties, Icons, Confirm, Console, Set, Audition, Hidden };
     enum class Field {
         Order,
         Preset,
@@ -22,6 +22,10 @@ struct Stage {
         Close,
         Pick,
         IconChoice,
+        ColorChoice,
+        HideSource,
+        ShowSource,
+        ShowAll,
         Set,
         Group,
         AuditionChoice
@@ -36,11 +40,14 @@ struct Stage {
     std::vector<Control> controls;
     SourceId active;
     std::vector<SourceId> propertyTargets;
+    std::vector<SourceId> hiddenList;
     visage::Point mouse{-1, -1}, menuPoint;
     Location grip;
     Rect menu{}, level{};
     PatchBay bay;
     std::optional<std::pair<GroupSet, bool>> command;
+    std::optional<std::pair<std::vector<SourceId>, unsigned>> colorCommand;
+    bool hiddenChanged = false;
     string auditionSocket;
     AuditionTarget auditionCurrent{};
     std::optional<AuditionTarget> auditionCommand;
@@ -89,5 +96,6 @@ void applySourceLevel(SourceRegistry& registry, const std::vector<SourceId>& tar
 void drawSourcePropertiesPopup(Canvas& c, Paint& paint, const SourceRegistry& registry,
                                const std::vector<SourceId>& targets, bool iconsMode,
                                visage::Point menuPoint, visage::Point mouse, float width, float height,
-                               Rect& outMenu, Rect& outLevel, std::vector<Stage::Control>& outControls);
+                               Rect& outMenu, Rect& outLevel, std::vector<Stage::Control>& outControls,
+                               bool allowHide = true);
 } // namespace lab::ui

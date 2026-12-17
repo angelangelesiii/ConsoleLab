@@ -15,7 +15,8 @@ static bool validInput(const Layout& l, const string& input) {
 }
 void PatchBay::reconcile(const SourceRegistry& registry, const Layout& l) {
     std::erase_if(cables, [&](const auto& pair) {
-        return !registry.sources.contains(pair.first) || !validInput(l, pair.second);
+        auto it = registry.sources.find(pair.first);
+        return it == registry.sources.end() || it->second.hidden || !validInput(l, pair.second);
     });
 }
 string inputLabel(const string& input) {
@@ -45,7 +46,8 @@ string mismatch(const Properties& p, const string& input) {
 bool PatchBay::connect(const Cable& cable, const SourceRegistry& registry, const Layout& l,
                        bool confirmed) {
     auto [id, input] = cable;
-    if (!registry.sources.contains(id) || !validInput(l, input))
+    auto srcIt = registry.sources.find(id);
+    if (srcIt == registry.sources.end() || srcIt->second.hidden || !validInput(l, input))
         return false;
     auto prev = at(input);
     if (cables.contains(id) && cables.at(id) == input)
@@ -70,6 +72,10 @@ SourceLevels SourceRegistry::levels(const Session& s, double time) const {
     SourceLevels snapshot;
     for (auto& [id, source] : sources) {
         float a = 0;
+        if (source.hidden) {
+            snapshot.emplace(id, 0.f);
+            continue;
+        }
         if (id.live()) {
             float phase = float(time) * (2.4f + .17f * id.channel) + id.channel * 3.4f;
             a = .4f + .24f * std::sin(phase) + .12f * std::cos(phase * 3.7f);
@@ -91,6 +97,13 @@ std::vector<SourceId> SourceRegistry::sourcesForTracks(const std::vector<TrackId
             out.push_back(id);
     }
     return out;
+}
+size_t SourceRegistry::hiddenCount() const {
+    size_t n = 0;
+    for (const auto& [_, s] : sources)
+        if (s.hidden)
+            ++n;
+    return n;
 }
 Icon Source::illustration() const {
     if (icon != Icon::Auto)
@@ -127,7 +140,7 @@ std::vector<Feed> PatchBay::feeds(const SourceRegistry& registry, const SourceLe
         bool mic = v.at(key + ".mic") != 0;
         auto sample = [&](SourceId id) {
             auto it = registry.sources.find(id);
-            if (it == registry.sources.end())
+            if (it == registry.sources.end() || it->second.hidden)
                 return 0.f;
             const auto& p = it->second.properties;
             if (p.requiresPhantom &&
@@ -158,7 +171,8 @@ bool SourceRegistry::sync(const Session& session, int live) {
         auto props = it == sources.end() ? (id.live() ? presets[0] : presets[2]) : it->second.properties;
         Icon icon = it == sources.end() ? Icon::Auto : it->second.icon;
         Icon suggested = it == sources.end() ? guessIcon(name) : it->second.suggested;
-        updated.emplace(id, Source{id, std::move(name), number, color, props, icon, suggested});
+        bool hidden = it == sources.end() ? false : it->second.hidden;
+        updated.emplace(id, Source{id, std::move(name), number, color, props, icon, suggested, hidden});
     };
     unsigned number = 0;
     for (auto& t : session.tracks) {
@@ -431,30 +445,46 @@ string resolveStripInheritedName(const Strip& strip, const PatchBay& bay, const 
         if (!bay.cables.contains(sid))
             return {{0, ~0u}, {}};
         auto it = reg.sources.find(sid);
-        if (it == reg.sources.end())
+        if (it == reg.sources.end() || it->second.hidden)
             return {{0, ~0u}, {}};
         return {sid, it->second.name};
     };
-    if (isMic || !strip.stereo) {
-        auto [_, name] = nameForSocket(strip.id + (isMic ? ".xlr" : ".line"));
-        return name.empty() ? string{} : formatScribbleStripName(name);
-    }
-    auto [sidL, nameL] = nameForSocket(strip.id + ".line");
-    auto [sidR, nameR] = nameForSocket(strip.id + ".right");
-    if (nameL.empty() && nameR.empty())
-        return {};
-    if (nameR.empty())
-        return formatScribbleStripName(nameL);
-    if (nameL.empty())
-        return formatScribbleStripName(nameR);
-    // Merge matching stereo pair (e.g. "Keys L" + "Keys R" from same track -> "Keys").
-    if (!sidL.live() && sidL.track == sidR.track) {
-        if (nameL.size() > 2 && nameL.ends_with(" L") && nameR.size() > 2 && nameR.ends_with(" R") &&
-            nameL.substr(0, nameL.size() - 2) == nameR.substr(0, nameR.size() - 2)) {
-            return formatScribbleStripName(nameL.substr(0, nameL.size() - 2));
+    auto resolveStereoLine = [&]() -> string {
+        auto [sidL, nameL] = nameForSocket(strip.id + ".line");
+        auto [sidR, nameR] = nameForSocket(strip.id + ".right");
+        if (nameL.empty() && nameR.empty())
+            return {};
+        if (nameR.empty())
+            return formatScribbleStripName(nameL);
+        if (nameL.empty())
+            return formatScribbleStripName(nameR);
+        // Merge matching stereo pair (e.g. "Keys L" + "Keys R" from same track -> "Keys").
+        if (!sidL.live() && sidL.track == sidR.track) {
+            if (nameL.size() > 2 && nameL.ends_with(" L") && nameR.size() > 2 && nameR.ends_with(" R") &&
+                nameL.substr(0, nameL.size() - 2) == nameR.substr(0, nameR.size() - 2)) {
+                return formatScribbleStripName(nameL.substr(0, nameL.size() - 2));
+            }
         }
+        return formatScribbleStripName(nameL + "\n" + nameR);
+    };
+    if (!strip.stereo) {
+        auto [_, primary] = nameForSocket(strip.id + (isMic ? ".xlr" : ".line"));
+        if (!primary.empty())
+            return formatScribbleStripName(primary);
+        // Fallback to the other physical jack when only one input (e.g. TRS LINE) is patched.
+        auto [__, fallback] = nameForSocket(strip.id + (isMic ? ".line" : ".xlr"));
+        return fallback.empty() ? string{} : formatScribbleStripName(fallback);
     }
-    return formatScribbleStripName(nameL + "\n" + nameR);
+    if (isMic) {
+        auto [_, micName] = nameForSocket(strip.id + ".xlr");
+        if (!micName.empty())
+            return formatScribbleStripName(micName);
+        return resolveStereoLine();
+    }
+    if (string lineName = resolveStereoLine(); !lineName.empty())
+        return lineName;
+    auto [_, micFallback] = nameForSocket(strip.id + ".xlr");
+    return micFallback.empty() ? string{} : formatScribbleStripName(micFallback);
 }
 void WorkspaceLayout::init(float deskWidth) {
     columns = std::max(2, int(std::round(deskWidth / cellWidth)));
@@ -480,7 +510,8 @@ void WorkspaceLayout::arrange(const SourceRegistry& registry, Arrangement order)
     automatic = order;
     std::vector<const Source*> sorted;
     for (auto& [_, s] : registry.sources)
-        sorted.push_back(&s);
+        if (!s.hidden)
+            sorted.push_back(&s);
     auto folded = [](string s) {
         for (auto& ch : s)
             ch = char(std::tolower(static_cast<unsigned char>(ch)));
@@ -550,14 +581,17 @@ void WorkspaceLayout::sync(const SourceRegistry& registry) {
         arrange(registry, *automatic);
         return;
     }
-    std::erase_if(positions, [&](const auto& pair) { return !registry.sources.contains(pair.first); });
+    std::erase_if(positions, [&](const auto& pair) {
+        auto it = registry.sources.find(pair.first);
+        return it == registry.sources.end() || it->second.hidden;
+    });
     if (positions.empty()) {
         arrange(registry, Arrangement::Type);
         return;
     }
     size_t i = 0;
-    for (auto& [id, _] : registry.sources) {
-        if (positions.contains(id))
+    for (auto& [id, src] : registry.sources) {
+        if (src.hidden || positions.contains(id))
             continue;
         Location p;
         do {

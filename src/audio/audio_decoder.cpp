@@ -103,22 +103,35 @@ std::vector<Envelope> buildEnvelopeTraces(const DecodedAudio& decoded) {
     const double lengthSec =
         static_cast<double>(frames) / static_cast<double>(decoded.targetSampleRate);
 
-    // Match scanWave()'s peak envelope resolution: ~1 ms bins, capped at 500k and 1M/channels.
+    // High-detail peak + RMS envelope: ~0.5 ms bins (2000 bins/sec), capped at 600k and 1.2M/channels.
     size_t binCount = static_cast<size_t>(std::min<int64_t>(
-        frames, static_cast<int64_t>(std::clamp(std::ceil(lengthSec * 1000.0), 1.0, 500000.0))));
-    binCount = std::max<size_t>(1, std::min<size_t>(binCount, 1000000u / chCount));
+        frames, static_cast<int64_t>(std::clamp(std::ceil(lengthSec * 2000.0), 1.0, 600000.0))));
+    binCount = std::max<size_t>(1, std::min<size_t>(binCount, 1200000u / chCount));
 
     std::vector<Envelope> traces(chCount);
+    std::vector<double> sumSq(binCount, 0.0);
+    std::vector<uint32_t> hitCount(binCount, 0u);
     for (unsigned c = 0; c < chCount; ++c) {
         auto& trace = traces[c];
         trace.bins.resize(binCount);
+        std::fill(sumSq.begin(), sumSq.end(), 0.0);
+        std::fill(hitCount.begin(), hitCount.end(), 0u);
         const auto& channelData = decoded.pcm[c];
         for (int64_t f = 0; f < frames; ++f) {
             const size_t binIdx = static_cast<size_t>(
                 (static_cast<uint64_t>(f) * static_cast<uint64_t>(binCount)) /
                 static_cast<uint64_t>(frames));
             const float clamped = std::clamp(channelData[static_cast<size_t>(f)], -1.0f, 1.0f);
-            trace.bins[binIdx].merge({clamped, clamped});
+            trace.bins[binIdx].low = std::min(trace.bins[binIdx].low, clamped);
+            trace.bins[binIdx].high = std::max(trace.bins[binIdx].high, clamped);
+            sumSq[binIdx] += static_cast<double>(clamped) * static_cast<double>(clamped);
+            hitCount[binIdx] += 1u;
+        }
+        for (size_t b = 0; b < binCount; ++b) {
+            if (hitCount[b] > 0u) {
+                trace.bins[b].rms =
+                    static_cast<float>(std::sqrt(sumSq[b] / static_cast<double>(hitCount[b])));
+            }
         }
         trace.build();
     }

@@ -183,13 +183,16 @@ void AudioEngine::publishSessionAndPatch(
         if (!lastPatchBay_.cables.contains(sid)) {
             return feed;
         }
+        const auto srcIt = lastRegistry_.sources.find(sid);
+        if (srcIt == lastRegistry_.sources.end() || srcIt->second.hidden) {
+            return feed;
+        }
         feed.connected = true;
         if (sid.live()) {
             return feed;
         }
-        const auto srcIt = lastRegistry_.sources.find(sid);
         const auto trkIt = trackIdToIndex.find(sid.track);
-        if (srcIt == lastRegistry_.sources.end() || trkIt == trackIdToIndex.end()) {
+        if (trkIt == trackIdToIndex.end()) {
             return feed;
         }
         const auto& tr = sessionSnap->tracks[static_cast<size_t>(trkIt->second)];

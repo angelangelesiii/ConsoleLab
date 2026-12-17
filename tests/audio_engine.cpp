@@ -2435,6 +2435,24 @@ void testAudioEngineCalibrationAndControls(const lab::Kit& kit) {
     engine.sendTransport(true, 0.25, true, false, 0.0, 10.0);
     auto outTrimmed = rawBackend->pumpBlocks(6);
     check(peakAbs(outTrimmed.right) > 0.05f, "Trimmed clip must play audio at trimmed start time");
+    // Verify decoded audio waveform envelope populates true RMS alongside peak extrema.
+    {
+        const lab::Peak p = session.tracks[0].clips[0].traces[0].range(0.1, 0.4);
+        const float maxAbs = std::max(-p.low, p.high);
+        check(p.rms > 0.01f && p.rms <= maxAbs + 1e-4f,
+              "Decoded audio envelope must populate true RMS <= peak");
+    }
+    // Verify hidden source is silenced in AudioEngine real-time playback.
+    reg.sources.at({session.tracks[0].id, 0}).hidden = true;
+    engine.syncSessionAndPatch(session, reg, bay, board);
+    auto outHidden = rawBackend->pumpBlocks(4);
+    float hiddenTailR = 0.0f;
+    for (size_t i = outHidden.right.size() * 3 / 4; i < outHidden.right.size(); ++i) {
+        hiddenTailR = std::max(hiddenTailR, std::abs(outHidden.right[i]));
+    }
+    check(hiddenTailR < 1e-6f && engine.pollTelemetry().mainR < 1e-6f,
+          "Hidden source must be disabled/silent in AudioEngine");
+    reg.sources.at({session.tracks[0].id, 0}).hidden = false;
     check(session.trimClipLeft(0, 0, 0.0), "Restore clip start");
     engine.syncSessionAndPatch(session, reg, bay, board);
     engine.sendTransport(true, 0.0, true, false, 0.0, 10.0);

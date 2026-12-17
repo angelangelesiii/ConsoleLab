@@ -1319,6 +1319,76 @@ int main(int argc, char** argv) {
             check(s.deleteClip(drumsIdx, 1) && s.tracks[drumsIdx].clips.size() == 1,
                   "Delete clip removes only targeted clip");
         }
+
+        // Phase D TDD tests: TRS inherit fallback, hidden/disabled sources, linked color, cross-track clip move, RMS envelopes.
+        {
+            Session s = Session::example();
+            SourceRegistry reg;
+            reg.sync(s, 2);
+            PatchBay bay;
+            auto vals = l.defaults();
+            // Mono strip ch1 defaults to mic == 1. Patch a TRS playback source into ch1.line ONLY.
+            const SourceId drumsSrc{s.tracks[0].id, 0};
+            vals["ch1.mic"] = 1.f;
+            check(bay.connect({drumsSrc, "ch1.line"}, reg, l, true), "Patch Drums TRS -> ch1.line");
+            check(resolveStripInheritedName(l.strips[0], bay, reg, vals) == "Drums",
+                  "Inherit source names falls back to patched TRS LINE input when XLR is empty");
+            // When BOTH XLR and LINE are patched, MIC/LINE switch selects which one wins.
+            check(bay.connect({{0, 0}, "ch1.xlr"}, reg, l, true), "Patch Live 1 -> ch1.xlr too");
+            check(resolveStripInheritedName(l.strips[0], bay, reg, vals) == "Live 1",
+                  "With both XLR and LINE patched, MIC switch selects XLR name");
+            vals["ch1.mic"] = 0.f;
+            check(resolveStripInheritedName(l.strips[0], bay, reg, vals) == "Drums",
+                  "With both XLR and LINE patched, LINE switch selects TRS name");
+
+            // Hidden & disabled sources: disconnects cable, blocks connect, omitted from layout, countable & restorable.
+            WorkspaceLayout wl;
+            wl.init(l.w);
+            wl.sync(reg);
+            check(reg.hiddenCount() == 0 && wl.positions.contains(drumsSrc),
+                  "Visible source starts in WorkspaceLayout");
+            reg.sources.at(drumsSrc).hidden = true;
+            bay.reconcile(reg, l);
+            wl.sync(reg);
+            check(reg.hiddenCount() == 1 && !bay.cables.contains(drumsSrc) &&
+                      !bay.connect({drumsSrc, "ch1.line"}, reg, l, true) &&
+                      !wl.positions.contains(drumsSrc),
+                  "Hidden source disconnects, blocks patching, and leaves cloud layout");
+            reg.sources.at(drumsSrc).hidden = false;
+            wl.sync(reg);
+            check(reg.hiddenCount() == 0 && wl.positions.contains(drumsSrc) &&
+                      bay.connect({drumsSrc, "ch1.line"}, reg, l, true),
+                  "Restoring hidden source returns it to cloud layout and enables patching");
+
+            // Linked track color change via SourceId (updates both stereo sides, ignores live).
+            const TrackId keysId = s.tracks[3].id;
+            const SourceId keysL{keysId, 0}, keysR{keysId, 1}, live0{0, 0};
+            check(s.setTrackColor(keysId, 11), "setTrackColor updates stereo track color");
+            reg.sync(s, 2);
+            check(s.tracks[3].color == 11 && reg.sources.at(keysL).color == 11 &&
+                      reg.sources.at(keysR).color == 11 && !s.setTrackColor(0, 5),
+                  "Track color syncs to both stereo sources and rejects live TrackId 0");
+            (void)live0;
+
+            // Cross-track clip move + moving past original duration.
+            const double origDur = s.duration();
+            // Track 1 (Bass, mono) clip 0 (0..56) cannot move onto Track 0 (Drums, mono) at 10 (overlap with 0..120),
+            // nor onto Track 3 (Keys, stereo) at 130 (channel mismatch),
+            // CAN move onto Track 0 at 125 (past original duration!).
+            check(!s.canMoveClipToTrack(1, 0, 0, 10.0), "Rejects overlapping cross-track clip drop");
+            check(!s.canMoveClipToTrack(1, 0, 3, 130.0), "Rejects mono->stereo cross-track clip drop");
+            check(s.canMoveClipToTrack(1, 0, 0, 125.0) && s.moveClipToTrack(1, 0, 0, 125.0),
+                  "Moves mono clip cleanly onto another mono track past original end");
+            check(s.tracks[0].clips.size() == 2 && s.tracks[1].clips.size() == 1 &&
+                      s.duration() > origDur + 50.0,
+                  "Cross-track move transfers clip and grows session duration cleanly");
+
+            // Detailed Peak + RMS envelope query.
+            const Peak p = s.tracks[0].clips[0].traces[0].range(0.05, 0.25);
+            const float maxAbs = std::max(-p.low, p.high);
+            check(p.rms > 0.01f && p.rms <= maxAbs + 1e-4f,
+                  "Envelope range returns valid RMS body bounded by peak amplitude");
+        }
         std::cout << "15 layouts, calibrated faders, hit regions, routing and validation passed\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
