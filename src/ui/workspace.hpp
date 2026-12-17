@@ -162,8 +162,10 @@ struct Tracks : visage::ApplicationWindow {
     void mouseDown(const visage::MouseEvent&) override;
     void mouseDrag(const visage::MouseEvent&) override;
     void mouseUp(const visage::MouseEvent&) override {
-        if (active.action == Action::Timeline && !zoomDrag)
+        if (active.action == Action::Timeline && !zoomDrag) {
             shell.session.cursor = seconds(float(anchor));
+            shell.notifyTransportChanged(true);
+        }
         active = panel.held = {};
         redraw();
     }

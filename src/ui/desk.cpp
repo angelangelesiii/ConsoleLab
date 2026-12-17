@@ -414,6 +414,10 @@ struct Desk : visage::ApplicationWindow {
         if (audioStarted)
             audioEngine.syncSessionAndPatch(shell.session, stage.registry, stage.bay, board);
     }
+    void syncAudioSessionIfChanged() {
+        if (computeAudioFingerprint() != lastAudioSyncFingerprint)
+            syncAudioSessionAndPatch();
+    }
     void syncAudioTransport(bool doSeek) {
         if (!audioStarted)
             return;
@@ -463,13 +467,20 @@ struct Desk : visage::ApplicationWindow {
         audioSettings.bufferSize = bufferSize > 0 ? bufferSize : 256u;
         if (!interactive)
             return;
+        const bool wasStarted = audioStarted;
         if (audioEngine.reconfigureDevice(audioSettings.deviceId, audioSettings.bufferSize)) {
             audioStarted = true;
             auto st = audioEngine.status();
             shell.audioSampleRate = st.sampleRate > 0 ? st.sampleRate : 48000u;
             audioSettings.deviceId = st.deviceId;
             audioSettings.bufferSize = st.bufferSize > 0 ? st.bufferSize : audioSettings.bufferSize;
+            syncAudioControls();
+            audioEngine.setAudition(audition);
+            audioEngine.setOutputGainDb(audioSettings.outputGainDb);
+            audioEngine.setLimiterEnabled(audioSettings.limiterEnabled);
             syncAudioSessionAndPatch();
+            if (!wasStarted)
+                syncAudioTransport(true);
             if (!st.error.empty()) {
                 flash(st.error, 4);
             } else {
@@ -478,6 +489,7 @@ struct Desk : visage::ApplicationWindow {
                       std::to_string(audioSettings.bufferSize) + " smp)");
             }
         } else {
+            audioStarted = false;
             auto st = audioEngine.status();
             flash("Audio unavailable: " + (st.error.empty() ? string("device error") : st.error), 5);
         }
@@ -542,9 +554,7 @@ struct Desk : visage::ApplicationWindow {
                 preset(view);
             shell.phase = t;
             shell.loadedAudioBytes = ui::sessionAudioBytes(shell.session);
-            const uint64_t fp = computeAudioFingerprint();
-            if (fp != lastAudioSyncFingerprint)
-                syncAudioSessionAndPatch();
+            syncAudioSessionIfChanged();
             if (audioStarted) {
                 auto tel = audioEngine.pollTelemetry();
                 auto st = audioEngine.status();
@@ -742,7 +752,7 @@ struct Desk : visage::ApplicationWindow {
                               ? "Auditioning off"
                               : "Auditioning " + ui::auditionLabel(audition, board));
                 }
-                syncAudioSessionAndPatch();
+                syncAudioSessionIfChanged();
                 if (stage.popup == ui::Stage::Popup::None && (view == 5 || view == 6))
                     preset(view);
                 redraw();
@@ -917,7 +927,7 @@ struct Desk : visage::ApplicationWindow {
     }
     void mouseUp(const Mouse& e) override {
         stage.release(world(e.position), board);
-        syncAudioSessionAndPatch();
+        syncAudioSessionIfChanged();
         shell.panel.held = {};
         shell.seek = false;
         shell.draggingOutput = false;
@@ -1750,6 +1760,22 @@ struct Desk : visage::ApplicationWindow {
               "Zoom to loop");
         click(tracks.panel, A::Fit);
         repaint(tracks);
+        {
+            bool timelineFired = false;
+            bool timelineSeek = false;
+            auto savedTransportCb = shell.onTransportChanged;
+            shell.onTransportChanged = [&](bool playing, double seekSec, bool doSeek) {
+                timelineFired = true;
+                timelineSeek = doSeek;
+                if (savedTransportCb)
+                    savedTransportCb(playing, seekSec, doSeek);
+            };
+            click(tracks.panel, A::Timeline);
+            shell.onTransportChanged = std::move(savedTransportCb);
+            check(timelineFired && timelineSeek,
+                  "Clicking Tracks timeline ruler fires onTransportChanged(true)");
+            repaint(tracks);
+        }
         Mouse drag;
         drag.button_id = visage::kMouseButtonLeft;
         drag.position = {520, 130};
