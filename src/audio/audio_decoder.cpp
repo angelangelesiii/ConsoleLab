@@ -379,8 +379,10 @@ std::shared_ptr<const DecodedAudio> resampleDecodedAudio(const DecodedAudio& src
     ma_uint64 expectedOut = 0;
     if (ma_data_converter_get_expected_output_frame_count(
             &guard.converter, static_cast<ma_uint64>(src.frameCount), &expectedOut) == MA_SUCCESS) {
-        if (expectedOut > std::numeric_limits<size_t>::max()) {
-            throw std::runtime_error("Audio memory budget exceeded");
+        if constexpr (sizeof(ma_uint64) > sizeof(size_t)) {
+            if (expectedOut > std::numeric_limits<size_t>::max()) {
+                throw std::runtime_error("Audio memory budget exceeded");
+            }
         }
         const size_t expectedBytes =
             computeChunkBytes(static_cast<size_t>(expectedOut), src.channelCount);
