@@ -5,6 +5,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -12,6 +15,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include "audio/audio_decoder.hpp"
 #include "core/console.hpp"
 #include "core/stage.hpp"
 #include "dsp/console_engine.hpp"
@@ -1460,6 +1464,503 @@ void testTopologyHotSwapAnd32ChPerf(const lab::Kit& kit) {
               peakAbs(oddL) > 0.005f,
           "Re-pressing Play at end-of-session must rewind to 0 and replay cleanly");
 }
+
+void appendLe16(std::vector<uint8_t>& out, uint16_t v) {
+    out.push_back(static_cast<uint8_t>(v & 0xffu));
+    out.push_back(static_cast<uint8_t>((v >> 8) & 0xffu));
+}
+
+void appendLe32(std::vector<uint8_t>& out, uint32_t v) {
+    out.push_back(static_cast<uint8_t>(v & 0xffu));
+    out.push_back(static_cast<uint8_t>((v >> 8) & 0xffu));
+    out.push_back(static_cast<uint8_t>((v >> 16) & 0xffu));
+    out.push_back(static_cast<uint8_t>((v >> 24) & 0xffu));
+}
+
+std::vector<uint8_t> initWavHeader(uint16_t audioFormat, uint16_t channels, unsigned sampleRate,
+                                   uint16_t bitsPerSample, int frames) {
+    const uint16_t blockAlign = static_cast<uint16_t>(channels * (bitsPerSample / 8u));
+    const uint32_t dataBytes = static_cast<uint32_t>(frames) * blockAlign;
+    std::vector<uint8_t> bytes;
+    bytes.reserve(44u + dataBytes);
+    auto pushTag = [&](const char* tag) {
+        for (int i = 0; i < 4; ++i) {
+            bytes.push_back(static_cast<uint8_t>(tag[i]));
+        }
+    };
+    pushTag("RIFF");
+    appendLe32(bytes, 36u + dataBytes);
+    pushTag("WAVE");
+    pushTag("fmt ");
+    appendLe32(bytes, 16u);
+    appendLe16(bytes, audioFormat);
+    appendLe16(bytes, channels);
+    appendLe32(bytes, sampleRate);
+    appendLe32(bytes, sampleRate * blockAlign);
+    appendLe16(bytes, blockAlign);
+    appendLe16(bytes, bitsPerSample);
+    pushTag("data");
+    appendLe32(bytes, dataBytes);
+    return bytes;
+}
+
+std::vector<uint8_t> makeStereoWav16(unsigned sampleRate, int frames, double freqL, float ampL,
+                                     double freqR, float ampR) {
+    auto bytes = initWavHeader(1u, 2u, sampleRate, 16u, frames);
+    constexpr double twoPi = 6.28318530717958647692;
+    for (int i = 0; i < frames; ++i) {
+        const double l = std::clamp(
+            static_cast<double>(ampL) * std::sin(twoPi * freqL * static_cast<double>(i) / sampleRate),
+            -1.0, 1.0);
+        const double r = std::clamp(
+            static_cast<double>(ampR) * std::sin(twoPi * freqR * static_cast<double>(i) / sampleRate),
+            -1.0, 1.0);
+        const auto sL = static_cast<int16_t>(std::llround(l * 32767.0));
+        const auto sR = static_cast<int16_t>(std::llround(r * 32767.0));
+        appendLe16(bytes, static_cast<uint16_t>(sL));
+        appendLe16(bytes, static_cast<uint16_t>(sR));
+    }
+    return bytes;
+}
+
+std::vector<uint8_t> makeMonoWavFloat32WithNonFinite(unsigned sampleRate, int frames) {
+    auto bytes = initWavHeader(3u, 1u, sampleRate, 32u, frames);
+    for (int i = 0; i < frames; ++i) {
+        float s = 0.25f;
+        if (i == 10) {
+            s = std::numeric_limits<float>::quiet_NaN();
+        } else if (i == 20) {
+            s = std::numeric_limits<float>::infinity();
+        } else if (i == 30) {
+            s = -std::numeric_limits<float>::infinity();
+        }
+        uint32_t bits = 0;
+        std::memcpy(&bits, &s, sizeof(bits));
+        appendLe32(bytes, bits);
+    }
+    return bytes;
+}
+
+std::vector<uint8_t> makeMonoFlac16(unsigned sampleRate, const std::vector<int16_t>& samples) {
+    // Valid 1-frame verbatim 16-bit mono FLAC (supports 48000 Hz, <= 256 samples).
+    std::vector<uint8_t> out{'f', 'L', 'a', 'C'};
+    // STREAMINFO metadata block (last = 1, type = 0, len = 34).
+    out.push_back(0x80);
+    out.push_back(0x00);
+    out.push_back(0x00);
+    out.push_back(0x22);
+
+    const uint16_t blockSize = static_cast<uint16_t>(samples.size());
+    out.push_back(static_cast<uint8_t>(blockSize >> 8));
+    out.push_back(static_cast<uint8_t>(blockSize & 0xffu));
+    out.push_back(static_cast<uint8_t>(blockSize >> 8));
+    out.push_back(static_cast<uint8_t>(blockSize & 0xffu));
+    for (int i = 0; i < 6; ++i) {
+        out.push_back(0); // unknown min/max frame size
+    }
+    const uint64_t totalSamples = samples.size();
+    const uint64_t infoPacked =
+        (static_cast<uint64_t>(sampleRate) << 44) | (0ULL << 41) | (15ULL << 36) | totalSamples;
+    for (int shift = 56; shift >= 0; shift -= 8) {
+        out.push_back(static_cast<uint8_t>((infoPacked >> shift) & 0xffu));
+    }
+    for (int i = 0; i < 16; ++i) {
+        out.push_back(0); // MD5 unset
+    }
+
+    const size_t frameStart = out.size();
+    out.push_back(0xFF);
+    out.push_back(0xF8);
+    // Blocksize code 0110 (8-bit (n-1) in header), sample rate code 1010 (48 kHz).
+    out.push_back(0x6A);
+    // Channel 0000 (1 ch mono), bps 100 (16-bit), reserved 0.
+    out.push_back(0x08);
+    // UTF-8 frame index 0.
+    out.push_back(0x00);
+    // 8-bit blocksize - 1.
+    out.push_back(static_cast<uint8_t>(blockSize - 1));
+
+    // CRC-8 (poly 0x07) over frame header bytes.
+    uint8_t crc8 = 0;
+    for (size_t i = frameStart; i < out.size(); ++i) {
+        crc8 ^= out[i];
+        for (int b = 0; b < 8; ++b) {
+            crc8 = (crc8 & 0x80u) ? static_cast<uint8_t>((crc8 << 1) ^ 0x07u)
+                                   : static_cast<uint8_t>(crc8 << 1);
+        }
+    }
+    out.push_back(crc8);
+
+    // Subframe header: verbatim (0x02), 0 wasted bits.
+    out.push_back(0x02);
+    for (int16_t s : samples) {
+        const uint16_t u = static_cast<uint16_t>(s);
+        out.push_back(static_cast<uint8_t>(u >> 8));
+        out.push_back(static_cast<uint8_t>(u & 0xffu));
+    }
+
+    // CRC-16 (poly 0x8005) over entire frame.
+    uint16_t crc16 = 0;
+    for (size_t i = frameStart; i < out.size(); ++i) {
+        crc16 ^= static_cast<uint16_t>(out[i]) << 8;
+        for (int b = 0; b < 8; ++b) {
+            crc16 = (crc16 & 0x8000u) ? static_cast<uint16_t>((crc16 << 1) ^ 0x8005u)
+                                      : static_cast<uint16_t>(crc16 << 1);
+        }
+    }
+    out.push_back(static_cast<uint8_t>(crc16 >> 8));
+    out.push_back(static_cast<uint8_t>(crc16 & 0xffu));
+    return out;
+}
+
+int countRisingZeroCrossings(const std::vector<float>& buf, size_t start, size_t end) {
+    int crossings = 0;
+    for (size_t i = start + 1; i < end; ++i) {
+        if (buf[i - 1] <= 0.0f && buf[i] > 0.0f) {
+            ++crossings;
+        }
+    }
+    return crossings;
+}
+
+void testSupportedExtensions() {
+    using lab::audio::isSupportedAudioExtension;
+    check(isSupportedAudioExtension("stem.wav"), ".wav must be supported");
+    check(isSupportedAudioExtension("STEM.WAV"), ".WAV must be supported");
+    check(isSupportedAudioExtension("dir/track.flac"), ".flac must be supported");
+    check(isSupportedAudioExtension("dir/TRACK.FLAC"), ".FLAC must be supported");
+    check(isSupportedAudioExtension("vocal.mp3"), ".mp3 must be supported");
+    check(isSupportedAudioExtension("vocal.Mp3"), ".Mp3 must be supported");
+
+    check(!isSupportedAudioExtension("notes.txt"), ".txt must not be supported");
+    check(!isSupportedAudioExtension("cover.png"), ".png must not be supported");
+    check(!isSupportedAudioExtension("loop.ogg"), ".ogg must not be supported");
+    check(!isSupportedAudioExtension(""), "empty path must not be supported");
+    check(!isSupportedAudioExtension("no_extension"), "extensionless path must not be supported");
+}
+
+void testDecodeWavAndResample() {
+    constexpr unsigned nativeRate = 44100;
+    constexpr unsigned targetRate = 48000;
+    constexpr int nativeFrames = 11025; // 0.25 s
+    const auto wav = makeStereoWav16(nativeRate, nativeFrames, 1000.0, 0.5f, 500.0, 0.5f);
+
+    const auto res = lab::audio::decodeAudioMemory(wav.data(), wav.size(), "stereo_test", targetRate);
+    check(res.track.name == "stereo_test", "Track name must preserve provided name");
+    check(res.track.channels == 2, "Decoded stereo WAV must report 2 track channels");
+    check(res.track.clips.size() == 1, "Decoded WAV must produce 1 clip");
+    check(res.track.clips[0].start == 0.0, "Decoded clip must start at 0");
+    check(res.track.clips[0].traces.size() == 2, "Decoded stereo clip must build 2 envelope traces");
+    check(res.track.clips[0].audio != nullptr && res.audio != nullptr,
+          "Decoded clip must attach non-null audio reader");
+    check(res.track.clips[0].audio.get() == res.audio.get(),
+          "clip.audio must point to the same DecodedAudio instance");
+    check(res.audio->nativeSampleRate == nativeRate, "nativeSampleRate must reflect file sample rate");
+    check(res.audio->targetSampleRate == targetRate, "targetSampleRate must match requested rate");
+    check(res.audio->channels() == 2 && res.audio->channelCount == 2,
+          "DecodedAudio channelCount must be 2");
+
+    const int64_t expectedFrames =
+        static_cast<int64_t>(std::llround(static_cast<double>(nativeFrames) * targetRate / nativeRate));
+    check(std::abs(res.audio->totalFrames() - expectedFrames) <= 8,
+          "Resampled frame count must match round(nativeFrames * 48000 / 44100) +/- 8");
+    check(res.audio->frameCount == res.audio->totalFrames(), "frameCount must match totalFrames()");
+    check(res.audio->memoryBytes() == static_cast<size_t>(res.audio->totalFrames()) * 2 * sizeof(float),
+          "memoryBytes() must match decoded float PCM storage");
+    check(std::abs(res.track.clips[0].length -
+                   static_cast<double>(res.audio->totalFrames()) / static_cast<double>(targetRate)) < 1e-6,
+          "clip.length must match decoded duration");
+    check(!res.track.clips[0].traces[0].bins.empty() && !res.track.clips[0].traces[1].bins.empty(),
+          "Decoded envelope traces must contain peak bins");
+    check(res.track.clips[0].at(0.125, 0) > 0.25f && res.track.clips[0].at(0.125, 1) > 0.25f,
+          "Envelope traces must capture non-zero audio peaks");
+
+    const size_t total = static_cast<size_t>(res.audio->totalFrames());
+    std::vector<float> fullL(total, 0.0f);
+    std::vector<float> fullR(total, 0.0f);
+    std::vector<float> scratch(16, 0.0f);
+
+    {
+        ScopedNoAlloc noAlloc;
+        const size_t gotL = res.audio->read(0, 0, fullL.data(), total);
+        const size_t gotR = res.audio->read(1, 0, fullR.data(), total);
+        check(gotL == total && gotR == total, "Full channel reads must copy totalFrames()");
+
+        // Negative frame partial overlap: [-5, 11) -> 5 leading zeros + 11 copied frames.
+        std::fill(scratch.begin(), scratch.end(), 7.7f);
+        const size_t negOverlap = res.audio->read(0, -5, scratch.data(), scratch.size());
+        check(negOverlap == 11, "Negative partial overlap must return frames copied");
+        for (size_t i = 0; i < 5; ++i) {
+            check(scratch[i] == 0.0f, "Frames before 0 must zero-fill");
+        }
+        for (size_t i = 0; i < 11; ++i) {
+            check(scratch[5 + i] == fullL[i], "Frames >= 0 in partial overlap must match PCM");
+        }
+
+        // Past-end partial overlap: [total - 6, total + 10) -> 6 copied frames + 10 trailing zeros.
+        std::fill(scratch.begin(), scratch.end(), 7.7f);
+        const size_t tailOverlap =
+            res.audio->read(1, static_cast<int64_t>(total) - 6, scratch.data(), scratch.size());
+        check(tailOverlap == 6, "Past-end partial overlap must return frames copied");
+        for (size_t i = 0; i < 6; ++i) {
+            check(scratch[i] == fullR[total - 6 + i], "Valid tail frames must match PCM");
+        }
+        for (size_t i = 6; i < scratch.size(); ++i) {
+            check(scratch[i] == 0.0f, "Frames past frameCount must zero-fill");
+        }
+
+        // Completely out-of-range and invalid channel reads must zero-fill dst and return 0.
+        std::fill(scratch.begin(), scratch.end(), 7.7f);
+        check(res.audio->read(0, -32, scratch.data(), scratch.size()) == 0,
+              "Fully negative read must return 0");
+        check(peakAbs(scratch) == 0.0f, "Fully negative read must zero-fill dst");
+
+        std::fill(scratch.begin(), scratch.end(), 7.7f);
+        check(res.audio->read(0, static_cast<int64_t>(total) + 10, scratch.data(), scratch.size()) == 0,
+              "Fully past-end read must return 0");
+        check(peakAbs(scratch) == 0.0f, "Fully past-end read must zero-fill dst");
+
+        std::fill(scratch.begin(), scratch.end(), 7.7f);
+        check(res.audio->read(2, 0, scratch.data(), scratch.size()) == 0,
+              "Out-of-range channel read must return 0");
+        check(peakAbs(scratch) == 0.0f, "Out-of-range channel read must zero-fill dst");
+
+        check(res.audio->read(0, 0, scratch.data(), 0) == 0, "Zero-count read must return 0");
+        check(noAlloc.allocations() == 0, "Zero allocations allowed in DecodedAudio::read()");
+    }
+
+    check(peakAbs(fullL) > 0.35f && peakAbs(fullR) > 0.35f, "Decoded L and R must be non-zero");
+    float maxDiff = 0.0f;
+    for (size_t i = 0; i < total; ++i) {
+        maxDiff = std::max(maxDiff, std::abs(fullL[i] - fullR[i]));
+    }
+    check(maxDiff > 0.3f, "Decoded L (1 kHz) and R (500 Hz) channels must remain distinct");
+    const int crossL = countRisingZeroCrossings(fullL, 1000, total - 1000);
+    const int crossR = countRisingZeroCrossings(fullR, 1000, total - 1000);
+    check(crossL > 150 && crossR > 75 && std::abs(crossL - 2 * crossR) <= 4,
+          "Decoded L/R frequencies must match 1 kHz vs 500 Hz");
+
+    // Same-rate resample returns identical properties.
+    const auto sameRate = lab::audio::resampleDecodedAudio(*res.audio, targetRate);
+    check(sameRate != nullptr && sameRate->targetSampleRate == targetRate &&
+              sameRate->nativeSampleRate == nativeRate &&
+              sameRate->totalFrames() == res.audio->totalFrames(),
+          "Same-rate resample must preserve metadata and frame count");
+
+    // Upsample 48 kHz -> 96 kHz.
+    const auto upsampled = lab::audio::resampleDecodedAudio(*res.audio, 96000);
+    check(upsampled != nullptr && upsampled->targetSampleRate == 96000 &&
+              upsampled->nativeSampleRate == nativeRate && upsampled->channels() == 2,
+          "Upsampled audio must update targetSampleRate and preserve nativeSampleRate/channels");
+    check(std::abs(upsampled->totalFrames() - 2 * res.audio->totalFrames()) <= 16,
+          "96 kHz resample frame count must match 2 * 48 kHz frame count +/- 16");
+
+    const size_t upTotal = static_cast<size_t>(upsampled->totalFrames());
+    std::vector<float> upL(upTotal, 0.0f);
+    std::vector<float> upR(upTotal, 0.0f);
+    {
+        ScopedNoAlloc noAllocUp;
+        check(upsampled->read(0, 0, upL.data(), upTotal) == upTotal, "Upsampled read L");
+        check(upsampled->read(1, 0, upR.data(), upTotal) == upTotal, "Upsampled read R");
+        check(noAllocUp.allocations() == 0, "Zero allocations allowed in upsampled read()");
+    }
+    check(peakAbs(upL) > 0.35f && peakAbs(upR) > 0.35f, "Upsampled L and R must be non-zero");
+    const int upCrossL = countRisingZeroCrossings(upL, 2000, upTotal - 2000);
+    const int upCrossR = countRisingZeroCrossings(upR, 2000, upTotal - 2000);
+    check(upCrossL > 150 && upCrossR > 75 && std::abs(upCrossL - 2 * upCrossR) <= 4,
+          "Upsampled L/R channels must preserve distinct 1 kHz and 500 Hz signals");
+
+    // Downsample 96 kHz -> 48 kHz and verify anti-aliased frame count & distinct L/R signals.
+    const auto downsampled = lab::audio::resampleDecodedAudio(*upsampled, 48000);
+    check(downsampled != nullptr && downsampled->targetSampleRate == 48000 &&
+              downsampled->nativeSampleRate == nativeRate && downsampled->channels() == 2,
+          "Downsampled audio must update targetSampleRate and preserve nativeSampleRate/channels");
+    check(std::abs(downsampled->totalFrames() - res.audio->totalFrames()) <= 16,
+          "Downsampled 96->48 kHz frame count must match original 48 kHz frame count +/- 16");
+    std::vector<float> downL(static_cast<size_t>(downsampled->totalFrames()), 0.0f);
+    std::vector<float> downR(static_cast<size_t>(downsampled->totalFrames()), 0.0f);
+    check(downsampled->read(0, 0, downL.data(), downL.size()) == downL.size() &&
+              downsampled->read(1, 0, downR.data(), downR.size()) == downR.size(),
+          "Downsampled reads must return full frame counts");
+    check(peakAbs(downL) > 0.30f && peakAbs(downR) > 0.30f,
+          "Downsampled L and R must remain non-zero");
+    const int downCrossL = countRisingZeroCrossings(downL, 1000, downL.size() - 1000);
+    const int downCrossR = countRisingZeroCrossings(downR, 1000, downR.size() - 1000);
+    check(downCrossL > 150 && downCrossR > 75 && std::abs(downCrossL - 2 * downCrossR) <= 4,
+          "Downsampled L/R must preserve 1 kHz vs 500 Hz signals");
+
+    // Non-finite sample sanitization (32-bit float WAV with NaN, +Inf, -Inf).
+    const auto nanWav = makeMonoWavFloat32WithNonFinite(48000, 128);
+    const auto nanRes = lab::audio::decodeAudioMemory(nanWav.data(), nanWav.size(), "nan_test", 48000);
+    check(nanRes.audio != nullptr && nanRes.audio->totalFrames() == 128,
+          "Float32 WAV with non-finite samples must decode");
+    for (float s : nanRes.audio->pcm[0]) {
+        check(std::isfinite(s), "DecodedAudio must sanitize NaN and Inf samples to finite values");
+    }
+    check(nanRes.audio->pcm[0][10] == 0.0f && nanRes.audio->pcm[0][20] == 0.0f &&
+              nanRes.audio->pcm[0][30] == 0.0f && std::abs(nanRes.audio->pcm[0][0] - 0.25f) < 1e-6f,
+          "Non-finite samples must become 0.0f while normal samples stay intact");
+
+    // FLAC memory decode verification.
+    std::vector<int16_t> flacSamples(128, 0);
+    for (size_t i = 0; i < flacSamples.size(); ++i) {
+        flacSamples[i] = static_cast<int16_t>(
+            std::llround(16384.0 * std::sin(6.28318530717958647692 * 1000.0 * i / 48000.0)));
+    }
+    const auto flacBytes = makeMonoFlac16(48000, flacSamples);
+    const auto flacRes = lab::audio::decodeAudioMemory(flacBytes.data(), flacBytes.size(), "flac_test", 48000);
+    check(flacRes.audio != nullptr && flacRes.track.channels == 1 &&
+              flacRes.audio->nativeSampleRate == 48000 && flacRes.audio->totalFrames() == 128,
+          "FLAC memory decode must succeed with exact metadata and frame count");
+    check(peakAbs(flacRes.audio->pcm[0]) > 0.45f, "FLAC decoded samples must be non-zero");
+
+    // File decode path with Unicode filename.
+    struct TempFileGuard {
+        std::filesystem::path path;
+        ~TempFileGuard() {
+            std::error_code ec;
+            std::filesystem::remove(path, ec);
+        }
+    };
+    const std::u8string u8Name = u8"consolelab_t\u00ebst_\u03b1\u03b2\u03b3.wav";
+    TempFileGuard fileGuard{std::filesystem::temp_directory_path() / std::filesystem::path(u8Name)};
+    {
+        std::ofstream out(fileGuard.path, std::ios::binary);
+        check(out.good(), "Failed to create temporary test WAV file");
+        out.write(reinterpret_cast<const char*>(wav.data()), static_cast<std::streamsize>(wav.size()));
+        check(out.good(), "Failed to write temporary test WAV file");
+    }
+    const auto fileRes = lab::audio::decodeAudioFile(fileGuard.path, targetRate);
+    check(fileRes.audio != nullptr && fileRes.audio->sourcePath == fileGuard.path,
+          "decodeAudioFile must preserve sourcePath");
+    check(fileRes.audio->nativeSampleRate == nativeRate && fileRes.audio->targetSampleRate == targetRate &&
+              fileRes.audio->totalFrames() == res.audio->totalFrames() && fileRes.track.channels == 2,
+          "decodeAudioFile must match decodeAudioMemory output");
+}
+
+void testDecodeErrorAndBudget() {
+    auto expectRuntimeError = [&](auto&& fn, const char* msg) {
+        bool threw = false;
+        try {
+            fn();
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+        check(threw, msg);
+    };
+
+    const auto wav = makeStereoWav16(44100, 4410, 1000.0, 0.4f, 500.0, 0.4f);
+
+    // 1. Truncated WAV header & header-only zero-frame WAV.
+    expectRuntimeError(
+        [&] { lab::audio::decodeAudioMemory(wav.data(), 24, "trunc_hdr", 48000); },
+        "Truncated WAV header must throw std::runtime_error");
+    expectRuntimeError(
+        [&] {
+            auto zeroDataWav = makeStereoWav16(44100, 0, 1000.0, 0.4f, 500.0, 0.4f);
+            lab::audio::decodeAudioMemory(zeroDataWav.data(), zeroDataWav.size(), "zero_frames", 48000);
+        },
+        "Zero-frame WAV must throw std::runtime_error");
+
+    // 2. Random garbage bytes.
+    std::vector<uint8_t> garbage(512);
+    uint32_t seed = 0x12345678u;
+    for (auto& b : garbage) {
+        seed = seed * 1664525u + 1013904223u;
+        b = static_cast<uint8_t>((seed >> 24) & 0xffu);
+    }
+    expectRuntimeError(
+        [&] { lab::audio::decodeAudioMemory(garbage.data(), garbage.size(), "garbage", 48000); },
+        "Random garbage bytes must throw std::runtime_error");
+
+    // 3. Zero-length / null buffer.
+    expectRuntimeError(
+        [&] { lab::audio::decodeAudioMemory(nullptr, 0, "null_buf", 48000); },
+        "Zero-length null buffer must throw std::runtime_error");
+    expectRuntimeError(
+        [&] { lab::audio::decodeAudioMemory(wav.data(), 0, "zero_len", 48000); },
+        "Zero-length buffer must throw std::runtime_error");
+
+    // 4. Tiny memory budget & existing-usage budget exhaustion.
+    expectRuntimeError(
+        [&] { lab::audio::decodeAudioMemory(wav.data(), wav.size(), "tiny_budget", 48000, 0, 64); },
+        "Valid WAV exceeding maxBudgetBytes=64 must throw std::runtime_error");
+    expectRuntimeError(
+        [&] {
+            lab::audio::decodeAudioMemory(wav.data(), wav.size(), "used_budget", 48000, 1000, 2000);
+        },
+        "Valid WAV exceeding remaining budget must throw std::runtime_error");
+
+    // 5. Invalid sample rate & missing file.
+    expectRuntimeError(
+        [&] { lab::audio::decodeAudioMemory(wav.data(), wav.size(), "bad_rate_low", 4000); },
+        "Sample rate < 8000 must throw std::runtime_error");
+    expectRuntimeError(
+        [&] { lab::audio::decodeAudioMemory(wav.data(), wav.size(), "bad_rate_high", 800000); },
+        "Sample rate > 768000 must throw std::runtime_error");
+    expectRuntimeError(
+        [&] {
+            lab::audio::decodeAudioFile(std::filesystem::temp_directory_path() / "nonexistent_consolelab.wav",
+                                        48000);
+        },
+        "Missing file must throw std::runtime_error");
+
+    // 6. Resample budget exceeded.
+    const auto valid = lab::audio::decodeAudioMemory(wav.data(), wav.size(), "ok", 48000);
+    expectRuntimeError(
+        [&] { lab::audio::resampleDecodedAudio(*valid.audio, 96000, 64); },
+        "Resampling exceeding maxBudgetBytes must throw std::runtime_error");
+}
+
+void testDecodedAudioInConsoleEngine(const lab::Kit& kit) {
+    constexpr unsigned nativeRate = 44100;
+    constexpr unsigned targetRate = 48000;
+    constexpr size_t block = 256;
+    const auto wav = makeStereoWav16(nativeRate, 11025, 1000.0, 0.5f, 500.0, 0.25f);
+    const auto res = lab::audio::decodeAudioMemory(wav.data(), wav.size(), "engine_stem", targetRate);
+
+    const auto board = lab::compose(kit.spec, kit.theme);
+    auto v = quietDeskDefaults(board);
+    v["ch1.mic"] = 0.0f;
+    v["ch1.gain"] = 0.40f;
+    v["ch1.pan"] = 0.0f;
+    v["ch1.main"] = 1.0f;
+    v["ch2.mic"] = 0.0f;
+    v["ch2.gain"] = 0.40f;
+    v["ch2.pan"] = 1.0f;
+    v["ch2.main"] = 1.0f;
+
+    auto graph = lab::dsp::compileGraph(kit.spec, board, v, targetRate, block);
+    lab::dsp::ConsoleEngine engine;
+    engine.prepare(graph, targetRate, block);
+    engine.setLimiterEnabled(false);
+
+    auto session = std::make_shared<lab::dsp::AudioSessionSnapshot>();
+    session->sampleRate = targetRate;
+    session->durationFrames = res.audio->totalFrames();
+    session->tracks.push_back(lab::dsp::AudioTrackRef{
+        1, 1.0f, true, 2, {lab::dsp::AudioClipRef{0, res.audio->totalFrames(), res.audio}}});
+
+    auto patch = std::make_shared<lab::dsp::PatchSnapshot>();
+    patch->strips.resize(board.strips.size());
+    patch->strips[0].line = {0, 0, 1.0f, false, false, true};
+    patch->strips[1].line = {0, 1, 1.0f, false, false, true};
+
+    engine.setSessionSnapshot(session);
+    engine.setPatchSnapshot(patch);
+    engine.setTransport(true, 0, true, false, 0, 0);
+
+    std::vector<float> outL(block, 0.0f), outR(block, 0.0f);
+    pumpBlocks(engine, outL, outR, 4);
+    {
+        ScopedNoAlloc noAlloc;
+        engine.process(outL.data(), outR.data(), block);
+        check(noAlloc.allocations() == 0,
+              "ConsoleEngine::process with DecodedAudio TrackReader must allocate zero bytes");
+    }
+    check(peakAbs(outL) > 0.4f && peakAbs(outR) > 0.2f && peakAbs(outL) > peakAbs(outR) * 1.5f,
+          "ConsoleEngine must play back decoded stereo TrackReader L/R channels accurately");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1479,7 +1980,11 @@ int main(int argc, char** argv) {
         testOutputAuditioningAndLimiterClipping(kit);
         testDezipperingAndLoopWrapSmoothness(kit);
         testTopologyHotSwapAnd32ChPerf(kit);
-        std::cout << "All DSP primitives, ConsoleGraph, and ConsoleEngine routing tests passed\n";
+        testSupportedExtensions();
+        testDecodeWavAndResample();
+        testDecodeErrorAndBudget();
+        testDecodedAudioInConsoleEngine(kit);
+        std::cout << "All DSP primitives, ConsoleGraph, ConsoleEngine, and AudioDecoder tests passed\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;
