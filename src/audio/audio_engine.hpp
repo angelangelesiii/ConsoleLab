@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include <atomic>
+#include <cstdint>
+#include <future>
+#include <map>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+#include "audio/audio_backend.hpp"
+#include "audio/audio_decoder.hpp"
+#include "core/console.hpp"
+#include "core/session.hpp"
+#include "core/stage.hpp"
+#include "dsp/console_engine.hpp"
+#include "dsp/console_graph.hpp"
+
+namespace lab::audio {
+
+class AudioEngine {
+  public:
+    explicit AudioEngine(std::unique_ptr<AudioBackend> backend = nullptr);
+    ~AudioEngine();
+
+    AudioEngine(const AudioEngine&) = delete;
+    AudioEngine& operator=(const AudioEngine&) = delete;
+
+    bool start(const Spec& spec, const Layout& layout, const Values& values,
+               const std::string& deviceId = "", unsigned bufferSize = 256);
+    void stop();
+    bool reconfigureDevice(const std::string& deviceId, unsigned bufferSize);
+    bool reconfigureAudio(const AudioSettingsConfig& config);
+
+    std::vector<std::string> availableDrivers() const;
+    std::vector<AudioDeviceInfo> outputDevices() const;
+    AudioStatus status() const;
+    void resetXruns();
+    bool openControlPanel(void* parentHwnd = nullptr);
+
+    void setTestTone(bool on);
+    bool testToneEnabled() const;
+
+    void syncTopology(const Spec& spec, const Layout& layout, const Values& values);
+    void setControl(const std::string& id, float value);
+    void syncAllControls(const Values& values);
+
+    void syncSessionAndPatch(const Session& session, const SourceRegistry& registry,
+                             const PatchBay& patchBay, const Layout& layout);
+
+    void sendTransport(bool playing, double seekSeconds, bool doSeek, bool looping, double loopIn,
+                       double loopOut);
+
+    void setAudition(AuditionTarget target);
+    AuditionTarget audition() const;
+
+    void setOutputGainDb(float db);
+    float outputGainDb() const;
+
+    void setLimiterEnabled(bool on);
+    bool limiterEnabled() const;
+
+    void clearClip();
+
+    dsp::TelemetryFrame pollTelemetry();
+    Snapshot toUiSnapshot(const Spec& spec, const Layout& layout, const TapTempo& tempo,
+                          double time) const;
+    SourceLevels toSourceLevels() const;
+
+    bool isResampling() const noexcept;
+
+  private:
+    struct ResampleCacheEntry {
+        std::weak_ptr<const DecodedAudio> sourceToken;
+        std::map<unsigned, std::shared_ptr<const DecodedAudio>> byRate;
+    };
+
+    struct ResampleJobResult {
+        uint64_t jobGen = 0;
+        unsigned sampleRate = 48000;
+        std::vector<std::pair<const DecodedAudio*, std::shared_ptr<const DecodedAudio>>> clips;
+    };
+
+    bool openBackendWithFallback(const std::string& deviceId, unsigned sampleRate,
+                                 unsigned bufferSize, int outputPairIndex);
+    void joinResampleJob(bool harvestIfMatching);
+    void publishSessionAndPatch(
+        const Layout& patchLayout,
+        std::vector<std::pair<const DecodedAudio*, std::shared_ptr<const DecodedAudio>>>*
+            missingOut,
+        bool allowSyncResample = true);
+    void kickOffAsyncResample(
+        std::vector<std::pair<const DecodedAudio*, std::shared_ptr<const DecodedAudio>>> missing);
+
+    std::unique_ptr<AudioBackend> backend_;
+    dsp::ConsoleEngine engine_;
+
+    std::atomic<bool> audioProcessingEnabled_{false};
+    std::atomic<uint64_t> audioBlockCount_{0};
+
+    unsigned activeSampleRate_ = 48000;
+    unsigned activeBufferSize_ = 256;
+    std::string fallbackWarning_;
+
+    bool hasTopology_ = false;
+    Spec spec_{};
+    Layout layout_{};
+    Values values_;
+    std::shared_ptr<dsp::ConsoleGraph> activeGraph_;
+
+    bool hasSession_ = false;
+    Session lastSession_{};
+    SourceRegistry lastRegistry_{};
+    PatchBay lastPatchBay_{};
+    Layout lastPatchLayout_{};
+    std::unordered_map<const DecodedAudio*, ResampleCacheEntry> resampleCache_;
+
+    uint64_t resampleJobGen_ = 0;
+    std::future<ResampleJobResult> resampleFuture_;
+
+    AuditionTarget auditionTarget_{AuditionBus::Main, AuditionLegs::Stereo};
+    float outputGainDb_ = 0.0f;
+    bool limiterEnabled_ = true;
+
+    bool transportPlaying_ = false;
+    bool transportLooping_ = false;
+    bool transportDoSeek_ = false;
+    double transportSeekSec_ = 0.0;
+    double transportLoopInSec_ = 0.0;
+    double transportLoopOutSec_ = 0.0;
+    uint64_t blockCountAtTransport_ = 0;
+
+    dsp::TelemetryFrame lastTelemetry_{};
+};
+
+} // namespace lab::audio

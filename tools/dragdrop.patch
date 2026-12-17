@@ -1,0 +1,60 @@
+diff --git a/visage_ui/frame.h b/visage_ui/frame.h
+--- a/visage_ui/frame.h
++++ b/visage_ui/frame.h
+@@ -128,6 +128,8 @@ namespace visage {
+     virtual std::string dragDropFileExtensionRegex() { return ".*"; }
+     virtual bool receivesMultipleDragDropFiles() { return false; }
+     virtual void dragFilesEnter(const std::vector<std::string>& paths) { }
++    virtual void dragFilesMove(float x, float y, const std::vector<std::string>& paths) { }
+     virtual void dragFilesExit() { }
+     virtual void dropFiles(const std::vector<std::string>& paths) { }
++    virtual void dropFilesAt(float /*x*/, float /*y*/, const std::vector<std::string>& paths) { dropFiles(paths); }
+     virtual bool isDragDropSource() { return false; }
+diff --git a/visage_app/window_event_handler.cpp b/visage_app/window_event_handler.cpp
+--- a/visage_app/window_event_handler.cpp
++++ b/visage_app/window_event_handler.cpp
+@@ -201,7 +201,8 @@ namespace visage {
+     if (files.empty())
+       return false;
+ 
+-    temporary_frame_ = dragDropFrame(convertToLogical(IPoint(x, y)), files);
++    Point window_position = convertToLogical(IPoint(x, y));
++    temporary_frame_ = dragDropFrame(window_position, files);
+     if (mouse_down_frame_ == temporary_frame_ && temporary_frame_) {
+       temporary_frame_ = nullptr;
+       handleFileDragLeave();
+@@ -217,6 +218,11 @@ namespace visage {
+       drag_drop_target_frame_ = temporary_frame_;
+     }
+ 
++    if (drag_drop_target_frame_) {
++      Point local = window_position - drag_drop_target_frame_->positionInWindow();
++      drag_drop_target_frame_->dragFilesMove(local.x, local.y, files);
++    }
++
+     temporary_frame_ = nullptr;
+     return drag_drop_target_frame_;
+   }
+@@ -231,7 +237,8 @@ namespace visage {
+     if (files.empty())
+       return false;
+ 
+-    temporary_frame_ = dragDropFrame(convertToLogical(IPoint(x, y)), files);
++    Point window_position = convertToLogical(IPoint(x, y));
++    temporary_frame_ = dragDropFrame(window_position, files);
+     if (mouse_down_frame_ == temporary_frame_ && temporary_frame_) {
+       temporary_frame_ = nullptr;
+       handleFileDragLeave();
+@@ -244,8 +251,10 @@ namespace visage {
+       drag_drop_target_frame_ = nullptr;
+     }
+ 
+-    if (temporary_frame_)
+-      temporary_frame_->dropFiles(files);
++    if (temporary_frame_) {
++      Point local = window_position - temporary_frame_->positionInWindow();
++      temporary_frame_->dropFilesAt(local.x, local.y, files);
++    }
+     bool result = temporary_frame_ != nullptr;
+     temporary_frame_ = nullptr;
+     return result;

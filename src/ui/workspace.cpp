@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "workspace.hpp"
+#include "platform/platform.hpp"
 #include "track_colors.hpp"
 #include <cstdlib>
 #include <cstdio>
 #include <limits>
+#include <unordered_set>
 
 namespace lab::ui {
 using A = Action;
@@ -12,7 +14,9 @@ using Mouse = visage::MouseEvent;
 using Key = visage::KeyCode;
 namespace {
 constexpr unsigned white = 0xffffffff, graphite = 0xff242424;
-constexpr float header = 262, loopTop = 98, rulerY = loopTop + 21, lanes = rulerY + 31;
+constexpr float header = 304, loopTop = 98, rulerY = loopTop + 21, lanes = rulerY + 31;
+constexpr float kOutUnityPos = 0.75f;
+constexpr float kOutCurveExp = 2.2f;
 #ifdef __APPLE__
 constexpr float leftPad = 84;
 #else
@@ -23,10 +27,6 @@ string clockText(double t) {
     char buf[32];
     std::snprintf(buf, sizeof(buf), "%02d:%02d", n / 60, n % 60);
     return buf;
-}
-string utf8(const fs::path& p) {
-    auto str = p.u8string();
-    return string(str.begin(), str.end());
 }
 struct Theme {
     unsigned base, face, key, line, text, soft, hot, track, light, shade, cap, rim, foot;
@@ -125,9 +125,12 @@ struct Draw {
         float lift = down ? 3.f : 1.f;
         gradient({x + 1.5f, y + lift, w - 3, h - lift - 1.5f}, t.rim, t.foot, 3);
         Rect face{x + 3, y + lift + 1, w - 6, h - lift - (down ? 3.f : 5.f)};
-        if (lamp)
-            gradient(face, lamp == green ? 0xff229954 : 0xffbb302b, lamp, 2.5f);
-        else if (down)
+        if (lamp) {
+            unsigned top = lamp == green        ? 0xff229954
+                           : lamp == 0xff76d8ff ? 0xff236fa0
+                                                : 0xffbb302b;
+            gradient(face, top, lamp, 2.5f);
+        } else if (down)
             gradient(face, t.foot, t.shade, 2.5f);
         else
             gradient(face, t.cap, t.key, 2.5f);
@@ -144,7 +147,12 @@ struct Draw {
     void button(Rect r, A a, string s, int i = -1, bool on = false, bool arrow = false) {
         panel.add(r, a, i);
         bool down = on || (panel.held.action == a && panel.held.index == i);
-        unsigned ink = key(r, down, on ? (a == A::Mute ? red : 0xffffc866) : 0);
+        unsigned lamp = 0;
+        if (on)
+            lamp = a == A::TrackOn                                           ? green
+                   : (a == A::Snap || a == A::Follow || a == A::WaveZoom)    ? 0xff76d8ff
+                                                                             : 0xffffc866;
+        unsigned ink = key(r, down, lamp);
         float shift = down ? 1.f : -1.f;
         label(s, {r.x, r.y + shift, r.w - (arrow ? 14 : 0), r.h}, r.h < 27 ? 13.f : 15.f, ink);
         if (arrow) {
@@ -224,8 +232,149 @@ struct Draw {
             x += 1.36f * size;
         }
     }
-    // A single smoked face for both windows. All state comes from the same session.
-    void display(Rect r, const Session& s, const string* status, double phase) {
+    // Continuous horizontal stereo loudness meter (no dBFS label; smooth green->amber->red fill).
+    // CLIP sits at top-right and LIM sits directly underneath it so both dynamics badges are grouped together.
+    void continuousMeter(Rect r, float peakL, float peakR, bool clipped, bool limiterOn,
+                         bool limActive, const string* infoLine, bool mini, Rect& outMeterRect) {
+        outMeterRect = r;
+        auto peakToNorm = [](float peak) {
+            if (peak <= 1e-6f)
+                return 0.f;
+            const float db = 20.f * std::log10(peak);
+            return clamp((db + 60.f) / 60.f);
+        };
+        static const visage::Brush kMeterBrush = visage::Brush::horizontal(
+            visage::Gradient::fromSampleFunction(128, [](float t) {
+                const visage::Color low(0xff149644);
+                const visage::Color mid(0xff42eb70);
+                const visage::Color warn(0xffffbe33);
+                const visage::Color hot(0xffff3b30);
+                if (t < 0.72f)
+                    return low.interpolateWith(mid, t / 0.72f);
+                if (t < 0.90f)
+                    return mid.interpolateWith(warn, (t - 0.72f) / 0.18f);
+                return warn.interpolateWith(hot, std::min(1.f, (t - 0.90f) / 0.08f));
+            }));
+
+        const float nL = peakToNorm(peakL);
+        const float nR = peakToNorm(peakR);
+
+        if (mini) {
+            // Stack mini CLIP (top) and mini LIM (bottom) together at the right end of the mini meter.
+            Rect clipRect{r.x + r.w - 14.f, r.y + 3.f, 12.f, 9.f};
+            Rect limRect{r.x + r.w - 14.f, r.y + 14.f, 12.f, 9.f};
+            panel.add(clipRect, A::ClearClip);
+            panel.add(limRect, A::ToggleLimiter);
+            if (clipped) {
+                fill({clipRect.x - 1.f, clipRect.y - 1.f, clipRect.w + 2.f, clipRect.h + 2.f},
+                     0x48ff3b30, 2.5f);
+                gradient(clipRect, 0xffff5449, 0xffcc2219, 2.f);
+                border(clipRect, 0xffff928a, 2.f);
+            } else {
+                fill(clipRect, 0xff1e1012, 2.f);
+                border(clipRect, hover(clipRect) ? 0xff803b41 : 0xff402125, 2.f);
+            }
+            if (limActive) {
+                fill({limRect.x - 1.f, limRect.y - 1.f, limRect.w + 2.f, limRect.h + 2.f},
+                     0x44ffaa2b, 2.5f);
+                fill(limRect, 0xff5a370c, 2.f);
+                border(limRect, 0xffffb84d, 2.f);
+            } else if (limiterOn) {
+                fill(limRect, 0xff0c2132, 2.f);
+                border(limRect, hover(limRect) ? 0xff558eb3 : 0xff2f556e, 2.f);
+            } else {
+                fill(limRect, 0xff07131e, 2.f);
+                border(limRect, 0xff182a3a, 2.f);
+            }
+
+            float mx = r.x + 2.f;
+            float mw = std::max(24.f, clipRect.x - 4.f - mx);
+            float barH = 5.f;
+            float topY = r.y + (r.h - (barH * 2.f + 3.f)) * .5f;
+            for (int ch = 0; ch < 2; ++ch) {
+                float ry = topY + float(ch) * (barH + 3.f);
+                float norm = ch == 0 ? nL : nR;
+                fill({mx, ry, mw, barH}, 0xff061019, 1.5f);
+                border({mx, ry, mw, barH}, 0xff172a3b, 1.5f);
+                float fillW = norm * mw;
+                if (fillW >= 1.f) {
+                    c.saveState();
+                    c.trimClampBounds(mx, ry, fillW, barH);
+                    c.setColor(kMeterBrush);
+                    c.roundedRectangle(mx, ry, mw, barH, 1.5f);
+                    c.restoreState();
+                    fill({mx, ry, fillW, 1.f}, 0x26ffffff);
+                }
+            }
+            return;
+        }
+
+        // Full-size continuous stereo loudness meter + stacked CLIP / LIM badges + info line below.
+        label("L", {r.x + 2.f, r.y + 5.f, 9.f, 9.f}, 8.5f, 0xff82a9c4);
+        label("R", {r.x + 2.f, r.y + 15.f, 9.f, 9.f}, 8.5f, 0xff82a9c4);
+
+        Rect clipRect{r.x + r.w - 37.f, r.y + 4.f, 33.f, 16.f};
+        panel.add(clipRect, A::ClearClip);
+        if (clipped) {
+            fill({clipRect.x - 1.5f, clipRect.y - 1.5f, clipRect.w + 3.f, clipRect.h + 3.f},
+                 0x48ff3b30, 4.f);
+            gradient(clipRect, 0xffff5449, 0xffcc2219, 3.f);
+            border(clipRect, 0xffff928a, 3.f);
+            label("CLIP", clipRect, 9.5f, white);
+        } else {
+            fill(clipRect, 0xff1d1012, 3.f);
+            border(clipRect, hover(clipRect) ? 0xff7d3a40 : 0xff3f2125, 3.f);
+            label("CLIP", clipRect, 9.5f, 0xff7f464b);
+        }
+
+        Rect limRect{r.x + r.w - 37.f, r.y + 23.f, 33.f, 16.f};
+        panel.add(limRect, A::ToggleLimiter);
+        if (limActive) {
+            fill({limRect.x - 1.5f, limRect.y - 1.5f, limRect.w + 3.f, limRect.h + 3.f},
+                 0x3affaa2b, 4.f);
+            fill(limRect, 0xff472c0a, 3.f);
+            border(limRect, 0xffffb84d, 3.f);
+            label("LIM", limRect, 9.5f, 0xffffb84d);
+        } else if (limiterOn) {
+            fill(limRect, 0xff0c2132, 3.f);
+            border(limRect, hover(limRect) ? 0xff5a96ba : 0xff2f556e, 3.f);
+            label("LIM", limRect, 9.5f, 0xff5c94b8);
+        } else {
+            fill(limRect, 0xff07131e, 3.f);
+            border(limRect, hover(limRect) ? 0xff324d63 : 0xff152635, 3.f);
+            label("LIM", limRect, 9.5f, 0xff263f54);
+        }
+
+        float mx = r.x + 13.f;
+        float mw = std::max(44.f, clipRect.x - 6.f - mx);
+        float barH = 7.f;
+        for (int ch = 0; ch < 2; ++ch) {
+            float ry = r.y + (ch == 0 ? 6.f : 16.f);
+            float norm = ch == 0 ? nL : nR;
+            fill({mx, ry, mw, barH}, 0xff061019, 2.f);
+            border({mx, ry, mw, barH}, 0xff162939, 2.f);
+            float fillW = norm * mw;
+            if (fillW >= 1.f) {
+                c.saveState();
+                c.trimClampBounds(mx, ry, fillW, barH);
+                c.setColor(kMeterBrush);
+                c.roundedRectangle(mx, ry, mw, barH, 2.f);
+                c.restoreState();
+                fill({mx, ry + .5f, fillW, 1.5f}, 0x2bffffff);
+            }
+        }
+
+        if (infoLine && !infoLine->empty()) {
+            label(*infoLine, {r.x + 3.f, r.y + 27.f, std::max(40.f, clipRect.x - r.x - 7.f), 18.f},
+                  10.f, 0xff7ca9c8, true);
+        }
+    }
+    // A single smoked face for both windows. In the desk transport bar, the right section
+    // integrates the continuous stereo loudness meter and audio status line into the same glass.
+    void display(Rect r, const Session& s, const string* status, double phase, bool limiterOn,
+                 bool limActive, bool withMeter = false, float peakL = 0.f, float peakR = 0.f,
+                 bool clipped = false, const string* audioInfo = nullptr,
+                 Rect* meterOut = nullptr) {
         fill({r.x, r.y + 1, r.w, r.h}, 0x80ffffff, 4);
         gradient(r, 0xff050506, 0xff505154, 4);
         Rect glass{r.x + 2, r.y + 2, r.w - 4, r.h - 4};
@@ -235,11 +384,21 @@ struct Draw {
         float x = r.x, y = r.y + r.h / 2;
         auto divider = [&](float dx) { fill({x + dx, y - 19, 1, 38}, 0xff284054); };
         if (r.h < 38) {
-            counter(r, s.cursor, 9);
+            if (withMeter && r.w >= 186.f) {
+                float clockW = 112.f;
+                counter({x + 2.f, r.y, clockW, r.h}, s.cursor, 8.2f);
+                fill({x + clockW + 4.f, r.y + 5.f, 1.f, r.h - 10.f}, 0xff284054);
+                Rect miniMeter{x + clockW + 7.f, r.y + 2.f, r.w - clockW - 10.f, r.h - 4.f};
+                Rect tmp{};
+                continuousMeter(miniMeter, peakL, peakR, clipped, limiterOn, limActive, nullptr,
+                                true, meterOut ? *meterOut : tmp);
+            } else {
+                counter(r, s.cursor, 9);
+            }
             return;
         }
         // The mode lamps and time digits share the same piece of glass.
-        float cx = x + 48, cy = y - 15;
+        float cx = x + 52, cy = y - 15;
         if (s.playing) {
             unsigned alpha = unsigned(160 + 94 * std::cos(phase * 6.283185307));
             c.setColor((alpha << 24) | 0x65cdff);
@@ -249,14 +408,42 @@ struct Draw {
             fill({cx + 1, cy - 5, 3, 10}, blue);
         } else
             fill({cx - 4, cy - 4, 8, 8}, blue, 1);
-        for (int i = 0; i < 4; ++i)
-            fill({cx + 15 + i * 4.f, cy - 2, 2, 4}, 0xff2b4a60);
-        cx += 53;
+        cx = x + 98;
         c.setColor(s.cycling ? blue : 0xff31526a);
         c.roundedRectangleBorder(cx - 8, cy - 4, 16, 8, 4, 1.5f);
         c.triangle(cx, cy - 7, cx, cy - 1, cx + 5, cy - 4);
         c.triangle(cx, cy + 7, cx, cy + 1, cx - 5, cy + 4);
         counter({x, y - 6, 151, 27}, s.cursor, 10.8f);
+
+        if (withMeter) {
+            float meterW = std::clamp(r.w * 0.35f, 186.f, 212.f);
+            float timeAvail = r.w - meterW - 4.f;
+            float next = 151.f;
+            if (timeAvail >= 286.f) {
+                divider(next);
+                for (int i = 0; i < 2; ++i) {
+                    float top = y - 22 + 22 * i;
+                    label(i ? "OUT" : "IN", {x + 154, top, 31, 22}, 12, blue);
+                    counter({x + 185, top, 99, 22}, i ? s.loopOut : s.loopIn, 7.5f);
+                }
+                next = 289.f;
+            }
+            if (timeAvail >= 396.f) {
+                divider(next);
+                label("TOTAL", {x + next, y - 22, 110, 18}, 12, dim);
+                counter({x + next, y - 4, 110, 24}, s.duration(), 8);
+                next += 110.f;
+            }
+            divider(next);
+            Rect meterArea{x + next + 4.f, glass.y + 1.f, r.w - next - 7.f, glass.h - 2.f};
+            Rect tmp{};
+            continuousMeter(meterArea, peakL, peakR, clipped, limiterOn, limActive, audioInfo, false,
+                            meterOut ? *meterOut : tmp);
+            return;
+        }
+
+        if (r.w < 285)
+            return;
         divider(151);
         for (int i = 0; i < 2; ++i) {
             float top = y - 22 + 22 * i;
@@ -292,6 +479,95 @@ struct Draw {
                   ? std::to_string(s.tracks.size()) + (s.tracks.size() == 1 ? " track" : " tracks")
                   : *status,
               {x + next + 4, y, space - 4, 22}, 12, dim);
+    }
+    void speakerButton(Rect r, bool popupOpen, float outGainDb) {
+        panel.add(r, A::OutputPopup);
+        const bool down = popupOpen || panel.held.action == A::OutputPopup;
+        const unsigned lamp = popupOpen ? 0xffffc866 : 0;
+        const unsigned ink = key(r, down, lamp);
+        const float cx = r.x + r.w * .5f;
+        const float cy = r.y + r.h * .5f + (down ? 1.f : -1.f);
+        const float sc = r.h < 30.f ? 0.78f : 1.0f;
+        const bool muted = outGainDb <= -95.95f;
+        c.setColor(ink);
+        // Speaker cabinet + cone.
+        c.rectangle(cx - 7.5f * sc, cy - 2.6f * sc, 3.8f * sc, 5.2f * sc);
+        c.triangle(cx - 4.2f * sc, cy - 2.6f * sc, cx - 4.2f * sc, cy + 2.6f * sc, cx + 1.2f * sc,
+                   cy - 5.6f * sc);
+        c.triangle(cx - 4.2f * sc, cy + 2.6f * sc, cx + 1.2f * sc, cy - 5.6f * sc, cx + 1.2f * sc,
+                   cy + 5.6f * sc);
+        if (muted) {
+            line(cx + 3.2f * sc, cy - 3.2f * sc, cx + 8.f * sc, cy + 3.2f * sc, red, 1.8f);
+            line(cx + 8.f * sc, cy - 3.2f * sc, cx + 3.2f * sc, cy + 3.2f * sc, red, 1.8f);
+        } else {
+            const unsigned waveCol = (outGainDb > 0.05f && !popupOpen) ? 0xffffa62b : ink;
+            line(cx + 3.8f * sc, cy - 2.8f * sc, cx + 5.2f * sc, cy, waveCol, 1.5f);
+            line(cx + 5.2f * sc, cy, cx + 3.8f * sc, cy + 2.8f * sc, waveCol, 1.5f);
+            line(cx + 6.4f * sc, cy - 4.8f * sc, cx + 8.2f * sc, cy, waveCol, 1.5f);
+            line(cx + 8.2f * sc, cy, cx + 6.4f * sc, cy + 4.8f * sc, waveCol, 1.5f);
+        }
+    }
+    void outputPopover(Rect anchor, float winW, float outGainDb, const string& gainText,
+                       bool limiterEnabled, bool clipped, Rect& outPopupRect, Rect& outSliderRect) {
+        constexpr float mw = 258.f, mh = 198.f;
+        float mx = std::clamp(anchor.x + anchor.w * .5f - mw * .5f, 8.f, std::max(8.f, winW - mw - 8.f));
+        float my = std::max(40.f, anchor.y - mh - 10.f);
+        outPopupRect = {mx, my, mw, mh};
+        shadow(outPopupRect);
+        fill(outPopupRect, 0xff222427, 8.f);
+        border(outPopupRect, 0xff54585f, 8.f);
+        panel.add(outPopupRect, A::Surface);
+
+        // Header + gain readout.
+        label("OUTPUT VOLUME", {mx + 12.f, my + 8.f, 134.f, 20.f}, 11.5f, 0xff9fb6c8, true);
+        unsigned readoutCol = outGainDb > 0.05f     ? 0xffffbf66
+                              : outGainDb <= -95.9f ? 0xff708c9e
+                                                    : 0xffcceaff;
+        label(gainText, {mx + mw - 76.f, my + 8.f, 64.f, 20.f}, 13.f, readoutCol);
+
+        // Volume slider with calibrated 0 dB unity tick.
+        float sx = mx + 14.f;
+        float sw = mw - 28.f;
+        outSliderRect = {sx - 4.f, my + 30.f, sw + 8.f, 26.f};
+        panel.add(outSliderRect, A::OutputVolume);
+
+        float yMid = std::round(my + 43.f);
+        float unityX = std::round(sx + kOutUnityPos * sw);
+        fill({unityX, yMid - 9.f, 1.f, 4.f}, 0xff9ecce6);
+        fill({unityX, yMid + 5.f, 1.f, 4.f}, 0xff56798f);
+        fill({sx, yMid - 2.f, sw, 4.f}, 0xff0c0e11, 2.f);
+        fill({sx, yMid + 2.f, sw, 1.f}, 0x26ffffff);
+
+        float norm = outGainDbToNorm(outGainDb);
+        float kx = sx + norm * sw;
+        if (kx > sx + 1.f)
+            fill({sx, yMid - 1.5f, kx - sx, 3.f}, outGainDb > 0.05f ? 0xffffb84d : 0xff49b8ff, 1.5f);
+
+        fill({kx - 5.f, yMid - 8.f, 10.f, 16.f}, 0xff0b0c0e, 2.5f);
+        gradient({kx - 4.f, yMid - 7.f, 8.f, 14.f}, 0xfff0f2f4, 0xff8a8f95, 2.f);
+        fill({kx - .5f, yMid - 5.f, 1.f, 10.f}, 0xff1e2226);
+
+        fill({mx + 12.f, my + 62.f, mw - 24.f, 1.f}, 0xff3e4248);
+
+        float top = my + 68.f;
+        auto entry = [&](A action, const string& text, unsigned dotColor = 0) {
+            Rect row{mx + 6.f, top, mw - 12.f, 30.f};
+            panel.add(row, action);
+            if (hover(row))
+                fill(row, 0xff3e4248, 4.f);
+            if (dotColor) {
+                c.setColor(dotColor);
+                c.circle(row.x + 7.f, top + 11.5f, 7.f);
+            }
+            label(text, {row.x + 20.f, top, row.w - 26.f, 30.f}, 14.f, white, true);
+            top += 30.f;
+        };
+        entry(A::ToggleLimiter, "Safety Limiter (−0.5 dBFS)", limiterEnabled ? 0xffffb84d : 0);
+        entry(A::ResetOutputVolume, "Reset Volume (0.0 dB)");
+        entry(A::ClearClip, "Clear Clip Indicator", clipped ? 0xffff453a : 0);
+        fill({mx + 12.f, top + 3.f, mw - 24.f, 1.f}, 0xff3e4248);
+        top += 7.f;
+        entry(A::AudioSettings, "Audio Settings…");
     }
     void playback(Session& s, float x, float y, float step, float keyHeight = 36) {
         Rect bank{x - 2, y - 2, step * 6 + 4, keyHeight + 4};
@@ -339,8 +615,10 @@ struct Command {
     int i = -1;
 };
 const std::array<std::vector<Command>, 5> menus{
-    {{{"Import WAV files…", "Ctrl+I", A::Import}, {"Load example", "", A::Demo}, {"Exit", "", A::Exit}},
-     {{"Console setup", "F2", A::Setup}, {"Zero board…", "R", A::Reset}},
+    {{{"Import audio files…", "Ctrl+I", A::Import}, {"Load example", "", A::Demo}, {"Exit", "", A::Exit}},
+     {{"Console setup", "F2", A::Setup},
+      {"Audio settings…", "", A::AudioSettings},
+      {"Zero board…", "R", A::Reset}},
      {{"Full console", "1", A::Camera, 1},
       {"Four strips", "2", A::Camera, 2},
       {"Faders", "3", A::Camera, 3},
@@ -363,6 +641,82 @@ Rect menuRect(int i) {
     return {leftPad + edges[i], 0, edges[i + 1] - edges[i], 34};
 }
 } // namespace
+float normToOutGainDb(float u) {
+    u = clamp(u);
+    if (u <= 0.f)
+        return -96.f;
+    if (u >= kOutUnityPos) {
+        float db = ((u - kOutUnityPos) / (1.f - kOutUnityPos)) * 18.f;
+        return db < 0.25f ? 0.f : std::round(db * 10.f) / 10.f;
+    }
+    float t = 1.f - u / kOutUnityPos;
+    float db = -96.f * std::pow(t, kOutCurveExp);
+    if (db > -0.25f)
+        return 0.f;
+    return db <= -95.95f ? -96.f : std::round(db * 10.f) / 10.f;
+}
+float outGainDbToNorm(float db) {
+    if (!std::isfinite(db) || db <= -96.f)
+        return 0.f;
+    if (db >= 18.f)
+        return 1.f;
+    if (db >= 0.f)
+        return std::clamp(kOutUnityPos + (1.f - kOutUnityPos) * (db / 18.f), kOutUnityPos, 1.f);
+    return std::clamp(kOutUnityPos * (1.f - std::pow(-db / 96.f, 1.f / kOutCurveExp)), 0.f,
+                      kOutUnityPos);
+}
+size_t sessionAudioBytes(const Session& s) {
+    std::unordered_set<const audio::DecodedAudio*> seen;
+    size_t total = 0;
+    for (const auto& track : s.tracks) {
+        for (const auto& clip : track.clips) {
+            if (!clip.audio)
+                continue;
+            const auto* decoded = static_cast<const audio::DecodedAudio*>(clip.audio.get());
+            if (seen.insert(decoded).second)
+                total += decoded->memoryBytes();
+        }
+    }
+    return total;
+}
+float Shell::barWidth(float windowWidth) const {
+    float full = std::min(1020.f, std::max(560.f, windowWidth - 36.f));
+    return std::lerp(full, 486.f, transportView.amount);
+}
+string Shell::outputGainLabel() const {
+    if (outGainDb <= -95.95f)
+        return "−∞ dB";
+    if (std::abs(outGainDb) < 0.05f)
+        return "0.0 dB";
+    char buf[24];
+    std::snprintf(buf, sizeof(buf), "%+.1f dB", double(outGainDb));
+    return buf;
+}
+string Shell::audioInfoLine() const {
+    char rateBuf[24];
+    if (audioSampleRate % 1000u == 0)
+        std::snprintf(rateBuf, sizeof(rateBuf), "%u kHz", audioSampleRate / 1000u);
+    else
+        std::snprintf(rateBuf, sizeof(rateBuf), "%.1f kHz", double(audioSampleRate) / 1000.0);
+    string line = rateBuf;
+    if (!audioDriverName.empty())
+        line += " · " + audioDriverName;
+    if (!auditionLabel.empty())
+        line += " · " + auditionLabel;
+    return line;
+}
+void Shell::openOutputPopup() {
+    outputPopupOpen = true;
+    menu = -1;
+}
+void Shell::notifySessionChanged() const {
+    if (onSessionChanged)
+        onSessionChanged();
+}
+void Shell::notifyTransportChanged(bool doSeek) const {
+    if (onTransportChanged)
+        onTransportChanged(session.playing, session.cursor, doSeek);
+}
 Hit Panel::find(Point pt) const {
     for (auto i = zones.rbegin(); i != zones.rend(); ++i)
         if (i->box.contains(pt.x, pt.y))
@@ -417,22 +771,46 @@ void Shell::move(Point pt) {
                 menu = i;
 }
 void Shell::drag(float x) {
-    if (seek) {
-        follow = true;
-        session.cursor = clamp((x - rail.x) / rail.w) * session.duration();
+    if (draggingOutput && outSliderRect.w > 8) {
+        float trackX = outSliderRect.x + 4.f;
+        float trackW = std::max(1.f, outSliderRect.w - 8.f);
+        outGainDb = normToOutGainDb(clamp((x - trackX) / trackW));
     }
 }
 Hit Shell::click(Point pt) {
     Hit h = panel.held = panel.find(pt);
     if (h.action == A::Menu) {
+        outputPopupOpen = false;
         menu = menu == h.index ? -1 : h.index;
         return h;
     }
     if (menu >= 0 && (h.action == A::None || pt.y < 34))
         h.action = A::Surface;
     menu = -1;
-    seek = h.action == A::Seek;
-    drag(pt.x);
+    if (h.action == A::OutputPopup) {
+        outputPopupOpen = !outputPopupOpen;
+        draggingOutput = false;
+        return h;
+    }
+    if (outputPopupOpen) {
+        const bool inPopup = outputPopupRect.contains(pt.x, pt.y);
+        if (!inPopup) {
+            outputPopupOpen = false;
+            draggingOutput = false;
+            h.action = A::Surface;
+            return h;
+        }
+        if (h.action == A::OutputVolume) {
+            draggingOutput = true;
+            drag(pt.x);
+            return h;
+        }
+        if (h.action == A::AudioSettings)
+            outputPopupOpen = false;
+        draggingOutput = false;
+        return h;
+    }
+    draggingOutput = false;
     return h;
 }
 void Shell::draw(Canvas& c, Paint& paint, float w, float h, bool showTracks, bool values) {
@@ -452,9 +830,9 @@ void Shell::draw(Canvas& c, Paint& paint, float w, float h, bool showTracks, boo
         d.label(session.demo ? "Night Session" : "Multitrack session",
                 {std::max(w / 2 - 93, leftPad + 428), 0, 186, 34}, 14, 0xffd2d2d2);
     float f = transportView.amount;
-    float full = std::min(868.f, w - 36);
-    float width = std::lerp(full, 418.f, f), height = std::lerp(64.f, 38.f, f);
+    float width = barWidth(w), height = std::lerp(64.f, 38.f, f);
     Rect bar{w - width - 18, h - height - 20, width, height};
+    barRect = bar;
     panel.add(bar, A::Surface);
     float x = bar.x, y = bar.y, cy = y + height / 2;
     d.shadow(bar);
@@ -462,46 +840,59 @@ void Shell::draw(Canvas& c, Paint& paint, float w, float h, bool showTracks, boo
     d.gradient({x, y + 1, width, height + 1}, d.t.rim, d.t.foot, 8);
     d.plate({x + 1, y + 1, width - 2, height - 2}, 7);
     bool small = f > .08f;
-    float pitch = small ? 30.f : std::clamp(std::floor((width - 536) / 6), 27.f, 38.f);
-    float inset = small ? 7.f : 12.f;
+    float inset = small ? 7.f : 9.f;
+    float collapseW = small ? 24.f : 26.f;
+    float openW = small ? 30.f : (width >= 760.f ? 78.f : 36.f);
+    float volW = small ? 26.f : 36.f;
+    float pitch = small ? 28.f : std::clamp(std::floor((width - 540.f) / 6.f), 29.f, 35.f);
     d.playback(session, x + inset, cy - (small ? 13 : 18), pitch, small ? 26.f : 36.f);
-    float displayX = x + inset + pitch * 6 + (small ? 9 : 13);
-    float screen = small ? 126.f : (width >= 830 ? 404.f : 293.f);
-    d.display({displayX, cy - (small ? 15 : 26), screen, small ? 30.f : 52.f}, session, nullptr, phase);
-    Rect open{bar.x + bar.w - (small ? 75 : 116), cy - (small ? 13 : 18), small ? 36.f : 80.f,
+    float displayX = x + inset + pitch * 6 + (small ? 7.f : 9.f);
+    Rect collapse{x + width - collapseW - (small ? 6.f : 8.f), cy - 13, collapseW, 26};
+    Rect open{collapse.x - (small ? 4.f : 5.f) - openW, cy - (small ? 13 : 18), openW,
               small ? 26.f : 36.f};
-    if (!small) {
-        rail = {displayX + screen + 13, cy - 16, open.x - displayX - screen - 26, 32};
-        d.range(rail, session.cursor / std::max(.001, session.duration()));
-        panel.add({rail.x - 7, rail.y, rail.w + 14, rail.h}, A::Seek);
-    }
+    outButtonRect = {open.x - (small ? 5.f : 6.f) - volW, cy - (small ? 13 : 18), volW,
+                     small ? 26.f : 36.f};
+    float screen = std::max(small ? 196.f : 320.f, outButtonRect.x - (small ? 6.f : 8.f) - displayX);
+    displayRect = {displayX, cy - (small ? 15 : 26), screen, small ? 30.f : 52.f};
+    const string info = audioInfoLine();
+    d.display(displayRect, session, nullptr, phase, limiterEnabled, isLimitingActive(), true,
+              outPeakL, outPeakR, clipped, &info, &meterRect);
+    d.speakerButton(outButtonRect, outputPopupOpen, outGainDb);
     panel.add(open, A::Tracks);
     auto ink = d.key(open, showTracks);
     float dy = cy + (showTracks ? 1 : -1);
     for (int i = 0; i < 3; ++i) {
-        d.fill({open.x + 10, dy - 6 + i * 5.f, 3, 3}, ink);
-        d.fill({open.x + 14, dy - 6 + i * 5.f, 11 - i * 2.f, 3}, ink);
+        d.fill({open.x + (small ? 7.f : 10.f), dy - 6 + i * 5.f, 3, 3}, ink);
+        d.fill({open.x + (small ? 11.f : 14.f), dy - 6 + i * 5.f, 11 - i * 2.f, 3}, ink);
     }
-    if (!small)
-        d.label("Tracks", {open.x + 26, dy - 18, 50, 36}, 15, ink);
-    Rect collapse{x + width - 34, cy - 13, 26, 26};
+    if (openW > 50.f)
+        d.label("Tracks", {open.x + 26, dy - 18, 49, 36}, 15, ink);
     panel.add(collapse, A::Collapse);
     if (d.hover(collapse))
         d.fill(collapse, d.t.hot, 4);
-    float mid = collapse.x + 13, dir = transportView.minimized ? -1.f : 1.f;
+    float mid = collapse.x + collapse.w * .5f, dir = transportView.minimized ? -1.f : 1.f;
     d.line(mid - 5, cy - dir * 2, mid, cy + dir * 3, d.t.text, 2);
     d.line(mid, cy + dir * 3, mid + 5, cy - dir * 2, d.t.text, 2);
+
+    if (outputPopupOpen) {
+        d.outputPopover(outButtonRect, w, outGainDb, outputGainLabel(), limiterEnabled, clipped,
+                        outputPopupRect, outSliderRect);
+    } else {
+        outputPopupRect = {};
+        outSliderRect = {};
+    }
+
     if (menu < 0)
         return;
     auto& items = menus[menu];
-    Rect pop{menuRect(menu).x, 33, 224, 10 + float(items.size()) * 31};
+    Rect pop{menuRect(menu).x, 33, 240, 10 + float(items.size()) * 31};
     d.shadow(pop);
     d.fill(pop, graphite, 6);
     d.border(pop, 0xff565656, 6);
     panel.add(pop, A::Surface);
     float top = pop.y + 5;
     for (auto item : items) {
-        Rect r{pop.x + 5, top, 214, 31};
+        Rect r{pop.x + 5, top, 230, 31};
         panel.add(r, item.action, item.i);
         if (d.hover(r))
             d.fill(r, 0xff494949, 4);
@@ -512,12 +903,13 @@ void Shell::draw(Canvas& c, Paint& paint, float w, float h, bool showTracks, boo
             c.setColor(white);
             c.circle(r.x + 7, top + 13, 5);
         }
-        d.label(item.text, {r.x + 19, top, 138, 31}, 15, white, true);
-        d.label(item.hint, {r.x + 154, top, 56, 31}, 13, 0xffcacaca);
+        d.label(item.text, {r.x + 19, top, 152, 31}, 15, white, true);
+        d.label(item.hint, {r.x + 170, top, 56, 31}, 13, 0xffcacaca);
         top += 31;
     }
 }
-Tracks::Tracks(Shell& model, Paint& painter) : shell(model), paint(painter) {
+Tracks::Tracks(Shell& model, Paint& painter, SourceRegistry& reg)
+    : shell(model), paint(painter), registry(reg) {
     setWindowDecoration(visage::Window::Decoration::Client);
     setTitle("Tracks");
     setMinimumDimensions(760, 400);
@@ -528,27 +920,140 @@ void Tracks::open() {
         show(visage::Dimension::widthPercent(6), visage::Dimension::heightPercent(16),
              visage::Dimension::widthPercent(64), visage::Dimension::heightPercent(60));
     }
+    setCursorStyle(visage::MouseCursor::Arrow);
     requestKeyboardFocus();
     redraw();
+}
+double Tracks::timelineLength() const {
+    const double dur = shell.session.duration();
+    return std::max(dur + std::max(24.0, dur * 0.25), 60.0);
+}
+void Tracks::updateCursor(visage::Point p) {
+    using Cursor = visage::MouseCursor;
+    if (draggingWaveZoom || draggingSourceLevel || reordering || active.action == A::Move ||
+        active.action == A::Brace || active.action == A::Scroll ||
+        active.action == A::VerticalScroll) {
+        setCursorStyle(Cursor::Dragging);
+        return;
+    }
+    if (active.action == A::TrimLeft || active.action == A::TrimRight ||
+        active.action == A::Start || active.action == A::End) {
+        setCursorStyle(Cursor::HorizontalResize);
+        return;
+    }
+    if (sourceOverlay != SourceOverlay::None) {
+        setCursorStyle(Cursor::Arrow);
+        return;
+    }
+    const auto h = panel.find(p);
+    switch (h.action) {
+    case A::TrimLeft:
+    case A::TrimRight:
+    case A::Start:
+    case A::End:
+        setCursorStyle(Cursor::HorizontalResize);
+        break;
+    case A::Import:
+    case A::TracksMenu:
+    case A::Zoom:
+    case A::Fit:
+    case A::Snap:
+    case A::Follow:
+    case A::WaveZoom:
+    case A::WaveZoomSlider:
+    case A::Delete:
+    case A::TrackOn:
+    case A::SourceBadge:
+    case A::Gain:
+    case A::Play:
+    case A::Pause:
+    case A::Stop:
+    case A::Home:
+    case A::Next:
+    case A::Loop:
+    case A::Ruler:
+    case A::Tempo:
+    case A::Meter:
+        setCursorStyle(Cursor::Pointing);
+        break;
+    default:
+        setCursorStyle(Cursor::Arrow);
+        break;
+    }
+}
+std::vector<size_t> Tracks::selectedTrackIndices() const {
+    std::vector<size_t> out;
+    const size_t n = shell.session.tracks.size();
+    for (int idx : selectedTracks)
+        if (idx >= 0 && size_t(idx) < n)
+            out.push_back(size_t(idx));
+    if (out.empty() && selected >= 0 && size_t(selected) < n)
+        out.push_back(size_t(selected));
+    return out;
+}
+std::vector<TrackId> Tracks::selectedTrackIds() const {
+    std::vector<TrackId> ids;
+    for (size_t idx : selectedTrackIndices())
+        ids.push_back(shell.session.tracks[idx].id);
+    return ids;
+}
+void Tracks::openSourcePropertiesForSelected(visage::Point pos) {
+    sourceTargets = registry.sourcesForTracks(selectedTrackIds());
+    if (sourceTargets.empty())
+        return;
+    sourceAnchor = pos;
+    sourceOverlay = SourceOverlay::Properties;
+    draggingSourceLevel = false;
+    popup = {};
+}
+void Tracks::deleteSelectedTracks() {
+    auto& s = shell.session;
+    auto indices = selectedTrackIndices();
+    if (indices.empty())
+        return;
+    std::sort(indices.begin(), indices.end(), std::greater<size_t>());
+    for (size_t idx : indices)
+        if (idx < s.tracks.size())
+            s.tracks.erase(s.tracks.begin() + static_cast<std::ptrdiff_t>(idx));
+    ++s.revision;
+    selected = selectionAnchor = -1;
+    selectedTracks.clear();
+    selectedClipTrack = selectedClipIdx = -1;
+    s.setLoop(s.loopIn, s.loopOut);
+    s.cursor = std::min(s.cursor, s.duration());
+    scale(1);
+    shell.loadedAudioBytes = sessionAudioBytes(s);
+    shell.notifySessionChanged();
+    shell.notifyTransportChanged(true);
 }
 void Tracks::resetView() {
     editing = -1;
     scroll = heightScale = 0;
     offset = 0;
     zoom = 1;
-    selected = -1;
+    selected = selectionAnchor = -1;
+    selectedTracks.clear();
+    selectedClipTrack = selectedClipIdx = -1;
+    reordering = false;
+    reorderFrom = reorderInsert = -1;
+    dragClipTargetTrack = -1;
+    dragClipValid = false;
+    draggingWaveZoom = false;
+    sourceOverlay = SourceOverlay::None;
+    sourceTargets.clear();
+    draggingSourceLevel = false;
     active = popup = {};
     shell.follow = true;
 }
 void Tracks::scale(double factor, float x) {
     auto& s = shell.session;
-    double length = s.duration();
+    double length = timelineLength();
     double fraction = x >= header
                           ? clamp((x - header) / laneWidth)
                           : std::clamp((s.cursor - offset) * zoom / std::max(length, .00001), 0., 1.);
     double pivot = offset + fraction * length / zoom;
     zoom = std::clamp(zoom * factor, 1., 512.);
-    offset = std::clamp(pivot - fraction * length / zoom, 0., length - length / zoom);
+    offset = std::clamp(pivot - fraction * length / zoom, 0., std::max(0., length - length / zoom));
     shell.follow = zoom == 1;
 }
 void Tracks::resizeLanes(float factor, float y) {
@@ -556,11 +1061,22 @@ void Tracks::resizeLanes(float factor, float y) {
     float row = (scroll + pivot) / laneHeight;
     heightScale = std::clamp(laneHeight * factor, 56.f, 320.f);
     laneHeight = heightScale;
+    const float bottomPad = std::max(laneHeight * 1.2f, 90.f);
     scroll = std::clamp(row * laneHeight - pivot, 0.f,
-                        std::max(0.f, float(shell.session.tracks.size()) * laneHeight - viewHeight));
+                        std::max(0.f, float(shell.session.tracks.size()) * laneHeight + bottomPad -
+                                          viewHeight));
 }
 double Tracks::seconds(float x) const {
-    return offset + clamp((x - header) / laneWidth) * shell.session.duration() / zoom;
+    return offset + clamp((x - header) / laneWidth) * timelineLength() / zoom;
+}
+int Tracks::laneAtY(float y) const {
+    const float bottom = float(height()) - 30.f;
+    if (y < lanes || y >= bottom || laneHeight <= 0.f)
+        return -1;
+    const int idx = int((y - lanes + scroll) / laneHeight);
+    if (idx < 0 || idx >= int(shell.session.tracks.size()))
+        return -1;
+    return idx;
 }
 void Tracks::draw(Canvas& c) {
     auto& s = shell.session;
@@ -574,32 +1090,57 @@ void Tracks::draw(Canvas& c) {
     d.label(s.demo ? "Night Session" : "Multitrack session", {w / 2 - 120, 0, 240, 34}, 14, 0xffcccccc);
     d.plate({0, 34, w, loopTop - 34});
     d.button({10, 48, 74, 36}, A::Import, "+ Import");
-    float pitch = std::clamp(std::floor((w - 582) / 6), 28.f, 46.f);
-    float displayWidth = std::min(w - 116 - 6 * pitch, 606.f);
+    d.button({90, 48, 78, 36}, A::TracksMenu, "Tracks", -1, popup.action == A::TracksMenu, true);
+    float pitch = std::clamp(std::floor((w - 664) / 6), 28.f, 44.f);
+    float displayWidth = std::min(w - 196 - 6 * pitch, 560.f);
     float displayX = w - displayWidth - 10;
     d.playback(s, displayX - 11 - 6 * pitch, 48, pitch);
-    d.display({displayX, 40, displayWidth, 52}, s, &status, shell.phase);
+    d.display({displayX, 40, displayWidth, 52}, s, &status, shell.phase, shell.limiterEnabled,
+              shell.isLimitingActive());
     d.gradient({0, loopTop, w, lanes - loopTop}, t.face, t.shade);
     d.grain({0, loopTop, w, lanes - loopTop});
     d.fill({0, loopTop, w, 1}, t.line);
-    d.label("Zoom", {12, loopTop, 41, lanes - loopTop}, 14, t.soft, true);
-    d.button({58, loopTop + 12, 30, 27}, A::Zoom, "−", -1);
-    d.button({88, loopTop + 12, 30, 27}, A::Zoom, "+", 1);
-    d.button({124, loopTop + 12, 42, 27}, A::Fit, "Fit");
-    if (selected >= 0)
-        d.button({181, loopTop + 12, 69, 27}, A::Delete, "Remove");
+    d.button({6, loopTop + 12, 24, 27}, A::Zoom, "−", -1);
+    d.button({32, loopTop + 12, 24, 27}, A::Zoom, "+", 1);
+    d.button({60, loopTop + 12, 32, 27}, A::Fit, "Fit");
+    d.button({96, loopTop + 12, 42, 27}, A::Snap, "Snap", -1, snap);
+    d.button({142, loopTop + 12, 46, 27}, A::Follow, "Follow", -1, shell.follow);
+    // Vertical Waveform Zoom button (0%..300% pop-out vertical slider).
+    Rect wzBtn{192, loopTop + 12, 32, 27};
+    const bool wzActive = waveformZoom > 0.001f || popup.action == A::WaveZoom;
+    d.button(wzBtn, A::WaveZoom, "", -1, wzActive);
+    {
+        const unsigned wzInk = wzActive ? 0xff101012 : t.text;
+        const float cx = wzBtn.x + wzBtn.w * 0.5f;
+        const float cy = wzBtn.y + wzBtn.h * 0.5f + (wzActive ? 1.f : -1.f);
+        // Mini vertical waveform icon with subtle vertical scale bars.
+        constexpr float heights[] = {3.f, 7.5f, 5.f, 8.5f, 4.f};
+        for (int b = 0; b < 5; ++b) {
+            const float bx = cx - 8.f + float(b) * 4.f;
+            d.fill({bx - 1.f, cy - heights[b], 2.f, heights[b] * 2.f}, wzInk, 0.8f);
+        }
+    }
+    const auto selIndices = selectedTrackIndices();
+    if (!selIndices.empty()) {
+        string rmLabel =
+            selIndices.size() > 1 ? ("Del " + std::to_string(selIndices.size())) : "Remove";
+        d.button({228, loopTop + 12, 70, 27}, A::Delete, rmLabel);
+    }
     laneWidth = std::max(1.f, w - header - 12);
     int count = int(s.tracks.size());
     float bottom = h - 30;
     viewHeight = std::max(1.f, bottom - lanes);
-    laneHeight = heightScale > 0 ? heightScale : std::clamp(viewHeight / std::max(1, count), 62.f, 104.f);
-    float contentHeight = count * laneHeight;
+    const float defaultLane =
+        std::clamp((viewHeight - 92.f) / std::max(1, count), 62.f, 100.f);
+    laneHeight = heightScale > 0 ? heightScale : defaultLane;
+    const float bottomPad = std::max(laneHeight * 1.2f, 90.f);
+    float contentHeight = count * laneHeight + bottomPad;
     scroll = std::clamp(scroll, 0.f, std::max(0.f, contentHeight - viewHeight));
     int first = int(scroll / laneHeight);
-    double length = std::max(.00001, s.duration()), span = length / zoom;
+    double length = timelineLength(), span = length / zoom;
     if (shell.follow && (s.cursor < offset || s.cursor > offset + span))
-        offset = std::min(s.cursor, length - span);
-    offset = std::clamp(offset, 0., length - span);
+        offset = std::min(s.cursor, std::max(0., length - span));
+    offset = std::clamp(offset, 0., std::max(0., length - span));
     auto pixel = [&](double time) { return header + float((time - offset) / span) * laneWidth; };
     auto bound = [&](double time) { return std::clamp(pixel(time), header, header + laneWidth); };
     d.fill({header, lanes, w - header, viewHeight}, t.track);
@@ -621,8 +1162,10 @@ void Tracks::draw(Canvas& c) {
     }
     while (step / span * laneWidth > 160 && step > .001)
         step /= s.bars && step == unit ? s.beats : 2;
+    const int gridDivisions = s.bars && step == unit ? s.beats : 4;
+    gridStep = std::max(0.01, step / double(gridDivisions));
     for (double at = std::floor(offset / step) * step; at < offset + span; at += step) {
-        int divisions = s.bars && step == unit ? s.beats : 4;
+        int divisions = gridDivisions;
         for (int k = 0; k < divisions; ++k) {
             float x = std::round(pixel(at + k * step / divisions));
             if (x < header || x > w - 11)
@@ -649,28 +1192,52 @@ void Tracks::draw(Canvas& c) {
             d.label(mark, {x + 4, rulerY, 80, 18}, 13, t.text, true);
         }
     }
-    bool soloed = std::any_of(s.tracks.begin(), s.tracks.end(), [](auto& tr) { return tr.solo; });
     c.saveState();
     c.trimClampBounds(0, lanes, w - 12, viewHeight);
     size_t firstLaneHit = panel.zones.size();
+    auto trackPeak = [&](const Track& tr, unsigned ch) {
+        if (!s.playing || !tr.on)
+            return 0.f;
+        if (!s.demo) {
+            if (auto it = shell.sourceLevels.find(SourceId{tr.id, ch}); it != shell.sourceLevels.end())
+                return it->second;
+        }
+        return s.peak(tr, ch);
+    };
     for (int i = first; i < count; ++i) {
         auto& tr = s.tracks[i];
         float y = lanes + laneHeight * i - scroll;
         if (y >= bottom)
             break;
-        float row = y + laneHeight * .26f, level = y + laneHeight * .73f;
+        float row = y + laneHeight * .28f, level = y + laneHeight * .74f;
         unsigned col = tr.color;
-        bool quiet = tr.mute || (!tr.solo && soloed);
+        bool quiet = !tr.on;
+        bool isSelected = selectedTracks.contains(i) || selected == i;
         d.plate({0, y, header, laneHeight});
-        if (selected == i)
-            d.fill({0, y, header, laneHeight}, shell.dark ? 0x24ffffff : 0x18000000);
+        if (isSelected)
+            d.fill({0, y, header, laneHeight}, shell.dark ? 0x2a6cb6ff : 0x222068c8);
         d.fill({0, y, w, 1}, shell.dark ? 0xff050505 : 0xff777777);
         d.fill({0, y + 1, 7, laneHeight - 2}, shell.dark ? light[col] : deep[col]);
-        d.fill({7, y + 1, 1, laneHeight - 2}, 0x88ffffff);
+        d.fill({7, y + 1, isSelected ? 2.f : 1.f, laneHeight - 2},
+               isSelected ? 0xff76d8ff : 0x88ffffff);
         panel.add({0, y, header, laneHeight}, A::Surface, i);
-        d.label(i < 9 ? "0" + std::to_string(i + 1) : std::to_string(i + 1), {12, row - 12, 22, 24}, 13,
-                t.soft);
-        Rect nameBox{37, row - 12, 141, 24};
+        d.label(i < 9 ? "0" + std::to_string(i + 1) : std::to_string(i + 1), {10, row - 12, 20, 24},
+                12.5f, t.soft);
+        const auto srcIt = registry.sources.find(SourceId{tr.id, 0});
+        if (srcIt != registry.sources.end()) {
+            const Icon ic = srcIt->second.illustration();
+            const char* asset = sourceIconAsset(ic);
+            if (asset && *asset) {
+                paint.sprite(c, asset, 42.f, row, 0.50f);
+            } else {
+                const auto conn = srcIt->second.properties.connector;
+                const char* sock = conn == Connector::Xlr  ? "sourceXlr"
+                                   : conn == Connector::Ts ? "sourceTS"
+                                                           : "sourceTRS";
+                paint.sprite(c, sock, 42.f, row, 0.48f);
+            }
+        }
+        Rect nameBox{56, row - 12, 134, 24};
         panel.add(nameBox, A::Name, i);
         if (editing == i) {
             d.fill(nameBox, selectAll ? 0xff315f96 : t.track, 3);
@@ -678,18 +1245,63 @@ void Tracks::draw(Canvas& c) {
             auto visible = draft;
             if (!selectAll)
                 visible.insert(caret, 1, U'|');
-            d.label(visage::String::convertToUtf8(visible), {41, row - 12, 132, 24}, 17,
+            d.label(visage::String::convertToUtf8(visible), {59, row - 12, 128, 24}, 15.5f,
                     selectAll ? white : t.text, true);
         } else
-            d.label(tr.name, {40, row - 12, 136, 24}, 17, t.text, true);
-        d.button({183, row - 12, 32, 24}, A::Mute, "M", i, tr.mute);
-        d.button({216, row - 12, 32, 24}, A::Solo, "S", i, tr.solo);
-        Rect gain{24, level - 11, 146, 22};
+            d.label(tr.name, {58, row - 12, 130, 24}, 15.5f, quiet ? t.soft : t.text, true);
+        // Connector + +48V badge pill (clickable shortcut to Source properties).
+        Rect badge{193, row - 10, 55, 20};
+        panel.add(badge, A::SourceBadge, i);
+        if (srcIt != registry.sources.end()) {
+            const auto& p = srcIt->second.properties;
+            const bool ph = p.requiresPhantom;
+            string pill = p.connector == Connector::Xlr  ? (ph ? "XLR 48" : "XLR")
+                          : p.connector == Connector::Ts ? "TS"
+                                                         : "TRS";
+            if (!ph && tr.channels == 2)
+                pill += " ST";
+            d.fill(badge, ph ? 0xff3a2a14 : (d.hover(badge) ? 0xff363b42 : 0xff1d2024), 4);
+            d.border(badge, ph ? 0xffe6a94e : (d.hover(badge) ? 0xff76d8ff : 0xff464c54), 4);
+            d.label(pill, badge, 10.5f, ph ? 0xffffcb74 : 0xffd6dce2);
+        }
+        d.button({252, row - 12, 44, 24}, A::TrackOn, "ON", i, tr.on);
+        Rect gain{18, level - 11, 138, 22};
         d.range(gain, (tr.gain + 36) / 48);
         panel.add({gain.x - 7, level - 13, gain.w + 14, 26}, A::Gain, i);
         char buf[24];
         std::snprintf(buf, sizeof(buf), "%+.1f dB", double(tr.gain));
-        d.label(buf, {182, level - 12, 66, 24}, 14, t.soft);
+        d.label(buf, {162, level - 12, 56, 24}, 13, t.soft);
+        // Live compact track activity meter bar.
+        Rect meterBox{222, level - 6, 74, 12};
+        d.fill(meterBox, 0xff0c0e10, 3);
+        d.border(meterBox, 0xff3a3e44, 3);
+        const unsigned chBars = std::min(tr.channels, 2u);
+        for (unsigned ch = 0; ch < chBars; ++ch) {
+            const float pk = trackPeak(tr, ch);
+            const float dbv = pk > 1e-5f ? std::clamp(20.f * std::log10(pk), -48.f, 0.f) : -48.f;
+            const float frac = std::clamp((dbv + 48.f) / 48.f, 0.f, 1.f);
+            const float barH = chBars == 2 ? 3.5f : 7.f;
+            const float barY = chBars == 2 ? (meterBox.y + 2.f + float(ch) * 4.5f) : (meterBox.y + 2.5f);
+            const float fillW = (meterBox.w - 4.f) * frac;
+            if (fillW > 0.5f) {
+                const float gEnd = (meterBox.w - 4.f) * (36.f / 48.f); // -12 dB
+                const float aEnd = (meterBox.w - 4.f) * (44.f / 48.f); // -4 dB
+                const float gw = std::min(fillW, gEnd);
+                if (gw > 0.f)
+                    d.fill({meterBox.x + 2.f, barY, gw, barH}, 0xff4ce07a, 1);
+                if (fillW > gEnd) {
+                    const float aw = std::min(fillW, aEnd) - gEnd;
+                    if (aw > 0.f)
+                        d.fill({meterBox.x + 2.f + gEnd, barY, aw, barH}, 0xffffbe3b, 1);
+                }
+                if (fillW > aEnd) {
+                    d.fill({meterBox.x + 2.f + aEnd, barY, fillW - aEnd, barH}, 0xffff4d40, 1);
+                }
+            }
+        }
+        const bool isMovingElsewhere =
+            (active.action == A::Move && active.index == i && dragClipTargetTrack >= 0 &&
+             dragClipTargetTrack != i);
         for (int j = 0; j < int(tr.clips.size()); ++j) {
             auto& clip = tr.clips[j];
             float a = bound(clip.start), b = bound(clip.start + clip.length);
@@ -697,31 +1309,145 @@ void Tracks::draw(Canvas& c) {
                 continue;
             Rect area{a, y + 4, b - a, laneHeight - 8};
             panel.add(area, A::Move, i, j);
-            unsigned edge = quiet ? t.soft : shell.dark ? light[col] : deep[col];
-            unsigned ink = quiet ? t.soft : shell.dark ? 0xfff2f5fa : darkInk[col];
-            d.fill(area, quiet ? t.face : shell.dark ? deep[col] : light[col], 3);
+            Rect leftHandle{a, area.y, 7.f, area.h};
+            Rect rightHandle{b - 7.f, area.y, 7.f, area.h};
+            if (b - a >= 18.f) {
+                panel.add(leftHandle, A::TrimLeft, i, j);
+                panel.add(rightHandle, A::TrimRight, i, j);
+            }
+            const bool dimmedSource = isMovingElsewhere && active.clip == j;
+            unsigned edge = (quiet || dimmedSource) ? t.soft : shell.dark ? light[col] : deep[col];
+            unsigned ink = (quiet || dimmedSource) ? t.soft : shell.dark ? 0xfff4f8fc : darkInk[col];
+            unsigned fillCol = (quiet || dimmedSource) ? t.face : shell.dark ? deep[col] : light[col];
+            if (dimmedSource)
+                fillCol = (fillCol & 0x00ffffffu) | 0x68000000u;
+            d.fill(area, fillCol, 3);
             if (b - a < 3)
                 continue;
-            d.gradient(area, 0x1cffffff, 0x12000000, 3);
-            d.fill({a + 1, area.y + 1, b - a - 2, 3}, edge, 1);
+            d.gradient(area, 0x20ffffff, 0x16000000, 3);
+            const float headerBarH = area.h >= 46.f ? 14.f : 4.f;
+            d.fill({a + 1, area.y + 1, b - a - 2, headerBarH},
+                   (edge & 0x00ffffffu) | (area.h >= 46.f ? 0xd8000000u : 0xff000000u), 2);
+            if (area.h >= 46.f && b - a >= 44.f) {
+                d.label(tr.name, {a + 6.f, area.y + 1.f, b - a - 12.f, headerBarH}, 10.5f,
+                        shell.dark ? 0xff0c1118 : white, true);
+            }
+            const float waveTop = area.y + headerBarH + 2.f;
+            const float waveH = std::max(6.f, area.h - headerBarH - 4.f);
             int n = int(clip.traces.size());
+            const double srcDur = clip.sourceDuration > 0.0 ? clip.sourceDuration : clip.length;
+            const float wScale = waveformZoomScale();
+            const unsigned peakInk = (ink & 0x00ffffffu) | (dimmedSource ? 0x48000000u : 0x82000000u);
+            const unsigned rmsInk = (ink & 0x00ffffffu) | (dimmedSource ? 0x70000000u : 0xf2000000u);
+            static thread_local std::vector<Peak> colPeaks;
+            const int xStart = int(std::floor(a));
+            const int xEnd = int(std::ceil(b));
+            const size_t colCount = xEnd > xStart ? size_t(xEnd - xStart) : 0;
             for (int k = 0; k < n; ++k) {
-                float traceHeight = (area.h - 6) / n;
-                float mid = area.y + 4 + (k + .5f) * traceHeight;
-                d.fill({a + 1, mid, b - a - 2, 1}, shell.dark ? 0x38ffffff : 0x38000000);
-                c.setColor(ink);
-                double perPixel = span / (laneWidth * clip.length);
-                double start = (offset - clip.start) / clip.length;
-                for (float x = std::floor(a); x < b; x += 1) {
+                float traceHeight = waveH / float(n);
+                float mid = waveTop + (float(k) + .5f) * traceHeight;
+                float halfH = traceHeight * .47f;
+                d.fill({a + 1, mid, b - a - 2, 1}, shell.dark ? 0x36ffffff : 0x32000000);
+                if (srcDur <= 0.0 || colCount == 0)
+                    continue;
+                colPeaks.resize(colCount);
+                double perPixel = span / (laneWidth * srcDur);
+                double start = (offset - clip.start + clip.sourceOffset) / srcDur;
+                for (size_t idx = 0; idx < colCount; ++idx) {
+                    const float x = float(xStart) + float(idx);
                     double from = start + (x - header) * perPixel;
-                    Peak peak = clip.traces[k].range(from, from + perPixel);
-                    float top = mid - peak.high * traceHeight * .49f;
-                    float height = (peak.high - peak.low) * traceHeight * .49f;
-                    c.rectangle(x, top, 1, std::max(1.f, height));
+                    colPeaks[idx] = clip.traces[k].range(from, from + perPixel);
+                }
+                // Pass 1: Crisp outer transient peak envelope.
+                c.setColor(peakInk);
+                for (size_t idx = 0; idx < colCount; ++idx) {
+                    const float hi = std::clamp(colPeaks[idx].high * wScale, -1.f, 1.f);
+                    const float lo = std::clamp(colPeaks[idx].low * wScale, -1.f, 1.f);
+                    const float top = mid - hi * halfH;
+                    const float ht = std::max(1.f, (hi - lo) * halfH);
+                    c.rectangle(float(xStart + int(idx)), top, 1.f, ht);
+                }
+                // Pass 2: Rich solid inner RMS body for clear musical dynamics and detail.
+                c.setColor(rmsInk);
+                for (size_t idx = 0; idx < colCount; ++idx) {
+                    const float rms = std::clamp(colPeaks[idx].rms * wScale, 0.f, 1.f);
+                    if (rms > 0.004f) {
+                        const float rH = std::max(1.f, rms * halfH * 2.f);
+                        c.rectangle(float(xStart + int(idx)), mid - rH * .5f, 1.f, rH);
+                    }
                 }
             }
-            d.border(area, selected == i ? t.text : edge, 3);
+            if (b - a >= 18.f) {
+                if (d.hover(leftHandle) ||
+                    (active.action == A::TrimLeft && active.index == i && active.clip == j))
+                    d.fill({a + 1, area.y + 2, 4.f, area.h - 4}, 0xb076d8ff, 1);
+                if (d.hover(rightHandle) ||
+                    (active.action == A::TrimRight && active.index == i && active.clip == j))
+                    d.fill({b - 5, area.y + 2, 4.f, area.h - 4}, 0xb076d8ff, 1);
+            }
+            const bool clipSel = (selectedClipTrack == i && selectedClipIdx == j);
+            d.border(area, clipSel ? 0xff76d8ff : (isSelected ? t.text : edge), 3);
         }
+    }
+    // Draw subtle bottom empty-space track separator below the last track so users see room to drop tracks under.
+    const float endTracksY = lanes + float(count) * laneHeight - scroll;
+    if (endTracksY < bottom) {
+        d.fill({0, endTracksY, w - 12, 1}, shell.dark ? 0xff050505 : 0xff777777);
+        d.fill({0, endTracksY + 1, header, bottom - endTracksY},
+               shell.dark ? 0xff161719 : 0xffc6c6c6);
+        if (bottom - endTracksY > 28.f)
+            d.label("Drag tracks here to move below",
+                    {12.f, endTracksY + 8.f, header - 24.f, 20.f}, 11.5f,
+                    shell.dark ? 0x66c1c3c5 : 0x77393939, true);
+    }
+    // Subtle arrangement end marker line (clips can move freely past this into open right space).
+    const double arrEnd = s.duration();
+    if (arrEnd > 0.0) {
+        const float endPx = std::round(pixel(arrEnd));
+        if (endPx >= header && endPx <= w - 12)
+            d.fill({endPx, lanes, 1.f, viewHeight}, shell.dark ? 0x3683d6ff : 0x44225588);
+    }
+    // Visual preview when dragging a clip across tracks.
+    if (active.action == A::Move && size_t(active.index) < s.tracks.size() &&
+        size_t(active.clip) < s.tracks[active.index].clips.size() && dragClipTargetTrack >= 0 &&
+        dragClipTargetTrack != active.index && size_t(dragClipTargetTrack) < s.tracks.size()) {
+        const auto& srcTrack = s.tracks[active.index];
+        const auto& dstTrack = s.tracks[dragClipTargetTrack];
+        const auto& clip = srcTrack.clips[active.clip];
+        const float ty = lanes + float(dragClipTargetTrack) * laneHeight - scroll;
+        const unsigned laneTint = dragClipValid ? 0x2648ccff : 0x28ff5c44;
+        const unsigned ghostFill = dragClipValid ? 0x4844c4ff : 0x48ff5544;
+        const unsigned ghostEdge = dragClipValid ? 0xff6ee2ff : 0xffff7d68;
+        d.fill({0, ty, w - 12, laneHeight}, laneTint);
+        const float ga = bound(dragClipTargetStart);
+        const float gb = bound(dragClipTargetStart + clip.length);
+        if (gb > ga + 2.f) {
+            Rect ghost{ga, ty + 4.f, gb - ga, laneHeight - 8.f};
+            d.fill(ghost, ghostFill, 3.f);
+            d.border(ghost, ghostEdge, 3.f);
+            const string tag =
+                dragClipValid
+                    ? ("Move to " + dstTrack.name)
+                    : (srcTrack.channels != dstTrack.channels ? "Mono / Stereo mismatch"
+                                                              : "Clip overlap");
+            const float pillW = std::clamp(float(tag.size()) * 7.2f + 22.f, 108.f, 200.f);
+            const float px = std::clamp(ga + 6.f, header + 4.f, std::max(header + 4.f, w - pillW - 18.f));
+            Rect pill{px, ty + 8.f, pillW, 22.f};
+            d.fill(pill, dragClipValid ? 0xe8102638 : 0xe83b1512, 4.f);
+            d.border(pill, ghostEdge, 4.f);
+            d.label(tag, pill, 11.5f, dragClipValid ? 0xffe4f7ff : 0xffffd8d0);
+        }
+    }
+    if (reordering && reorderInsert >= 0) {
+        if (reorderFrom >= 0 && reorderFrom < count) {
+            const float fromY = lanes + float(reorderFrom) * laneHeight - scroll;
+            d.fill({0, fromY, header, laneHeight}, 0x2276d8ff);
+        }
+        const float iy = std::clamp(lanes + float(reorderInsert) * laneHeight - scroll, lanes, bottom - 2);
+        d.fill({0, iy - 1.5f, w - 12, 3.f}, 0xff54d6ff);
+        c.setColor(0xff54d6ff);
+        c.circle(4.f, iy - 4.f, 8.f);
+        c.circle(header - 6.f, iy - 4.f, 8.f);
     }
     c.restoreState();
     for (size_t i = firstLaneHit; i < panel.zones.size(); ++i) {
@@ -776,8 +1502,52 @@ void Tracks::draw(Canvas& c) {
         c.triangle(head - 6, lanes - 6, head + 7, lanes - 6, head + .5f, lanes + 2);
         d.fill({head - 4, lanes - 9, 9, 2}, 0xffeeeeee);
     }
+    if (fileDragActive) {
+        const double dropSec = fileDragX >= header ? std::max(0.0, seconds(fileDragX)) : 0.0;
+        const float dropPx = std::clamp(pixel(dropSec), header, header + laneWidth);
+        const int targetLane = laneAtY(fileDragY);
+        c.saveState();
+        c.trimClampBounds(header, lanes, laneWidth, viewHeight);
+        if (targetLane >= 0) {
+            const float ly = lanes + float(targetLane) * laneHeight - scroll;
+            d.fill({header, ly, laneWidth, laneHeight}, 0x223cbfff);
+            const float ghostW = std::clamp(laneWidth * 0.16f, 76.f, 180.f);
+            Rect ghost{dropPx, ly + 4.f, std::min(ghostW, header + laneWidth - dropPx),
+                       laneHeight - 8.f};
+            if (ghost.w > 4.f) {
+                d.fill(ghost, 0x4233baff, 3.f);
+                d.border(ghost, 0xff62dcff, 3.f);
+            }
+        } else {
+            const float ghostH = std::clamp(laneHeight - 8.f, 34.f, 64.f);
+            const float rawY = lanes + float(count) * laneHeight - scroll + 4.f;
+            const float ghostY = std::clamp(rawY, lanes + 4.f, std::max(lanes + 4.f, bottom - ghostH - 4.f));
+            const float ghostW = std::clamp(laneWidth * 0.16f, 76.f, 180.f);
+            Rect ghost{dropPx, ghostY, std::min(ghostW, header + laneWidth - dropPx), ghostH};
+            if (ghost.w > 4.f) {
+                d.fill(ghost, 0x3833baff, 3.f);
+                d.border(ghost, 0xff62dcff, 3.f);
+            }
+        }
+        c.restoreState();
+        d.fill({dropPx - 1.f, rulerY, 2.f, bottom - rulerY}, 0xff54d6ff);
+        c.setColor(0xff54d6ff);
+        c.triangle(dropPx - 5.f, rulerY, dropPx + 5.f, rulerY, dropPx, rulerY + 8.f);
+        char tsBuf[48];
+        const auto ms = milliseconds(dropSec);
+        const int sec = int(ms / 1000);
+        std::snprintf(tsBuf, sizeof(tsBuf), "%02d:%02d.%03d · Drop %d %s", sec / 60, sec % 60,
+                      int(ms % 1000), std::max(1, fileDragCount),
+                      fileDragCount == 1 ? "file" : "files");
+        const float badgeW = 166.f;
+        const float bx = std::clamp(dropPx + 8.f, header + 6.f, std::max(header + 6.f, w - badgeW - 14.f));
+        const float by = lanes + 8.f;
+        d.fill({bx, by, badgeW, 24.f}, 0xe614212e, 4.f);
+        d.border({bx, by, badgeW, 24.f}, 0xff54d6ff, 4.f);
+        d.label(tsBuf, {bx + 4.f, by, badgeW - 8.f, 24.f}, 12.f, 0xffe6f7ff);
+    }
     d.plate({0, bottom, w, 30});
-    d.label("Silent preview   /   Drop WAV files here", {14, bottom, header - 22, 29}, 13, t.soft, true);
+    d.label("Drop WAV / FLAC / MP3 files here", {14, bottom, header - 22, 29}, 13, t.soft, true);
     if (zoom > 1) {
         d.fill({header, bottom + 9, laneWidth, 12}, 0xff101112, 4);
         float thumb = std::max(18.f, laneWidth / float(zoom));
@@ -799,34 +1569,135 @@ void Tracks::draw(Canvas& c) {
                t.soft, 3);
         panel.add({w - 12, lanes, 12, viewHeight}, A::VerticalScroll);
     }
-    if (popup.action == A::TrackMenu && size_t(selected) < s.tracks.size()) {
+    if (sourceOverlay != SourceOverlay::None) {
         panel.zones.clear();
-        Rect pop{std::min(popup.box.x, w - 212), std::min(popup.box.y, h - 199), 204, 190};
+        drawSourcePropertiesPopup(c, paint, registry, sourceTargets,
+                                  sourceOverlay == SourceOverlay::Icons, sourceAnchor, panel.mouse,
+                                  w, h, sourceMenuRect, sourceLevelRect, sourceControls, false);
+    } else if (popup.action == A::WaveZoom) {
+        panel.zones.clear();
+        const float pw = 66.f, ph = 198.f;
+        const float px = std::clamp(popup.box.x + popup.box.w * .5f - pw * .5f, 6.f, w - pw - 6.f);
+        const float py = std::clamp(popup.box.y + popup.box.h + 4.f, 40.f, h - ph - 8.f);
+        waveZoomPopupRect = {px, py, pw, ph};
+        d.shadow(waveZoomPopupRect);
+        d.fill(waveZoomPopupRect, graphite, 7);
+        d.border(waveZoomPopupRect, 0xff5a6068, 7);
+        d.label("300%", {px, py + 6.f, pw, 16.f}, 11.5f, 0xff9ad8ff);
+        Rect track{px + pw * .5f - 3.f, py + 28.f, 6.f, 122.f};
+        waveZoomSliderRect = {px + 8.f, track.y - 6.f, pw - 16.f, track.h + 12.f};
+        panel.add(waveZoomSliderRect, A::WaveZoomSlider);
+        for (int tick = 0; tick <= 6; ++tick) {
+            const float ty = track.y + float(tick) * track.h / 6.f;
+            const float tw = (tick % 2 == 0) ? 7.f : 4.f;
+            d.fill({track.x - 4.f - tw, ty, tw, 1.f}, 0xff707780);
+            d.fill({track.x + track.w + 4.f, ty, tw, 1.f}, 0xff707780);
+        }
+        d.fill(track, 0xff0d0f12, 3);
+        const float norm = std::clamp(waveformZoom, 0.f, 1.f);
+        const float thumbY = track.y + (1.f - norm) * track.h;
+        if (norm > 0.005f)
+            d.fill({track.x + 1.f, thumbY, track.w - 2.f, track.y + track.h - thumbY}, 0xff56caff, 2);
+        Rect cap{px + pw * .5f - 13.f, thumbY - 6.f, 26.f, 12.f};
+        d.fill({cap.x, cap.y + 1.f, cap.w, cap.h}, 0x77000000, 3);
+        d.gradient(cap, 0xffeef2f6, 0xff8d949c, 3);
+        d.fill({cap.x + 3.f, thumbY - 0.5f, cap.w - 6.f, 1.5f}, 0xff1c2026);
+        d.label("0%", {px, py + 154.f, pw, 15.f}, 11.f, 0xffaab0b8);
+        char pctBuf[16];
+        std::snprintf(pctBuf, sizeof(pctBuf), "%d%%", int(std::round(norm * 300.f)));
+        Rect pill{px + 8.f, py + 171.f, pw - 16.f, 20.f};
+        d.fill(pill, 0xff14181e, 4);
+        d.border(pill, norm > 0.005f ? 0xff56caff : 0xff3b4048, 4);
+        d.label(pctBuf, pill, 11.5f, norm > 0.005f ? 0xff94e0ff : white);
+    } else if (popup.action == A::TracksMenu) {
+        panel.zones.clear();
+        Rect pop{std::min(popup.box.x, w - 238), popup.box.y + popup.box.h + 4, 230, 166};
         d.shadow(pop);
         d.fill(pop, graphite, 7);
         d.border(pop, 0xff57585a, 7);
-        auto entry = [&](float top, A a, string title) {
-            Rect row{pop.x + 5, pop.y + top, 194, 30};
+        auto entry = [&](float top, A a, string title, string hint = "") {
+            Rect row{pop.x + 5, pop.y + top, pop.w - 10, 30};
             if (d.hover(row))
                 d.fill(row, 0xff444648, 4);
-            d.label(title, {row.x + 9, row.y, 172, 30}, 15, white, true);
+            d.label(title, {row.x + 9, row.y, hint.empty() ? row.w - 18 : row.w - 64, 30}, 14.5f,
+                    white, true);
+            if (!hint.empty())
+                d.label(hint, {row.x + row.w - 58, row.y, 52, 30}, 12.5f, 0xffb8bcc2);
             panel.add(row, a);
         };
-        entry(5, A::Rename, "Rename");
-        d.label("Track color", {pop.x + 14, pop.y + 36, 165, 22}, 13, 0xffcccccc, true);
+        entry(6, A::MacroAllOn, "All Tracks On");
+        entry(37, A::MacroAllOff, "All Tracks Off");
+        entry(68, A::MacroSelectedOn, "Selected On (Others Off)");
+        entry(99, A::MacroSoloOn, "Solo On Primary", "Alt+ON");
+        d.fill({pop.x + 9, pop.y + 131, pop.w - 18, 1}, 0xff515153);
+        entry(133, A::MacroSelectAll, "Select All Tracks", "Ctrl+A");
+    } else if (popup.action == A::ClipMenu && size_t(popup.index) < s.tracks.size() &&
+               size_t(popup.clip) < s.tracks[popup.index].clips.size()) {
+        panel.zones.clear();
+        Rect pop{std::min(popup.box.x, w - 186), std::min(popup.box.y, h - 82), 178, 72};
+        d.shadow(pop);
+        d.fill(pop, graphite, 7);
+        d.border(pop, 0xff57585a, 7);
+        auto entry = [&](float top, A a, string title, unsigned col = white) {
+            Rect row{pop.x + 5, pop.y + top, pop.w - 10, 30};
+            if (d.hover(row))
+                d.fill(row, 0xff444648, 4);
+            d.label(title, {row.x + 9, row.y, row.w - 18, 30}, 14.5f, col, true);
+            panel.add(row, a, popup.index, popup.clip);
+        };
+        entry(5, A::DuplicateClip, "Duplicate clip");
+        entry(37, A::DeleteClip, "Delete clip", 0xffffb075);
+    } else if (popup.action == A::TrackMenu && !selIndices.empty()) {
+        panel.zones.clear();
+        const bool multi = selIndices.size() > 1;
+        const float popH = multi ? 222.f : 254.f;
+        Rect pop{std::min(popup.box.x, w - 236), std::min(popup.box.y, h - popH - 8), 228, popH};
+        d.shadow(pop);
+        d.fill(pop, graphite, 7);
+        d.border(pop, 0xff57585a, 7);
+        auto entry = [&](float top, A a, string title, unsigned col = white) {
+            Rect row{pop.x + 5, pop.y + top, pop.w - 10, 30};
+            if (d.hover(row))
+                d.fill(row, 0xff444648, 4);
+            d.label(title, {row.x + 9, row.y, row.w - 18, 30}, 14.5f, col, true);
+            panel.add(row, a);
+        };
+        float py = 5.f;
+        entry(py, A::SourceProps,
+              multi ? ("Source properties (" + std::to_string(selIndices.size()) + ")…")
+                    : "Source properties…",
+              0xff9ad8ff);
+        py += 31.f;
+        entry(py, A::MacroSelectedOn, multi ? "Solo On selected" : "Solo On");
+        py += 31.f;
+        if (!multi) {
+            entry(py, A::Rename, "Rename");
+            py += 31.f;
+        }
+        d.fill({pop.x + 9, pop.y + py + 2, pop.w - 18, 1}, 0xff515153);
+        py += 6.f;
+        d.label("Track color", {pop.x + 14, pop.y + py, 165, 22}, 13, 0xffcccccc, true);
+        py += 25.f;
+        const unsigned curColor = s.tracks[selIndices.front()].color;
+        const bool allSameColor = std::all_of(selIndices.begin(), selIndices.end(), [&](size_t idx) {
+            return s.tracks[idx].color == curColor;
+        });
         for (int j = 0; j < int(trackColors); ++j) {
-            Rect sw{pop.x + 11 + (j % 8) * 23.f, pop.y + 63 + (j / 8) * 33.f, 20, 29};
+            Rect sw{pop.x + 14 + (j % 8) * 25.f, pop.y + py + (j / 8) * 33.f, 21, 29};
             d.gradient(sw, light[j], deep[j], 3);
-            if (d.hover(sw) || int(s.tracks[selected].color) == j)
+            if (d.hover(sw) || (allSameColor && int(curColor) == j))
                 d.border(sw, white, 3);
-            if (int(s.tracks[selected].color) == j) {
+            if (allSameColor && int(curColor) == j) {
                 d.line(sw.x + 5, sw.y + 15, sw.x + 9, sw.y + 19, white, 2);
                 d.line(sw.x + 9, sw.y + 19, sw.x + 16, sw.y + 10, white, 2);
             }
             panel.add(sw, A::Color, j);
         }
-        d.fill({pop.x + 9, pop.y + 143, 186, 1}, 0xff515153);
-        entry(150, A::Delete, "Remove track");
+        py += 74.f;
+        d.fill({pop.x + 9, pop.y + py, pop.w - 18, 1}, 0xff515153);
+        entry(py + 6.f, A::Delete,
+              multi ? ("Remove " + std::to_string(selIndices.size()) + " tracks") : "Remove track",
+              0xffffb075);
     } else if (popup.action != A::None) {
         std::vector<string> opts;
         if (popup.action == A::Ruler)
@@ -854,14 +1725,13 @@ void Tracks::draw(Canvas& c) {
             d.label(opts[i], r, 14);
         }
     }
-    if (files)
-        drawBrowser(c);
     c.batchInDrawOrder(false);
 }
 void Tracks::rename(int i) {
     if (size_t(i) >= shell.session.tracks.size())
         return;
-    selected = editing = i;
+    selected = selectionAnchor = editing = i;
+    selectedTracks = {i};
     draft = visage::String::convertToUtf32(shell.session.tracks[i].name);
     caret = draft.size();
     selectAll = true;
@@ -877,6 +1747,7 @@ void Tracks::finishRename(bool save) {
         draft.find_first_not_of(U" ") != std::u32string::npos) {
         s.tracks[editing].name = visage::String::convertToUtf8(draft);
         ++s.revision;
+        shell.notifySessionChanged();
     }
     editing = -1;
     redraw();
@@ -934,19 +1805,74 @@ bool Tracks::editKey(const visage::KeyEvent& e) {
 }
 void Tracks::mouseDown(const Mouse& e) {
     requestKeyboardFocus();
+    panel.mouse = e.position;
     auto hit = panel.find(e.position);
     auto& s = shell.session;
     int i = hit.index;
     if (editing >= 0)
         finishRename(true);
+    if (sourceOverlay != SourceOverlay::None) {
+        if (!e.isLeftButton() || !sourceMenuRect.contains(e.position.x, e.position.y)) {
+            sourceOverlay = SourceOverlay::None;
+            draggingSourceLevel = false;
+            redraw();
+            return;
+        }
+        for (const auto& ctrl : sourceControls) {
+            if (!ctrl.box.contains(e.position.x, e.position.y))
+                continue;
+            if (ctrl.field == Stage::Field::Close) {
+                sourceOverlay = SourceOverlay::None;
+                draggingSourceLevel = false;
+            } else if (ctrl.field == Stage::Field::Pick) {
+                sourceOverlay = SourceOverlay::Icons;
+            } else if (ctrl.field == Stage::Field::IconChoice) {
+                applySourceProperty(registry, sourceTargets, ctrl.field, ctrl.value);
+                sourceOverlay = SourceOverlay::Properties;
+                shell.notifySessionChanged();
+            } else if (ctrl.field == Stage::Field::ColorChoice) {
+                for (SourceId sid : sourceTargets) {
+                    if (!sid.live())
+                        s.setTrackColor(sid.track, unsigned(ctrl.value));
+                }
+                shell.notifySessionChanged();
+            } else if (ctrl.field == Stage::Field::Level) {
+                draggingSourceLevel = true;
+                const float dbu = -80.f + 104.f * clamp((e.position.x - sourceLevelRect.x) /
+                                                        std::max(1.f, sourceLevelRect.w));
+                applySourceLevel(registry, sourceTargets, dbu);
+                shell.notifySessionChanged();
+            } else {
+                applySourceProperty(registry, sourceTargets, ctrl.field, ctrl.value);
+                shell.notifySessionChanged();
+            }
+            redraw();
+            return;
+        }
+        redraw();
+        return;
+    }
     if (e.shouldTriggerPopup()) {
-        if (!files && popup.action == A::None && e.position.x < header && e.position.y >= lanes &&
+        if (popup.action == A::None && e.position.x < header && e.position.y >= lanes &&
             e.position.y < height() - 30) {
             int index = int((e.position.y - lanes + scroll) / laneHeight);
             if (size_t(index) < s.tracks.size()) {
+                if (!selectedTracks.contains(index)) {
+                    selectedTracks = {index};
+                    selectionAnchor = index;
+                }
                 selected = index;
                 popup = {{e.position.x, e.position.y, 0, 0}, A::TrackMenu};
             }
+        } else if (popup.action == A::None &&
+                   (hit.action == A::Move || hit.action == A::TrimLeft || hit.action == A::TrimRight) &&
+                   size_t(hit.index) < s.tracks.size() &&
+                   size_t(hit.clip) < s.tracks[hit.index].clips.size()) {
+            selected = selectionAnchor = hit.index;
+            selectedTracks = {hit.index};
+            selectedClipTrack = hit.index;
+            selectedClipIdx = hit.clip;
+            popup = {{e.position.x, e.position.y, 0, 0}, A::ClipMenu, hit.index, hit.clip};
         } else
             popup = {};
         redraw();
@@ -954,45 +1880,120 @@ void Tracks::mouseDown(const Mouse& e) {
     }
     if (!e.isLeftButton())
         return;
-    if (popup.action == A::TrackMenu) {
-        popup = {};
-        if (hit.action == A::Rename)
-            rename(selected);
-        if (hit.action == A::Color && size_t(selected) < s.tracks.size()) {
-            s.tracks[selected].color = unsigned(i);
-            ++s.revision;
+    if (popup.action == A::WaveZoom) {
+        if (hit.action == A::WaveZoomSlider) {
+            if (e.repeatClickCount() >= 2) {
+                waveformZoom = 0.f;
+                draggingWaveZoom = false;
+            } else {
+                draggingWaveZoom = true;
+                const float trackTop = waveZoomSliderRect.y + 6.f;
+                const float trackH = std::max(1.f, waveZoomSliderRect.h - 12.f);
+                waveformZoom = clamp(1.f - (e.position.y - trackTop) / trackH);
+            }
+            updateCursor(e.position);
+            redraw();
+            return;
+        }
+        if (!waveZoomPopupRect.contains(e.position.x, e.position.y)) {
+            popup = {};
+            draggingWaveZoom = false;
+            updateCursor(e.position);
+            redraw();
+            return;
         }
         redraw();
-        if (hit.action != A::Delete)
-            return;
+        return;
+    }
+    if (popup.action == A::TracksMenu) {
+        popup = {};
+        switch (hit.action) {
+        case A::MacroAllOn:
+            s.setAllOn(true);
+            shell.notifySessionChanged();
+            break;
+        case A::MacroAllOff:
+            s.setAllOn(false);
+            shell.notifySessionChanged();
+            break;
+        case A::MacroSelectedOn: {
+            auto sel = selectedTrackIndices();
+            if (!sel.empty()) {
+                s.soloOn(sel);
+                shell.notifySessionChanged();
+            }
+            break;
+        }
+        case A::MacroSoloOn:
+            if (size_t(selected) < s.tracks.size()) {
+                s.soloOn({size_t(selected)});
+                shell.notifySessionChanged();
+            } else if (!s.tracks.empty()) {
+                s.soloOn({0});
+                shell.notifySessionChanged();
+            }
+            break;
+        case A::MacroSelectAll:
+            selectedTracks.clear();
+            for (int k = 0; k < int(s.tracks.size()); ++k)
+                selectedTracks.insert(k);
+            if (!s.tracks.empty())
+                selected = selectionAnchor = 0;
+            break;
+        default:
+            break;
+        }
+        redraw();
+        return;
+    }
+    if (popup.action == A::ClipMenu) {
+        const int cTrack = hit.index;
+        const int cIdx = hit.clip;
+        popup = {};
+        if (hit.action == A::DuplicateClip && size_t(cTrack) < s.tracks.size() &&
+            s.duplicateClip(size_t(cTrack), size_t(cIdx))) {
+            shell.notifySessionChanged();
+        } else if (hit.action == A::DeleteClip && size_t(cTrack) < s.tracks.size() &&
+                   s.deleteClip(size_t(cTrack), size_t(cIdx))) {
+            selectedClipTrack = selectedClipIdx = -1;
+            shell.notifySessionChanged();
+            shell.notifyTransportChanged(false);
+        }
+        redraw();
+        return;
+    }
+    if (popup.action == A::TrackMenu) {
+        const Point menuPos = e.position;
+        popup = {};
+        if (hit.action == A::SourceProps) {
+            openSourcePropertiesForSelected(menuPos);
+        } else if (hit.action == A::MacroSelectedOn) {
+            auto sel = selectedTrackIndices();
+            if (!sel.empty()) {
+                s.soloOn(sel);
+                shell.notifySessionChanged();
+            }
+        } else if (hit.action == A::Rename) {
+            rename(selected);
+        } else if (hit.action == A::Color) {
+            const auto sel = selectedTrackIndices();
+            if (!sel.empty()) {
+                for (size_t idx : sel)
+                    s.tracks[idx].color = unsigned(i);
+                ++s.revision;
+                shell.notifySessionChanged();
+            }
+        } else if (hit.action == A::Delete) {
+            deleteSelectedTracks();
+        }
+        redraw();
+        return;
     }
     // A full-length loop has no travel. Drag inside it to make the first selection.
     if (hit.action == A::Brace && e.repeatClickCount() != 2 &&
         (e.isShiftDown() || (s.loopIn == 0 && s.loopOut >= s.duration())))
         hit.action = A::Range;
     active = panel.held = hit;
-    if (files) {
-        if (hit.action == A::Cancel)
-            files = false;
-        if (hit.action == A::Folder)
-            browse(i < 0 ? (folder == folder.root_path() ? fs::path{} : folder.parent_path())
-                         : entries.at(i));
-        if (hit.action == A::Choose) {
-            auto file = entries.at(i);
-            if (e.repeatClickCount() == 2)
-                loadWaves({file});
-            else {
-                auto it = std::find(chosen.begin(), chosen.end(), file);
-                if (it == chosen.end())
-                    chosen.push_back(file);
-                else
-                    chosen.erase(it);
-            }
-        }
-        if (hit.action == A::Load && !chosen.empty())
-            loadWaves(chosen);
-        return;
-    }
     if (popup.action != A::None) {
         if (hit.action == A::Assign) {
             if (popup.action == A::Ruler)
@@ -1005,54 +2006,121 @@ void Tracks::mouseDown(const Mouse& e) {
             }
         }
         popup = active = {};
+        redraw();
         return;
     }
+    double prevCursor = s.cursor;
     if (shell.transport(hit.action)) {
+        shell.notifyTransportChanged(hit.action == A::Home || hit.action == A::Next ||
+                                     s.cursor != prevCursor);
         redraw();
         return;
     }
     if (size_t(i) < s.tracks.size()) {
         auto& tr = s.tracks[i];
         switch (hit.action) {
-        case A::Mute:
-            tr.mute = !tr.mute;
+        case A::TrackOn:
+            if (e.isAltDown())
+                s.soloOn({size_t(i)});
+            else
+                tr.on = !tr.on;
+            shell.notifySessionChanged();
             break;
-        case A::Solo:
-            tr.solo = !tr.solo;
+        case A::SourceBadge:
+            if (!selectedTracks.contains(i)) {
+                selectedTracks = {i};
+                selectionAnchor = i;
+            }
+            selected = i;
+            openSourcePropertiesForSelected(e.position);
+            active = {};
             break;
         case A::Gain:
             if (e.repeatClickCount() == 2) {
                 tr.gain = 0;
                 active = {};
+                shell.notifySessionChanged();
             } else
                 mouseDrag(e);
+            break;
+        case A::TrimLeft:
+        case A::TrimRight:
+            if (size_t(hit.clip) >= tr.clips.size())
+                return;
+            selected = selectionAnchor = i;
+            selectedTracks = {i};
+            selectedClipTrack = i;
+            selectedClipIdx = hit.clip;
+            anchor = e.position.x;
             break;
         case A::Move:
             if (size_t(hit.clip) >= tr.clips.size())
                 return;
-            selected = i;
+            selected = selectionAnchor = i;
+            selectedTracks = {i};
+            selectedClipTrack = i;
+            selectedClipIdx = hit.clip;
             anchor = e.position.x;
             clipStart = tr.clips[hit.clip].start;
-            if (e.repeatClickCount() == 2)
+            dragClipTargetTrack = i;
+            dragClipTargetStart = clipStart;
+            dragClipValid = true;
+            if (e.repeatClickCount() == 2) {
                 s.cursor = seconds(float(anchor));
+                shell.notifyTransportChanged(true);
+            }
             break;
         case A::Name:
-            selected = i;
-            if (e.repeatClickCount() == 2)
-                rename(i);
-            break;
         case A::Surface:
-            selected = i;
+            selectedClipTrack = selectedClipIdx = -1;
+            if (hit.action == A::Name && e.repeatClickCount() == 2 && !e.isMainModifier() &&
+                !e.isShiftDown()) {
+                rename(i);
+                return;
+            }
+            if (e.isMainModifier()) {
+                if (selectedTracks.contains(i)) {
+                    selectedTracks.erase(i);
+                    selected = selectedTracks.empty() ? -1 : *selectedTracks.begin();
+                } else {
+                    selectedTracks.insert(i);
+                    selected = selectionAnchor = i;
+                }
+            } else if (e.isShiftDown() && selectionAnchor >= 0) {
+                selectedTracks.clear();
+                const int lo = std::min(selectionAnchor, i);
+                const int hi = std::max(selectionAnchor, i);
+                for (int k = lo; k <= hi; ++k)
+                    selectedTracks.insert(k);
+                selected = i;
+            } else {
+                selectedTracks = {i};
+                selected = selectionAnchor = i;
+                reorderFrom = i;
+                reorderStartY = e.position.y;
+                reordering = false;
+                reorderInsert = -1;
+            }
             break;
         default:
             break;
         }
     }
     switch (hit.action) {
+    case A::WaveZoom:
+        popup = (popup.action == A::WaveZoom) ? Hit{} : hit;
+        break;
+    case A::TracksMenu:
     case A::Ruler:
     case A::Meter:
     case A::Tempo:
         popup = hit;
+        break;
+    case A::Snap:
+        snap = !snap;
+        break;
+    case A::Follow:
+        shell.follow = !shell.follow;
         break;
     case A::Fit:
         scale(0);
@@ -1069,8 +2137,11 @@ void Tracks::mouseDown(const Mouse& e) {
         break;
     case A::Brace:
         anchor = seconds(e.position.x) - s.loopIn;
-        if (e.repeatClickCount() == 2)
+        if (e.repeatClickCount() == 2) {
+            double bracePrev = s.cursor;
             shell.transport(A::Loop);
+            shell.notifyTransportChanged(s.cursor != bracePrev);
+        }
         break;
     case A::Zoom:
         scale(i < 0 ? .5 : 2);
@@ -1083,42 +2154,72 @@ void Tracks::mouseDown(const Mouse& e) {
     case A::Range:
         anchor = seconds(e.position.x);
         s.cursor = anchor;
+        shell.notifyTransportChanged(true);
         break;
     case A::Import:
-        browse(folder);
+        importFromDialog();
         break;
     case A::Delete:
-        if (size_t(selected) < s.tracks.size()) {
-            s.tracks.erase(s.tracks.begin() + selected);
-            ++s.revision;
-            selected = -1;
-            s.setLoop(s.loopIn, s.loopOut);
-            s.cursor = std::min(s.cursor, s.duration());
-            scale(1);
-        }
+        deleteSelectedTracks();
         break;
     default:
         break;
     }
+    updateCursor(e.position);
     redraw();
 }
 void Tracks::mouseDrag(const Mouse& e) {
+    panel.mouse = e.position;
+    if (draggingSourceLevel && sourceOverlay != SourceOverlay::None) {
+        const float dbu = -80.f + 104.f * clamp((e.position.x - sourceLevelRect.x) /
+                                                std::max(1.f, sourceLevelRect.w));
+        applySourceLevel(registry, sourceTargets, dbu);
+        shell.notifySessionChanged();
+        redraw();
+        return;
+    }
+    if (draggingWaveZoom && popup.action == A::WaveZoom) {
+        const float trackTop = waveZoomSliderRect.y + 6.f;
+        const float trackH = std::max(1.f, waveZoomSliderRect.h - 12.f);
+        waveformZoom = clamp(1.f - (e.position.y - trackTop) / trackH);
+        updateCursor(e.position);
+        redraw();
+        return;
+    }
     auto& s = shell.session;
     float x = e.position.x;
     double at = seconds(x);
+    if ((active.action == A::Surface || active.action == A::Name) && reorderFrom >= 0 &&
+        size_t(reorderFrom) < s.tracks.size()) {
+        if (!reordering && std::abs(e.position.y - reorderStartY) >= 8.f)
+            reordering = true;
+        if (reordering) {
+            reorderInsert = std::clamp(int(std::round((e.position.y - lanes + scroll) / laneHeight)), 0,
+                                       int(s.tracks.size()));
+            updateCursor(e.position);
+            redraw();
+            return;
+        }
+    }
     if (active.action == A::Seek) {
         shell.follow = true;
+        double prev = s.cursor;
         s.cursor = at;
+        if (s.cursor != prev)
+            shell.notifyTransportChanged(true);
     }
     if (active.action == A::Scroll) {
         float thumb = std::max(18.f, laneWidth / float(zoom));
+        const double tl = timelineLength();
         offset = clamp((x - header - thumb * .5f) / std::max(1.f, laneWidth - thumb)) *
-                 (s.duration() - s.duration() / zoom);
+                 std::max(0., tl - tl / zoom);
         shell.follow = false;
     }
-    if (active.action == A::VerticalScroll)
-        scroll =
-            (e.position.y - lanes) / viewHeight * float(s.tracks.size()) * laneHeight - viewHeight * .5f;
+    if (active.action == A::VerticalScroll) {
+        const float bottomPad = std::max(laneHeight * 1.2f, 90.f);
+        const float contentH = float(s.tracks.size()) * laneHeight + bottomPad;
+        scroll = (e.position.y - lanes) / viewHeight * contentH - viewHeight * .5f;
+    }
     if (active.action == A::Timeline) {
         float delta = dragY - e.position.y;
         if (std::abs(delta) > 1 || zoomDrag) {
@@ -1131,6 +2232,7 @@ void Tracks::mouseDrag(const Mouse& e) {
         double len = s.loopOut - s.loopIn;
         double start = std::clamp(at - anchor, 0., std::max(0., s.duration() - len));
         s.setLoop(start, start + len);
+        shell.notifyTransportChanged(false);
     }
     if (active.action == A::Range || active.action == A::Start || active.action == A::End) {
         if (active.action == A::Start)
@@ -1140,32 +2242,114 @@ void Tracks::mouseDrag(const Mouse& e) {
         if (active.action == A::Range)
             s.setLoop(anchor, at);
         s.cycling = true;
+        shell.notifyTransportChanged(false);
     }
     if (size_t(active.index) >= s.tracks.size())
         return;
     auto& tr = s.tracks[active.index];
-    if (active.action == A::Gain)
+    if (active.action == A::Gain) {
+        float prevGain = tr.gain;
         tr.gain = std::round((clamp((x - active.box.x - 7) / (active.box.w - 14)) * 48 - 36) * 10) / 10;
+        if (tr.gain != prevGain)
+            shell.notifySessionChanged();
+    }
+    if (active.action == A::TrimLeft && size_t(active.clip) < tr.clips.size()) {
+        double targetSec = at;
+        if (snap && !e.isAltDown() && gridStep > 0.0)
+            targetSec = std::round(targetSec / gridStep) * gridStep;
+        if (s.trimClipLeft(size_t(active.index), size_t(active.clip), targetSec))
+            shell.notifySessionChanged();
+    }
+    if (active.action == A::TrimRight && size_t(active.clip) < tr.clips.size()) {
+        double targetSec = at;
+        if (snap && !e.isAltDown() && gridStep > 0.0)
+            targetSec = std::round(targetSec / gridStep) * gridStep;
+        if (s.trimClipRight(size_t(active.index), size_t(active.clip), targetSec))
+            shell.notifySessionChanged();
+    }
     if (active.action == A::Move && size_t(active.clip) < tr.clips.size()) {
         auto& clip = tr.clips[active.clip];
-        double left =
-            active.clip ? tr.clips[active.clip - 1].start + tr.clips[active.clip - 1].length : 0.;
-        double right = size_t(active.clip + 1) < tr.clips.size()
-                           ? tr.clips[active.clip + 1].start - clip.length
-                           : s.duration() - clip.length;
-        clip.start = std::clamp(clipStart + (x - anchor) * s.duration() / zoom / laneWidth, left,
-                                std::max(left, right));
+        const double tl = timelineLength();
+        double candidate = std::max(0.0, clipStart + (x - anchor) * tl / zoom / laneWidth);
+        if (snap && !e.isAltDown() && gridStep > 0.0)
+            candidate = std::round(candidate / gridStep) * gridStep;
+        const int hoverLane = laneAtY(e.position.y);
+        if (hoverLane >= 0 && hoverLane != active.index) {
+            dragClipTargetTrack = hoverLane;
+            dragClipTargetStart = candidate;
+            dragClipValid = s.canMoveClipToTrack(size_t(active.index), size_t(active.clip),
+                                                 size_t(hoverLane), candidate);
+        } else {
+            dragClipTargetTrack = active.index;
+            dragClipValid = true;
+            double prevStart = clip.start;
+            double left =
+                active.clip ? tr.clips[active.clip - 1].start + tr.clips[active.clip - 1].length : 0.;
+            if (size_t(active.clip + 1) < tr.clips.size()) {
+                double right = tr.clips[active.clip + 1].start - clip.length;
+                clip.start = std::clamp(candidate, left, std::max(left, right));
+            } else {
+                // Allow the rightmost clip on a track to move freely past the previous end of the arrangement.
+                clip.start = std::clamp(candidate, left, 36000.0);
+            }
+            if (clip.start != prevStart)
+                shell.notifySessionChanged();
+        }
     }
+    updateCursor(e.position);
+    redraw();
+}
+void Tracks::mouseUp(const Mouse& e) {
+    draggingSourceLevel = false;
+    draggingWaveZoom = false;
+    if (reordering && reorderFrom >= 0 && reorderInsert >= 0) {
+        int to = reorderInsert > reorderFrom ? reorderInsert - 1 : reorderInsert;
+        if (shell.session.moveTrack(size_t(reorderFrom), size_t(to))) {
+            selected = selectionAnchor = to;
+            selectedTracks = {to};
+            shell.notifySessionChanged();
+        }
+    }
+    reordering = false;
+    reorderFrom = reorderInsert = -1;
+    if (active.action == A::Move && dragClipTargetTrack >= 0 &&
+        dragClipTargetTrack != active.index && dragClipValid &&
+        size_t(active.index) < shell.session.tracks.size() &&
+        size_t(active.clip) < shell.session.tracks[active.index].clips.size()) {
+        if (shell.session.moveClipToTrack(size_t(active.index), size_t(active.clip),
+                                          size_t(dragClipTargetTrack), dragClipTargetStart)) {
+            selected = selectionAnchor = dragClipTargetTrack;
+            selectedTracks = {dragClipTargetTrack};
+            selectedClipTrack = dragClipTargetTrack;
+            selectedClipIdx = -1;
+            const auto& dstClips = shell.session.tracks[size_t(dragClipTargetTrack)].clips;
+            for (size_t k = 0; k < dstClips.size(); ++k) {
+                if (std::abs(dstClips[k].start - dragClipTargetStart) < 1e-4) {
+                    selectedClipIdx = int(k);
+                    break;
+                }
+            }
+            shell.notifySessionChanged();
+        }
+    }
+    dragClipTargetTrack = -1;
+    dragClipValid = false;
+    if (active.action == Action::Timeline && !zoomDrag) {
+        shell.session.cursor = seconds(float(anchor));
+        shell.notifyTransportChanged(true);
+    }
+    active = panel.held = {};
+    updateCursor(e.position);
     redraw();
 }
 bool Tracks::mouseWheel(const Mouse& e) {
     if (editing >= 0)
         finishRename(true);
+    if (sourceOverlay != SourceOverlay::None)
+        return true;
     float ticks = std::clamp(e.wheel_delta_y, -6.f, 6.f);
     bool ruler = e.position.x >= header && e.position.y >= loopTop && e.position.y < lanes;
-    if (files)
-        fileTop = std::max(0, fileTop + (ticks < 0 ? 3 : -3));
-    else if (popup.action != A::None || active.action != A::None)
+    if (popup.action != A::None || active.action != A::None)
         return true;
     else if ((e.isMainModifier() && e.isShiftDown()) ||
              (ruler && !e.isShiftDown() && !e.isMainModifier()))
@@ -1174,9 +2358,9 @@ bool Tracks::mouseWheel(const Mouse& e) {
         resizeLanes(std::pow(1.2f, ticks), e.position.y);
     else if (e.isShiftDown() || e.wheel_delta_x) {
         shell.follow = false;
-        double length = shell.session.duration();
+        double length = timelineLength();
         offset = std::clamp(offset - double(ticks + e.wheel_delta_x) * length / zoom * .07, 0.,
-                            length - length / zoom);
+                            std::max(0., length - length / zoom));
     } else
         scroll -= ticks * std::min(72.f, laneHeight);
     redraw();
@@ -1189,26 +2373,44 @@ bool Tracks::keyPress(const visage::KeyEvent& e) {
         return true;
     Key k = e.keyCode();
     if (k == Key::Escape) {
-        if (files)
-            files = false;
+        if (sourceOverlay == SourceOverlay::Icons)
+            sourceOverlay = SourceOverlay::Properties;
+        else if (sourceOverlay != SourceOverlay::None)
+            sourceOverlay = SourceOverlay::None;
         else if (popup.action != A::None)
             popup = {};
         else
             hide();
+        redraw();
         return true;
     }
-    if (files) {
-        if (k == Key::Return && !chosen.empty())
-            loadWaves(chosen);
+    if (sourceOverlay != SourceOverlay::None)
         return true;
-    }
-    if (k == Key::E || k == Key::W) {
+    if (k == Key::A && e.isMainModifier()) {
+        selectedTracks.clear();
+        for (int idx = 0; idx < int(shell.session.tracks.size()); ++idx)
+            selectedTracks.insert(idx);
+        if (!shell.session.tracks.empty())
+            selected = selectionAnchor = 0;
+    } else if (k == Key::D && e.isMainModifier() && selectedClipTrack >= 0 && selectedClipIdx >= 0) {
+        if (shell.session.duplicateClip(size_t(selectedClipTrack), size_t(selectedClipIdx)))
+            shell.notifySessionChanged();
+    } else if (k == Key::Delete || k == Key::Backspace) {
+        if (selectedClipTrack >= 0 && selectedClipIdx >= 0 &&
+            shell.session.deleteClip(size_t(selectedClipTrack), size_t(selectedClipIdx))) {
+            selectedClipTrack = selectedClipIdx = -1;
+            shell.notifySessionChanged();
+            shell.notifyTransportChanged(false);
+        } else if (!selectedTrackIndices().empty()) {
+            deleteSelectedTracks();
+        }
+    } else if (k == Key::E || k == Key::W) {
         if (e.isShiftDown())
             resizeLanes(k == Key::E ? 1.25f : .8f, lanes + viewHeight / 2);
         else
             scale(k == Key::E ? 2 : .5);
     } else if (k == Key::L && e.isShiftDown()) {
-        double length = shell.session.duration();
+        double length = timelineLength();
         zoom =
             std::clamp(length / std::max(.00001, shell.session.loopOut - shell.session.loopIn), 1., 512.);
         offset = shell.session.loopIn;
@@ -1216,131 +2418,128 @@ bool Tracks::keyPress(const visage::KeyEvent& e) {
     } else if (k == Key::Z && e.isAltDown())
         scale(0);
     else if (k == Key::I && e.isMainModifier())
-        browse(folder);
-    else if (k == Key::Space)
+        importFromDialog();
+    else if (k == Key::Space) {
+        double prev = shell.session.cursor;
         shell.transport(A::Play);
-    else if (k == Key::Home)
+        shell.notifyTransportChanged(shell.session.cursor != prev);
+    } else if (k == Key::Home) {
         shell.transport(A::Home);
-    else if (k == Key::L)
+        shell.notifyTransportChanged(true);
+    } else if (k == Key::L) {
+        double prev = shell.session.cursor;
         shell.transport(A::Loop);
-    else if (k == Key::K)
+        shell.notifyTransportChanged(shell.session.cursor != prev);
+    } else if (k == Key::K) {
         shell.transport(A::Stop);
-    else if (k == Key::F3)
+        shell.notifyTransportChanged(false);
+    } else if (k == Key::F3)
         hide();
     else
         return false;
     redraw();
     return true;
 }
-void Tracks::browse(fs::path dir) {
+void Tracks::importFromDialog(void* ownerWindow) {
     if (job.valid())
         return;
-    if (!files) {
-        chosen.clear();
-        if (dir.empty()) {
-            dir = fs::current_path();
-        }
+    void* owner = ownerWindow ? ownerWindow : (window() ? window()->nativeHandle() : nullptr);
+    auto picked = fileDialogFn ? fileDialogFn(owner) : platform::openAudioFilesDialog(owner);
+    if (!picked.empty()) {
+        loadWaves(std::move(picked), 0.0, -1);
     }
-    files = true;
-    entries.clear();
-    fileTop = 0;
-    folder = dir;
-    std::error_code ec;
-    if (dir.empty()) {
-#ifdef _WIN32
-        for (char letter = 'A'; letter <= 'Z'; ++letter) {
-            fs::path root = string(1, letter) + ":/";
-            if (fs::is_directory(root, ec))
-                entries.push_back(root);
-        }
-        return;
-#else
-        folder = dir = "/";
-#endif
-    }
-    fs::directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec);
-    for (; !ec && it != fs::directory_iterator(); it.increment(ec)) {
-        auto path = it->path();
-        auto name = utf8(path.filename());
-        if (name.starts_with("."))
-            continue;
-        std::error_code ignored;
-        auto ext = utf8(path.extension());
-        for (auto& ch : ext)
-            if (ch >= 'A' && ch <= 'Z')
-                ch = char(ch + 32);
-        if (it->is_directory(ignored) || (ext == ".wav" && it->is_regular_file(ignored)))
-            entries.push_back(path);
-    }
-    std::sort(entries.begin(), entries.end());
 }
-void Tracks::drawBrowser(Canvas& c) {
-    panel.zones.clear();
-    Draw d{c, paint, panel, chromeColors(shell.dark)};
-    auto t = d.t;
-    d.fill({0, 34, float(width()), float(height() - 34)}, 0x79000000);
-    float x = width() * .5f - 290, y = 54;
-    int n = std::max(1, int((height() - 182) / 30));
-    Rect modal{x, y, 580, 118 + n * 30.f};
-    d.shadow(modal);
-    d.fill(modal, t.base, 9);
-    d.button({x + 14, y + 12, 58, 28}, A::Folder, "Up");
-    d.label(folder.empty() ? "Volumes" : utf8(folder), {x + 84, y + 12, 478, 28}, 16, t.text, true);
-    fileTop = std::clamp(fileTop, 0, std::max(0, int(entries.size()) - n));
-    if (entries.empty())
-        d.label("No WAV files or folders here", {x, y + 60, 580, 30}, 15, t.soft);
-    for (int i = fileTop; i < std::min(fileTop + n, int(entries.size())); i++) {
-        Rect row{x + 12, y + 47 + (i - fileTop) * 30.f, 556, 29};
-        auto& path = entries[i];
-        std::error_code error;
-        bool folderEntry = fs::is_directory(path, error);
-        bool marked = std::find(chosen.begin(), chosen.end(), path) != chosen.end();
-        if (d.hover(row) || marked)
-            d.fill(row, t.hot, 4);
-        panel.add(row, folderEntry ? A::Folder : A::Choose, i);
-        d.label(folderEntry ? ">" : marked ? "✓" : "·", {row.x, row.y, 32, 29}, 17);
-        d.label(utf8(path.has_filename() ? path.filename() : path), {row.x + 34, row.y, 506, 29}, 15,
-                t.text, true);
-    }
-    float bottom = modal.y + modal.h - 47;
-    d.label(std::to_string(chosen.size()) + " selected   /   WAV files", {x + 19, bottom, 280, 32}, 14,
-            t.soft, true);
-    d.button({x + 336, bottom, 98, 32}, A::Cancel, "Cancel");
-    d.button({x + 444, bottom, 118, 32}, A::Load, "Import", 0, !chosen.empty());
+void Tracks::dragFilesEnter(const std::vector<string>& paths) {
+    fileDragActive = !paths.empty();
+    fileDragCount = int(paths.size());
+    redraw();
+}
+void Tracks::dragFilesMove(float x, float y, const std::vector<string>& paths) {
+    fileDragActive = !paths.empty();
+    fileDragX = x;
+    fileDragY = y;
+    fileDragCount = int(paths.size());
+    redraw();
+}
+void Tracks::dragFilesExit() {
+    fileDragActive = false;
+    fileDragCount = 0;
+    redraw();
 }
 void Tracks::dropFiles(const std::vector<string>& paths) {
-    std::vector<fs::path> result;
-    for (auto& path : paths)
-        result.push_back(fs::path(std::u8string(path.begin(), path.end())));
-    loadWaves(std::move(result));
+    dropFilesAt(header, float(height()), paths);
 }
-void Tracks::loadWaves(std::vector<fs::path> paths) {
+void Tracks::dropFilesAt(float x, float y, const std::vector<string>& paths) {
+    fileDragActive = false;
+    fileDragCount = 0;
+    std::vector<fs::path> result;
+    result.reserve(paths.size());
+    for (const auto& path : paths)
+        result.push_back(fs::path(std::u8string(path.begin(), path.end())));
+    const double dropSec = x >= header ? std::max(0.0, seconds(x)) : 0.0;
+    const int targetLane = laneAtY(y);
+    loadWaves(std::move(result), dropSec, targetLane);
+    redraw();
+}
+void Tracks::loadWaves(std::vector<fs::path> paths, double dropSeconds, int targetTrack) {
     if (editing >= 0)
         finishRename(true);
     if (job.valid() || paths.empty())
         return;
-    files = false;
-    status = "Reading WAV…";
-    job = std::async(std::launch::async, [paths = std::move(paths)] {
-        ImportResult result;
-        for (auto& path : paths) {
-            try {
-                result.tracks.push_back(readWave(path));
-            } catch (const std::exception&) {
-                ++result.failed;
+    status = "Decoding audio…";
+    const unsigned targetRate = shell.audioSampleRate > 0 ? shell.audioSampleRate : 48000u;
+    const size_t usedBytes = sessionAudioBytes(shell.session);
+    shell.loadedAudioBytes = usedBytes;
+    const double clampedDrop = std::max(0.0, dropSeconds);
+    job = std::async(
+        std::launch::async, [paths = std::move(paths), targetRate, usedBytes, clampedDrop, targetTrack] {
+            ImportResult result;
+            result.dropSeconds = clampedDrop;
+            result.targetTrack = targetTrack;
+            size_t budgetUsed = usedBytes;
+            for (const auto& path : paths) {
+                try {
+                    auto decoded = audio::decodeAudioFile(path, targetRate, budgetUsed);
+                    if (decoded.audio)
+                        budgetUsed += decoded.audio->memoryBytes();
+                    result.tracks.push_back(std::move(decoded.track));
+                } catch (const std::exception& e) {
+                    ++result.failed;
+                    const string msg = e.what();
+                    if (msg.find("budget") != string::npos)
+                        result.budgetExceeded = true;
+                    if (result.error.empty())
+                        result.error = msg;
+                }
             }
-        }
-        return result;
-    });
+            return result;
+        });
 }
 void Tracks::poll() {
     if (!job.valid() || job.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
         return;
     auto result = job.get();
     if (!result.tracks.empty()) {
-        shell.session.append(std::move(result.tracks));
-        resetView();
+        const bool wasDemo = shell.session.demo;
+        shell.session.appendAt(std::move(result.tracks), result.dropSeconds, result.targetTrack);
+        if (wasDemo)
+            resetView();
+        else
+            scale(1);
+        shell.loadedAudioBytes = sessionAudioBytes(shell.session);
+        shell.notifySessionChanged();
+        shell.notifyTransportChanged(true);
+    } else {
+        shell.loadedAudioBytes = sessionAudioBytes(shell.session);
     }
-    status = result.failed ? std::to_string(result.failed) + " failed" : "";
+    if (result.budgetExceeded && result.failed > 0)
+        status = result.failed > 1 ? "Memory limit (" + std::to_string(result.failed) + " failed)"
+                                   : "Memory limit";
+    else if (result.failed > 0)
+        status = result.failed == 1 && !result.error.empty()
+                     ? (result.error.size() > 18 ? "Import failed" : result.error)
+                     : std::to_string(result.failed) + " failed";
+    else
+        status.clear();
 }
 } // namespace lab::ui

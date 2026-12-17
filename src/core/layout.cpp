@@ -206,26 +206,27 @@ Layout compose(const Spec& s, const Theme& t) {
     muteKey("main", mainCenter);
     fader(mainX, t.mainLane, .5f, "main", "MAIN", "masterFader", unity);
     const float lineWidth = w - mainWidth;
-    auto port = [&](const string& label, float cx, float cy, bool xlr = false) {
-        socket(xlr ? "out" : "trs", cx, cy);
+    auto port = [&](const string& label, float cx, float cy, bool xlr = false, const string& id = "") {
+        socket(xlr ? "out" : "trs", cx, cy, id);
         text(label, cx, cy + (xlr ? 17.f : 11.5f), xlr || label.starts_with("C / ROOM") ? 26.f : 17.5f,
              t.legend);
     };
     for (int i = 0; i < pairs; ++i) {
         const float bay = lineWidth / pairs, center = x + (i + .5f) * bay;
         text("SUB " + groupPair(i), center, 6, bay - 4, 3.2f);
-        port(num(2 * i + 1) + " L", center - bay * .218f, 19);
-        port(num(2 * i + 2) + " R", center + bay * .218f, 19);
+        port(num(2 * i + 1) + " L", center - bay * .218f, 19, false, "sub" + s.groups[i] + ".l");
+        port(num(2 * i + 2) + " R", center + bay * .218f, 19, false, "sub" + s.groups[i] + ".r");
     }
     line(x + lineWidth / 2, 36, lineWidth - 6);
     for (int i = 0; i <= s.aux; ++i) {
         float cx = x + (i + .5f) * lineWidth / (s.aux + 1);
-        port(i == s.aux ? "FX" : "AUX " + num(i + 1), cx, 51);
+        port(i == s.aux ? "FX" : "AUX " + num(i + 1), cx, 51, false,
+             i == s.aux ? string("fx.out") : auxName(i) + ".out");
     }
     for (int i = 0; i < 2; ++i) {
         float cx = x + lineWidth + (i + .5f) * mainWidth / 2;
-        port(i ? "MAIN R" : "MAIN L", cx, 18, true);
-        port(i ? "C / ROOM R" : "C / ROOM L", cx, 51);
+        port(i ? "MAIN R" : "MAIN L", cx, 18, true, i ? "main.r" : "main.l");
+        port(i ? "C / ROOM R" : "C / ROOM L", cx, 51, false, i ? "room.r" : "room.l");
     }
     line(mid, t.jacks - 8, w - 6);
     float graphic = x + .26f * w;

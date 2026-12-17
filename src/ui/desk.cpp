@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "audio/audio_engine.hpp"
+#include "platform/platform.hpp"
 #include "workspace.hpp"
 #include "stage.hpp"
-#include <fstream>
 #include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
 #include <visage_graphics/screenshot.h>
 namespace lab {
+enum class AudioDropdown { None, Driver, Device, Buffer, Rate };
 using Clock = std::chrono::steady_clock;
 #ifdef _WIN32
 void fullscreenWindow(void*, bool);
@@ -28,28 +33,49 @@ struct Desk : visage::ApplicationWindow {
     Camera cam, target;
     ui::Shell shell;
     ui::Stage stage;
+    AuditionTarget audition{AuditionBus::Main, AuditionLegs::Stereo};
     int pendingLive = 10;
     Location world(visage::Point p) const {
         return {cam.x + (p.x - width() * .5f) / cam.z, cam.y + (p.y - height() * .5f) / cam.z};
     }
-    ui::Tracks tracks{shell, paint};
+    ui::Tracks tracks{shell, paint, stage.registry};
+    audio::AudioSettingsConfig audioSettings;
+    audio::AudioEngine audioEngine;
+    bool audioStarted = false, interactive = false, showAudioSettings = false;
+    std::vector<audio::AudioDeviceInfo> cachedAudioDevices;
+    std::vector<string> cachedAudioDrivers;
+    AudioDropdown audioDropdown = AudioDropdown::None;
+    int audioOutScroll = 0, audioInScroll = 0;
+    Rect audioOutListRect{}, audioInListRect{};
+    uint64_t lastAudioSyncFingerprint = 0;
+    double ignoreTransportTelUntil = 0, expectedTransportSeekSec = 0;
+    bool expectTransportSeek = false;
     bool workspace = true, help = false, spaceMoved = false, replaceExample = false;
     double previousTick = 0;
+    ~Desk() override {
+        if (audioStarted)
+            audioEngine.stop();
+    }
     visage::HitTestResult hitTest(const visage::Point& point) const override {
         if (workspace && shell.overMenu(point))
             return visage::HitTestResult::Client;
         return visage::ApplicationWindow::hitTest(point);
     }
+    void mouseExit(const visage::MouseEvent&) override {
+        setCursorStyle(visage::MouseCursor::Arrow);
+    }
     void mouseMove(const visage::MouseEvent& e) override {
         shell.move(e.position);
         stage.mouse = e.position;
         hoverUntil = now() + 2;
-        if (!workspace || setup || confirm || stage.popup != ui::Stage::Popup::None)
+        if (!workspace || setup || confirm || showAudioSettings ||
+            stage.popup != ui::Stage::Popup::None)
             return;
         updateCursor();
         auto p = world(stage.mouse);
         auto id = stage.socket(p);
         auto port = stage.port(p, board);
+        auto outPort = stage.outputPort(p, board);
         if (id) {
             auto& src = stage.registry.sources.at(*id);
             const auto& props = src.properties;
@@ -62,6 +88,12 @@ struct Desk : visage::ApplicationWindow {
             tipUntil = now() + 1.8;
         } else if (!port.empty()) {
             tip = inputLabel(port) + "     /     Click to patch";
+            tipUntil = now() + 1.8;
+        } else if (!outPort.empty() && shell.panel.find(e.position).action == ui::Action::None) {
+            tip = outputSocketLabel(outPort) + "  /  Ctrl+Click to audition  /  ";
+            if (isStereoOutputSocket(outPort))
+                tip += "Ctrl+Double-Click for mono leg  /  ";
+            tip += "Right-click for options";
             tipUntil = now() + 1.8;
         }
     }
@@ -96,26 +128,27 @@ struct Desk : visage::ApplicationWindow {
             icon = Cursor::Pointing;
         else if (stage.handle(p, board, kit.theme.wood))
             icon = Cursor::Drag;
-        else if (!stage.port(p, board).empty())
+        else if (!stage.port(p, board).empty() || !stage.outputPort(p, board).empty())
             icon = Cursor::Pointing;
         setCursorStyle(icon);
     }
-    bool receivesDragDropFiles() override { return true; }
-    bool receivesMultipleDragDropFiles() override { return true; }
-    void dropFiles(const std::vector<string>& files) override {
-        tracks.open();
-        tracks.dropFiles(files);
-    }
     void command(ui::Hit hit) {
         using A = ui::Action;
-        if (shell.transport(hit.action))
+        double prevCursor = shell.session.cursor;
+        if (shell.transport(hit.action)) {
+            syncAudioTransport(hit.action == A::Home || hit.action == A::Next ||
+                               shell.session.cursor != prevCursor);
             return;
+        }
         auto press = [&](visage::KeyCode k) { keyPress(visage::KeyEvent(k, 0, true)); };
         switch (hit.action) {
-        case A::Import:
-            tracks.open();
-            tracks.browse(tracks.folder);
+        case A::Import: {
+            void* owner = window() ? window()->nativeHandle() : nullptr;
+            tracks.importFromDialog(owner);
+            if (tracks.job.valid())
+                tracks.open();
             break;
+        }
         case A::Demo:
             replaceExample = true;
             break;
@@ -125,6 +158,9 @@ struct Desk : visage::ApplicationWindow {
         case A::Setup:
             press(visage::KeyCode::F2);
             break;
+        case A::AudioSettings:
+            openAudioSettings();
+            break;
         case A::Reset:
             press(visage::KeyCode::R);
             break;
@@ -133,6 +169,25 @@ struct Desk : visage::ApplicationWindow {
             break;
         case A::Collapse:
             shell.transportView.minimized = !shell.transportView.minimized;
+            shell.outputPopupOpen = false;
+            break;
+        case A::OutputPopup:
+            break;
+        case A::OutputVolume:
+            setOutputGainDb(shell.outGainDb);
+            break;
+        case A::ResetOutputVolume:
+            setOutputGainDb(0.f);
+            flash("Output volume 0.0 dB");
+            break;
+        case A::ClearClip:
+            clearOutputClip();
+            flash("Clip indicator cleared");
+            break;
+        case A::ToggleLimiter:
+            setLimiterEnabled(!audioSettings.limiterEnabled);
+            flash(audioSettings.limiterEnabled ? "Safety limiter ON (−0.5 dBFS)"
+                                               : "Safety limiter OFF");
             break;
         case A::Tracks:
             if (tracks.isShowing())
@@ -186,11 +241,27 @@ struct Desk : visage::ApplicationWindow {
         kit = readKit(root);
         board = compose(kit.spec, kit.theme);
         controls = board.defaults();
+        setAudition(audition);
         paint.wordmark = loadWordmark("AM2442.svg");
         paint.fxBrand = loadWordmark("kessler-vogt.svg");
         paint.load(kit, true);
         stage.layout.init(board.w);
         stage.sync(shell.session, board);
+        shell.outGainDb = audioSettings.outputGainDb;
+        shell.limiterEnabled = audioSettings.limiterEnabled;
+        cachedAudioDrivers = audioEngine.availableDrivers();
+        shell.audioDriverName = audioEngine.status().driverName;
+        if (shell.audioDriverName.empty())
+            shell.audioDriverName = cachedAudioDrivers.empty() ? "WASAPI" : cachedAudioDrivers.front();
+        audioSettings.driver = shell.audioDriverName;
+        shell.onSessionChanged = [this] {
+            stage.sync(shell.session, board);
+            syncAudioSessionAndPatch();
+        };
+        shell.onTransportChanged = [this](bool /*playing*/, double /*seekSec*/, bool doSeek) {
+            syncAudioTransport(doSeek);
+        };
+        lastAudioSyncFingerprint = computeAudioFingerprint();
         view = 5;
     }
     visage::Svg loadWordmark(const char* fileName) const {
@@ -281,6 +352,197 @@ struct Desk : visage::ApplicationWindow {
             stamp = fs::last_write_time(p, ec);
         }
     }
+    uint64_t computeAudioFingerprint() const {
+        uint64_t h = 14695981039346656037ull;
+        auto mix = [&](uint64_t v) {
+            h ^= v;
+            h *= 1099511628211ull;
+        };
+        auto mixFloat = [&](float f) {
+            uint32_t bits = 0;
+            std::memcpy(&bits, &f, sizeof(bits));
+            mix(bits);
+        };
+        auto mixDouble = [&](double d) {
+            uint64_t bits = 0;
+            std::memcpy(&bits, &d, sizeof(bits));
+            mix(bits);
+        };
+        auto mixStr = [&](const string& s) {
+            mix(s.size());
+            for (unsigned char ch : s)
+                mix(ch);
+        };
+        mix(shell.session.demo ? 1u : 0u);
+        mix(shell.session.revision);
+        mix(shell.session.tracks.size());
+        for (const auto& tr : shell.session.tracks) {
+            mix(tr.id);
+            mix(tr.on ? 1u : 0u);
+            mixFloat(tr.gain);
+            mix(tr.channels);
+            mix(tr.clips.size());
+            for (const auto& clip : tr.clips) {
+                mixDouble(clip.start);
+                mixDouble(clip.length);
+                mixDouble(clip.sourceOffset);
+                mix(reinterpret_cast<uintptr_t>(clip.audio.get()));
+            }
+        }
+        mix(board.strips.size());
+        mix(stage.bay.cables.size());
+        for (const auto& [src, input] : stage.bay.cables) {
+            mix(src.track);
+            mix(src.channel);
+            mixStr(input);
+            if (auto it = stage.registry.sources.find(src); it != stage.registry.sources.end()) {
+                const auto& p = it->second.properties;
+                mix(it->second.hidden ? 1u : 0u);
+                mix(uint64_t(p.signal));
+                mix(uint64_t(p.connector));
+                mix(p.balanced ? 1u : 0u);
+                mix(p.requiresPhantom ? 1u : 0u);
+                mixFloat(p.dbu);
+            }
+        }
+        return h;
+    }
+    void syncAudioControl(const string& id, float v) {
+        if (audioStarted)
+            audioEngine.setControl(id, v);
+    }
+    void syncAudioControls() {
+        if (audioStarted)
+            audioEngine.syncAllControls(controls);
+    }
+    void syncAudioSessionAndPatch() {
+        lastAudioSyncFingerprint = computeAudioFingerprint();
+        if (audioStarted)
+            audioEngine.syncSessionAndPatch(shell.session, stage.registry, stage.bay, board);
+    }
+    void syncAudioSessionIfChanged() {
+        if (computeAudioFingerprint() != lastAudioSyncFingerprint)
+            syncAudioSessionAndPatch();
+    }
+    void syncAudioTransport(bool doSeek) {
+        if (!audioStarted)
+            return;
+        ignoreTransportTelUntil = now() + 0.14;
+        expectTransportSeek = doSeek;
+        expectedTransportSeekSec = shell.session.cursor;
+        audioEngine.sendTransport(shell.session.playing, shell.session.cursor, doSeek,
+                                  shell.session.cycling, shell.session.loopIn,
+                                  shell.session.loopOut);
+    }
+    void setAudition(AuditionTarget targetAudition) {
+        audition = reconcileAudition(targetAudition, kit.spec);
+        paint.audition = audition;
+        shell.auditionLabel =
+            audition.bus == AuditionBus::None ? "OFF" : ui::auditionLabel(audition, board);
+        if (audioStarted)
+            audioEngine.setAudition(audition);
+    }
+    void setOutputGainDb(float db) {
+        audioSettings.outputGainDb = std::isfinite(db) ? std::clamp(db, -96.f, 18.f) : 0.f;
+        shell.outGainDb = audioSettings.outputGainDb;
+        if (audioStarted)
+            audioEngine.setOutputGainDb(audioSettings.outputGainDb);
+    }
+    void setLimiterEnabled(bool on) {
+        audioSettings.limiterEnabled = on;
+        shell.limiterEnabled = on;
+        if (!on) {
+            shell.limiting = false;
+            shell.limHoldUntil = 0;
+        }
+        if (audioStarted)
+            audioEngine.setLimiterEnabled(on);
+    }
+    void clearOutputClip() {
+        shell.clipped = false;
+        if (audioStarted)
+            audioEngine.clearClip();
+    }
+    void openAudioSettings() {
+        showAudioSettings = true;
+        audioDropdown = AudioDropdown::None;
+        setup = confirm = help = replaceExample = false;
+        shell.menu = -1;
+        shell.outputPopupOpen = false;
+        audioOutScroll = audioInScroll = 0;
+        buttons.clear();
+        dragged = -1;
+        tipUntil = 0;
+        cachedAudioDrivers = audioEngine.availableDrivers();
+        if (audioSettings.driver.empty() && !cachedAudioDrivers.empty())
+            audioSettings.driver = cachedAudioDrivers.front();
+        cachedAudioDevices = audioEngine.outputDevices();
+    }
+    void closeAudioSettings() {
+        if (audioEngine.testToneEnabled())
+            audioEngine.setTestTone(false);
+        showAudioSettings = false;
+        audioDropdown = AudioDropdown::None;
+        buttons.clear();
+    }
+    void reconfigureAudio(const audio::AudioSettingsConfig& nextCfg) {
+        const bool driverChanged = nextCfg.driver != audioSettings.driver;
+        const bool sameStream = !driverChanged && nextCfg.deviceId == audioSettings.deviceId &&
+                                nextCfg.sampleRate == audioSettings.sampleRate &&
+                                nextCfg.bufferSize == audioSettings.bufferSize &&
+                                nextCfg.outputPairIndex == audioSettings.outputPairIndex;
+        audioSettings = nextCfg;
+        if (audioSettings.bufferSize == 0)
+            audioSettings.bufferSize = 256u;
+        if (audioSettings.sampleRate == 0)
+            audioSettings.sampleRate = 48000u;
+        if (driverChanged) {
+            audioSettings.deviceId.clear();
+            audioSettings.outputPairIndex = 0;
+            audioOutScroll = audioInScroll = 0;
+        }
+        shell.audioSampleRate = audioSettings.sampleRate;
+        if (!audioSettings.driver.empty())
+            shell.audioDriverName = audioSettings.driver;
+        if (!interactive || (sameStream && audioStarted))
+            return;
+        const bool wasStarted = audioStarted;
+        if (audioEngine.reconfigureAudio(audioSettings)) {
+            audioStarted = true;
+            auto st = audioEngine.status();
+            shell.audioSampleRate = st.sampleRate > 0 ? st.sampleRate : audioSettings.sampleRate;
+            if (!st.driverName.empty()) {
+                audioSettings.driver = st.driverName;
+                shell.audioDriverName = st.driverName;
+            }
+            audioSettings.deviceId = st.deviceId;
+            audioSettings.sampleRate = shell.audioSampleRate;
+            audioSettings.bufferSize = st.bufferSize > 0 ? st.bufferSize : audioSettings.bufferSize;
+            audioSettings.outputPairIndex = st.outputPairIndex;
+            cachedAudioDevices = audioEngine.outputDevices();
+            if (!wasStarted) {
+                audioEngine.syncTopology(kit.spec, board, controls);
+                audioEngine.setAudition(audition);
+                audioEngine.setOutputGainDb(audioSettings.outputGainDb);
+                audioEngine.setLimiterEnabled(audioSettings.limiterEnabled);
+                syncAudioSessionAndPatch();
+                syncAudioTransport(true);
+            }
+            if (!st.error.empty()) {
+                flash(st.error, 4);
+            } else {
+                const string devName = st.deviceName.empty() ? "System Default" : st.deviceName;
+                flash("Audio: " + st.driverName + " · " + devName + " (" +
+                      std::to_string(shell.audioSampleRate) + " Hz, " +
+                      std::to_string(audioSettings.bufferSize) + " smp)");
+            }
+        } else {
+            audioStarted = false;
+            auto st = audioEngine.status();
+            cachedAudioDevices = audioEngine.outputDevices();
+            flash("Audio unavailable: " + (st.error.empty() ? string("device error") : st.error), 5);
+        }
+    }
     void flash(string msg, double duration = 2) {
         notice = std::move(msg);
         noticeUntil = now() + duration;
@@ -293,6 +555,9 @@ struct Desk : visage::ApplicationWindow {
         paint.load(next, force);
         values["fx.tap"] = 0;
         kit = std::move(next);
+        setAudition(audition);
+        if (stage.popup == ui::Stage::Popup::Audition)
+            stage.dismiss();
         if (stage.held)
             stage.finish(false, board);
         board = std::move(layout);
@@ -302,6 +567,9 @@ struct Desk : visage::ApplicationWindow {
         dragged = -1;
         panning = false;
         tipUntil = 0;
+        if (audioStarted)
+            audioEngine.syncTopology(kit.spec, board, controls);
+        syncAudioSessionAndPatch();
     }
     Spec fileSpec;
     void reload(bool force) {
@@ -334,8 +602,55 @@ struct Desk : visage::ApplicationWindow {
             if (stage.sync(shell.session, board) && (view == 5 || view == 6))
                 preset(view);
             shell.phase = t;
+            shell.loadedAudioBytes = ui::sessionAudioBytes(shell.session);
+            syncAudioSessionIfChanged();
+            bool audioRunning = false;
+            if (audioStarted) {
+                auto tel = audioEngine.pollTelemetry();
+                auto st = audioEngine.status();
+                audioRunning = st.running;
+                shell.audioSampleRate = st.sampleRate > 0 ? st.sampleRate : 48000u;
+                if (!st.driverName.empty())
+                    shell.audioDriverName = st.driverName;
+                if (!shell.session.demo && audioRunning) {
+                    const double sr =
+                        double(shell.audioSampleRate > 0 ? shell.audioSampleRate : 48000u);
+                    const double telCursor = double(tel.playheadFrame) / sr;
+                    if (t >= ignoreTransportTelUntil ||
+                        (tel.playing == shell.session.playing &&
+                         (!expectTransportSeek ||
+                          std::abs(telCursor - expectedTransportSeekSec) < 0.08))) {
+                        ignoreTransportTelUntil = 0;
+                        if (tracks.active.action != ui::Action::Seek)
+                            shell.session.cursor = telCursor;
+                        shell.session.playing = tel.playing;
+                    }
+                }
+                if (audioRunning && (!shell.session.demo || audioEngine.testToneEnabled() ||
+                                     shell.outPeakL > 0.f || shell.outPeakR > 0.f)) {
+                    const float dtF =
+                        previousTick > 0 ? float(std::max(0.0, t - previousTick)) : 0.012f;
+                    const float decay = std::exp(-2.8f * dtF);
+                    shell.outPeakL = tel.outPeakL >= shell.outPeakL
+                                         ? tel.outPeakL
+                                         : std::max(tel.outPeakL, shell.outPeakL * decay);
+                    shell.outPeakR = tel.outPeakR >= shell.outPeakR
+                                         ? tel.outPeakR
+                                         : std::max(tel.outPeakR, shell.outPeakR * decay);
+                    if (shell.outPeakL < 1e-4f)
+                        shell.outPeakL = 0.f;
+                    if (shell.outPeakR < 1e-4f)
+                        shell.outPeakR = 0.f;
+                    if (tel.limitingActive)
+                        shell.limHoldUntil = t + 0.15;
+                    shell.limiting = tel.limitingActive;
+                    shell.clipped = tel.outputClipped;
+                }
+            }
+            const bool audioDriving = audioStarted && !shell.session.demo && audioRunning;
             if (previousTick > 0) {
-                shell.session.advance(t - previousTick);
+                if (!audioDriving)
+                    shell.session.advance(t - previousTick);
                 shell.transportView.tick(t - previousTick);
             }
             previousTick = t;
@@ -353,7 +668,8 @@ struct Desk : visage::ApplicationWindow {
                 }
             }
         }
-        if (dirtyAt && t >= dirtyAt && !setup && !confirm && dragged < 0 && !receivesTextInput())
+        if (dirtyAt && t >= dirtyAt && !setup && !confirm && !showAudioSettings && dragged < 0 &&
+            !receivesTextInput())
             reload(false);
         float k = .24f;
         // Interpolating the screen translation keeps the zoom anchor stationary.
@@ -366,8 +682,35 @@ struct Desk : visage::ApplicationWindow {
         redraw();
     }
     void begin() {
+        interactive = true;
         fileSpec = kit.spec;
         watch();
+        audioEngine.setAudition(audition);
+        audioEngine.setOutputGainDb(audioSettings.outputGainDb);
+        audioEngine.setLimiterEnabled(audioSettings.limiterEnabled);
+        audioStarted = audioEngine.start(kit.spec, board, controls, audioSettings.deviceId,
+                                         audioSettings.bufferSize);
+        {
+            auto st = audioEngine.status();
+            shell.audioSampleRate = st.sampleRate > 0 ? st.sampleRate : 48000u;
+            if (!st.driverName.empty()) {
+                shell.audioDriverName = st.driverName;
+                audioSettings.driver = st.driverName;
+            }
+            audioSettings.sampleRate = shell.audioSampleRate;
+            if (st.bufferSize > 0)
+                audioSettings.bufferSize = st.bufferSize;
+            audioSettings.deviceId = st.deviceId;
+            audioSettings.outputPairIndex = st.outputPairIndex;
+            if (!audioStarted)
+                flash("Audio unavailable: " +
+                          (st.error.empty() ? string("device error") : st.error),
+                      5);
+            else if (!st.error.empty())
+                flash(st.error, 4);
+        }
+        syncAudioSessionAndPatch();
+        syncAudioTransport(true);
         timer.onTimerCallback() = [this] { tick(); };
         timer.startTimer(12);
     }
@@ -379,6 +722,7 @@ struct Desk : visage::ApplicationWindow {
         if (item.isSend() && std::abs(v - sendUnity) < .007f)
             v = sendUnity;
         controls.at(item.id) = v;
+        syncAudioControl(item.id, v);
     }
     void describe(const Item& it, Point) {
         if (it.id == "fx.select" || it.id == "fx.value" || it.id == "fx.tap") {
@@ -414,12 +758,19 @@ struct Desk : visage::ApplicationWindow {
     void textInput(const string& str) override {
         if (!receivesTextInput())
             return;
+        auto currentLineChars = [&]() {
+            size_t nl = paint.draft.rfind('\n');
+            size_t from = nl == string::npos ? 0 : nl + 1;
+            size_t n = 0;
+            for (size_t i = from; i < paint.draft.size(); ++i)
+                if ((static_cast<unsigned char>(paint.draft[i]) & 192) != 128)
+                    ++n;
+            return n;
+        };
         for (unsigned char ch : str) {
             if (ch < 32 || ch == 127)
                 continue;
-            if ((ch & 192) != 128 &&
-                std::count_if(paint.draft.begin(), paint.draft.end(),
-                              [](unsigned char b) { return (b & 192) != 128; }) >= 12)
+            if ((ch & 192) != 128 && currentLineChars() >= 12)
                 break;
             paint.draft += char(ch);
         }
@@ -431,13 +782,19 @@ struct Desk : visage::ApplicationWindow {
         auto p = e.position;
         last = p;
         stage.mouse = p;
-        if (setup || confirm) {
-            if (e.isLeftButton())
-                for (auto& [box, action] : buttons)
-                    if (box.contains(p.x, p.y)) {
-                        choose(action);
+        if (setup || confirm || showAudioSettings) {
+            if (e.isLeftButton()) {
+                bool hitAny = false;
+                for (auto it = buttons.rbegin(); it != buttons.rend(); ++it)
+                    if (it->first.contains(p.x, p.y)) {
+                        hitAny = true;
+                        choose(it->second);
                         break;
                     }
+                if (showAudioSettings && !hitAny && audioDropdown != AudioDropdown::None)
+                    audioDropdown = AudioDropdown::None;
+                redraw();
+            }
             return;
         }
         if (workspace) {
@@ -454,8 +811,21 @@ struct Desk : visage::ApplicationWindow {
                         confirm = true;
                         clearConnections = action == GroupSet::Disconnect;
                         buttons.clear();
+                    } else if (action == GroupSet::InheritNames) {
+                        int updated = 0;
+                        for (const auto& strip : board.strips) {
+                            string inherited = resolveStripInheritedName(strip, stage.bay,
+                                                                         stage.registry, controls);
+                            if (!inherited.empty()) {
+                                paint.names[strip.id] = std::move(inherited);
+                                ++updated;
+                            }
+                        }
+                        flash(updated ? "Inherited source names (" + std::to_string(updated) + ")"
+                                      : "No patched sources to inherit");
                     } else {
                         setGroup(board, controls, action, up);
+                        syncAudioControls();
                         flash(action == GroupSet::Pan      ? "Pan and balance centered"
                               : action == GroupSet::Eq     ? "EQ flattened"
                               : action == GroupSet::Listen ? "PFL and AFL cleared"
@@ -463,13 +833,68 @@ struct Desk : visage::ApplicationWindow {
                                                            : "Levels set to −∞");
                     }
                 }
+                if (stage.auditionCommand) {
+                    auto nextAudition = *stage.auditionCommand;
+                    stage.auditionCommand.reset();
+                    setAudition(nextAudition);
+                    flash(audition.bus == AuditionBus::None
+                              ? "Auditioning off"
+                              : "Auditioning " + ui::auditionLabel(audition, board));
+                }
+                if (stage.colorCommand) {
+                    auto [targets, col] = std::move(*stage.colorCommand);
+                    stage.colorCommand.reset();
+                    bool changed = false;
+                    for (SourceId sid : targets) {
+                        if (!sid.live() && shell.session.setTrackColor(sid.track, col))
+                            changed = true;
+                    }
+                    if (changed) {
+                        stage.sync(shell.session, board);
+                        if (tracks.isShowing())
+                            tracks.redraw();
+                    }
+                }
+                if (stage.hiddenChanged) {
+                    stage.hiddenChanged = false;
+                    syncAudioSessionAndPatch();
+                    if (tracks.isShowing())
+                        tracks.redraw();
+                }
+                syncAudioSessionIfChanged();
                 if (stage.popup == ui::Stage::Popup::None && (view == 5 || view == 6))
                     preset(view);
                 redraw();
                 return;
             }
+            if (e.shouldTriggerPopup()) {
+                if (shell.meterRect.contains(p.x, p.y) || shell.outButtonRect.contains(p.x, p.y)) {
+                    shell.openOutputPopup();
+                    tipUntil = 0;
+                    redraw();
+                    return;
+                }
+                if (shell.outputPopupOpen) {
+                    shell.outputPopupOpen = false;
+                    redraw();
+                    return;
+                }
+            }
             if (e.isLeftButton()) {
+                const bool wasOutputPopup = shell.outputPopupOpen;
                 auto hit = shell.click(p);
+                if (wasOutputPopup &&
+                    (hit.action == ui::Action::None || hit.action == ui::Action::Surface)) {
+                    redraw();
+                    return;
+                }
+                if (hit.action == ui::Action::OutputVolume && e.repeatClickCount() >= 2) {
+                    shell.draggingOutput = false;
+                    setOutputGainDb(0.f);
+                    flash("Output volume 0.0 dB");
+                    redraw();
+                    return;
+                }
                 if (hit.action != ui::Action::None) {
                     tipUntil = 0;
                     command(hit);
@@ -492,6 +917,37 @@ struct Desk : visage::ApplicationWindow {
             tipUntil = 0;
             target = cam;
             return;
+        }
+        if (workspace && shell.panel.find(p).action == ui::Action::None) {
+            if (auto outId = stage.outputPort(at, board); !outId.empty()) {
+                if (e.isLeftButton() && (e.isMainModifier() || e.isCtrlDown())) {
+                    if (e.repeatClickCount() >= 2 && isStereoOutputSocket(outId)) {
+                        setAudition(auditionFromSocket(outId, true));
+                        flash("Auditioning " + ui::auditionLabel(audition, board));
+                    } else {
+                        auto t = auditionFromSocket(outId, false);
+                        if (audition == t) {
+                            setAudition({AuditionBus::None, AuditionLegs::Stereo});
+                            flash("Auditioning off");
+                        } else {
+                            setAudition(t);
+                            flash("Auditioning " + ui::auditionLabel(audition, board));
+                        }
+                    }
+                    tipUntil = 0;
+                    target = cam;
+                    redraw();
+                    return;
+                }
+                if (e.shouldTriggerPopup()) {
+                    stage.openAuditionMenu(outId, p, audition);
+                    updateCursor();
+                    tipUntil = 0;
+                    target = cam;
+                    redraw();
+                    return;
+                }
+            }
         }
         if (!e.isLeftButton())
             return;
@@ -520,14 +976,17 @@ struct Desk : visage::ApplicationWindow {
             v = 1;
         } else if (it.type == Part::Button) {
             v = 1 - v;
+            syncAudioControl(it.id, v);
         } else if (e.repeatClickCount() == 2)
             adjust(it, it.reset);
         else {
             dragged = i;
             if (it.type != Part::Pot && !e.isShiftDown()) {
                 float pos = clamp(1 - (y - it.box.y) / it.box.h);
-                if (std::abs(pos - v) * it.box.h > (it.type == Part::Fader ? 11.5f : geqCapHeight / 2))
+                if (std::abs(pos - v) * it.box.h > (it.type == Part::Fader ? 11.5f : geqCapHeight / 2)) {
                     v = pos;
+                    syncAudioControl(it.id, v);
+                }
             }
             dragSetting = v;
         }
@@ -547,8 +1006,12 @@ struct Desk : visage::ApplicationWindow {
             redraw();
             return;
         }
-        if (shell.seek) {
+        if (shell.draggingOutput) {
             shell.drag(p.x);
+            setOutputGainDb(shell.outGainDb);
+            tip = "OUT  " + shell.outputGainLabel();
+            tipUntil = now() + 0.9;
+            redraw();
             return;
         }
         float dy = last.y - p.y;
@@ -568,8 +1031,9 @@ struct Desk : visage::ApplicationWindow {
     }
     void mouseUp(const Mouse& e) override {
         stage.release(world(e.position), board);
+        syncAudioSessionIfChanged();
         shell.panel.held = {};
-        shell.seek = false;
+        shell.draggingOutput = false;
         controls.at("fx.tap") = 0;
         panning = false;
         if (workspace)
@@ -583,7 +1047,8 @@ struct Desk : visage::ApplicationWindow {
             stage.dismiss();
             setCursorStyle(visage::MouseCursor::Arrow);
             shell.menu = -1;
-            shell.seek = false;
+            shell.outputPopupOpen = false;
+            shell.draggingOutput = false;
             shell.panel.held = {};
             controls.at("fx.tap") = 0;
             panning = space = false;
@@ -591,9 +1056,23 @@ struct Desk : visage::ApplicationWindow {
         }
     }
     bool mouseWheel(const Mouse& e) override {
+        if (showAudioSettings) {
+            const auto st = audioEngine.status();
+            int delta = e.wheel_delta_y < 0 ? 1 : (e.wheel_delta_y > 0 ? -1 : 0);
+            if (audioOutListRect.contains(e.position.x, e.position.y)) {
+                int maxScroll = std::max(0, int(st.outputPairs.size()) - 3);
+                audioOutScroll = std::clamp(audioOutScroll + delta, 0, maxScroll);
+            } else if (audioInListRect.contains(e.position.x, e.position.y)) {
+                int maxScroll = std::max(0, int(st.inputChannels.size()) - 3);
+                audioInScroll = std::clamp(audioInScroll + delta, 0, maxScroll);
+            }
+            redraw();
+            return true;
+        }
         if (stage.popup != ui::Stage::Popup::None || stage.drag != ui::Stage::Drag::None)
             return true;
-        if (setup || confirm || help || replaceExample || shell.menu >= 0 || dragged >= 0 || panning)
+        if (setup || confirm || help || replaceExample || shell.menu >= 0 || shell.outputPopupOpen ||
+            dragged >= 0 || panning)
             return false;
         target.zoom(e.position.x - width() / 2.f, e.position.y - height() / 2.f,
                     std::pow(1.145f, std::clamp(e.wheel_delta_y, -6.f, 6.f)));
@@ -603,8 +1082,11 @@ struct Desk : visage::ApplicationWindow {
     bool keyRelease(const visage::KeyEvent& e) override {
         if (e.keyCode() != Key::Space)
             return false;
-        if (workspace && space && !spaceMoved)
+        if (workspace && space && !spaceMoved) {
+            double prev = shell.session.cursor;
             shell.transport(ui::Action::Play);
+            syncAudioTransport(shell.session.cursor != prev);
+        }
         space = false;
         if (workspace)
             updateCursor();
@@ -614,26 +1096,40 @@ struct Desk : visage::ApplicationWindow {
         if (receivesTextInput()) {
             if (e.keyCode() == Key::Escape)
                 finishName(false);
-            else if (e.keyCode() == Key::Return || e.keyCode() == Key::KPEnter)
-                finishName(true);
-            else if (e.keyCode() == Key::Backspace && !paint.draft.empty()) {
+            else if (e.keyCode() == Key::Return || e.keyCode() == Key::KPEnter) {
+                if (e.isShiftDown() && paint.draft.find('\n') == string::npos)
+                    paint.draft += '\n';
+                else
+                    finishName(true);
+            } else if (e.keyCode() == Key::Backspace && !paint.draft.empty()) {
                 size_t i = paint.draft.size() - 1;
                 while (i && (static_cast<unsigned char>(paint.draft[i]) & 192) == 128)
                     --i;
                 paint.draft.resize(i);
             }
             return e.keyCode() == Key::Escape || e.keyCode() == Key::Return ||
-                   e.keyCode() == Key::Backspace;
+                   e.keyCode() == Key::KPEnter || e.keyCode() == Key::Backspace;
         }
         if (space && e.isCtrlDown())
             spaceMoved = true;
         if (e.isRepeat())
             return true;
         Key k = e.keyCode();
+        if (showAudioSettings) {
+            if (k == Key::Escape) {
+                if (audioDropdown != AudioDropdown::None)
+                    audioDropdown = AudioDropdown::None;
+                else
+                    closeAudioSettings();
+            }
+            return true;
+        }
         if (workspace) {
             if (stage.popup == ui::Stage::Popup::Confirm) {
-                if (k == Key::Escape || k == Key::Return)
+                if (k == Key::Escape || k == Key::Return) {
                     stage.finish(k == Key::Return, board);
+                    syncAudioSessionAndPatch();
+                }
                 return true;
             }
             if (stage.held && k == Key::Escape) {
@@ -653,8 +1149,9 @@ struct Desk : visage::ApplicationWindow {
                 stage.dismiss();
                 return true;
             }
-            if (k == Key::Escape && shell.menu >= 0) {
+            if (k == Key::Escape && (shell.menu >= 0 || shell.outputPopupOpen)) {
                 shell.menu = -1;
+                shell.outputPopupOpen = false;
                 return true;
             }
             if (help || replaceExample) {
@@ -669,6 +1166,13 @@ struct Desk : visage::ApplicationWindow {
                     preset(5);
                     tracks.resetView();
                     tracks.status.clear();
+                    shell.loadedAudioBytes = 0;
+                    shell.outPeakL = shell.outPeakR = 0.f;
+                    shell.limiting = false;
+                    shell.limHoldUntil = 0;
+                    clearOutputClip();
+                    syncAudioSessionAndPatch();
+                    syncAudioTransport(true);
                 }
                 if (k == Key::Return || k == Key::Escape || k == Key::F1)
                     help = replaceExample = false;
@@ -687,12 +1191,22 @@ struct Desk : visage::ApplicationWindow {
                     command({{}, ui::Action::Import});
                     return true;
                 }
-                if (k == Key::Home)
-                    return shell.transport(ui::Action::Home);
-                if (k == Key::K)
-                    return shell.transport(ui::Action::Stop);
-                if (k == Key::L)
-                    return shell.transport(ui::Action::Loop);
+                if (k == Key::Home) {
+                    bool ok = shell.transport(ui::Action::Home);
+                    syncAudioTransport(true);
+                    return ok;
+                }
+                if (k == Key::K) {
+                    bool ok = shell.transport(ui::Action::Stop);
+                    syncAudioTransport(false);
+                    return ok;
+                }
+                if (k == Key::L) {
+                    double prev = shell.session.cursor;
+                    bool ok = shell.transport(ui::Action::Loop);
+                    syncAudioTransport(shell.session.cursor != prev);
+                    return ok;
+                }
             }
         }
 
@@ -743,6 +1257,95 @@ struct Desk : visage::ApplicationWindow {
         return true;
     }
     void choose(const string& action) {
+        if (action == "audio:close") {
+            closeAudioSettings();
+            return;
+        }
+        if (action == "audio:open:driver") {
+            audioDropdown =
+                audioDropdown == AudioDropdown::Driver ? AudioDropdown::None : AudioDropdown::Driver;
+            return;
+        }
+        if (action == "audio:open:device") {
+            if (audioDropdown != AudioDropdown::Device)
+                cachedAudioDevices = audioEngine.outputDevices();
+            audioDropdown =
+                audioDropdown == AudioDropdown::Device ? AudioDropdown::None : AudioDropdown::Device;
+            return;
+        }
+        if (action == "audio:open:buf") {
+            audioDropdown =
+                audioDropdown == AudioDropdown::Buffer ? AudioDropdown::None : AudioDropdown::Buffer;
+            return;
+        }
+        if (action == "audio:open:rate") {
+            audioDropdown =
+                audioDropdown == AudioDropdown::Rate ? AudioDropdown::None : AudioDropdown::Rate;
+            return;
+        }
+        if (action == "audio:xruns") {
+            audioEngine.resetXruns();
+            flash("Underrun counter reset");
+            return;
+        }
+        if (action == "audio:limiter") {
+            setLimiterEnabled(!audioSettings.limiterEnabled);
+            return;
+        }
+        if (action == "audio:panel") {
+            void* owner = window() ? window()->nativeHandle() : nullptr;
+            if (!audioEngine.openControlPanel(owner))
+                flash("Driver control panel unavailable");
+            return;
+        }
+        if (action == "audio:testtone") {
+            audioEngine.setTestTone(!audioEngine.testToneEnabled());
+            return;
+        }
+        if (action.starts_with("audio:driver:")) {
+            audioDropdown = AudioDropdown::None;
+            auto next = audioSettings;
+            next.driver = action.substr(13);
+            reconfigureAudio(next);
+            return;
+        }
+        if (action.starts_with("audio:dev:")) {
+            audioDropdown = AudioDropdown::None;
+            auto next = audioSettings;
+            next.deviceId = action.substr(10);
+            reconfigureAudio(next);
+            return;
+        }
+        if (action.starts_with("audio:buf:")) {
+            audioDropdown = AudioDropdown::None;
+            auto next = audioSettings;
+            next.bufferSize = static_cast<unsigned>(std::stoul(action.substr(10)));
+            reconfigureAudio(next);
+            return;
+        }
+        if (action.starts_with("audio:rate:")) {
+            audioDropdown = AudioDropdown::None;
+            auto next = audioSettings;
+            next.sampleRate = static_cast<unsigned>(std::stoul(action.substr(11)));
+            reconfigureAudio(next);
+            return;
+        }
+        if (action.starts_with("audio:outpair:")) {
+            auto next = audioSettings;
+            next.outputPairIndex = std::stoi(action.substr(14));
+            reconfigureAudio(next);
+            return;
+        }
+        if (action.starts_with("audio:in:")) {
+            const int ch = std::stoi(action.substr(9));
+            auto& v = audioSettings.enabledInputs;
+            auto it = std::find(v.begin(), v.end(), ch);
+            if (it == v.end())
+                v.push_back(ch);
+            else
+                v.erase(it);
+            return;
+        }
         if (action == "cancel") {
             clearConnections = setup = confirm = false;
             return;
@@ -752,6 +1355,7 @@ struct Desk : visage::ApplicationWindow {
                 stage.resetPatch();
                 stage.bay.cables.clear();
                 clearConnections = confirm = false;
+                syncAudioSessionAndPatch();
                 flash("All connections cleared");
             } else if (confirm) {
                 tempo = {};
@@ -760,6 +1364,7 @@ struct Desk : visage::ApplicationWindow {
                     if (id.ends_with(".level"))
                         v = 0;
                 confirm = false;
+                syncAudioControls();
                 flash("Board zeroed");
             } else if (setup) {
                 auto next = kit;
@@ -775,6 +1380,7 @@ struct Desk : visage::ApplicationWindow {
                 if (workspace) {
                     stage.live = pendingLive;
                     stage.sync(shell.session, board);
+                    syncAudioSessionAndPatch();
                 }
                 preset(workspace ? 5 : 1, true);
             }
@@ -816,7 +1422,366 @@ struct Desk : visage::ApplicationWindow {
             c.setColor(color);
             c.roundedRectangle(x - w / 2, y - h / 2, w, h, 5.f);
         };
-        if (setup || confirm) {
+        if (showAudioSettings) {
+            c.setColor(0x99040507);
+            c.fill(0, 0, width(), height());
+            buttons.clear();
+            const auto st = audioEngine.status();
+            const float mw = 468.f, mh = 466.f;
+            const float mx = std::round(cx - mw * .5f);
+            const float my = std::round(std::clamp(cy - mh * .5f, 38.f, std::max(38.f, height() - mh - 6.f)));
+            const float labelX = mx + 20.f;
+            const float labelW = 112.f;
+            const float ctrlX = mx + 138.f;
+            const float ctrlW = mw - 158.f;
+
+            // Modal surface + top title bar.
+            c.setColor(0xff1e2024);
+            c.roundedRectangle(mx, my, mw, mh, 7.f);
+            c.setColor(0xff15171a);
+            c.roundedRectangle(mx, my, mw, 32.f, 7.f);
+            c.rectangle(mx, my + 24.f, mw, 8.f);
+            c.setColor(0xff383c44);
+            c.roundedRectangleBorder(mx, my, mw, mh, 7.f, 1.f);
+            c.setColor(0xff2a2e35);
+            c.rectangle(mx + 1.f, my + 32.f, mw - 2.f, 1.f);
+
+            // Title bar speaker icon + title + close X.
+            c.setColor(0xffd2d6dc);
+            c.roundedRectangleBorder(mx + 16.f, my + 9.f, 11.f, 14.f, 2.f, 1.2f);
+            c.circle(mx + 19.5f, my + 17.5f, 4.f);
+            paint.label(c, "Audio Settings", mx + 34.f + 120.f, my + 16.f, 240.f, 15.5f, ink, false,
+                        true);
+            Rect closeBtn{mx + mw - 30.f, my + 4.f, 24.f, 24.f};
+            if (closeBtn.contains(stage.mouse.x, stage.mouse.y)) {
+                c.setColor(0xff2e3239);
+                c.roundedRectangle(closeBtn.x, closeBtn.y, closeBtn.w, closeBtn.h, 4.f);
+            }
+            paint.label(c, "×", closeBtn.x + closeBtn.w * .5f, closeBtn.y + closeBtn.h * .5f, 20.f,
+                        18.f, dim);
+            buttons.emplace_back(closeBtn, "audio:close");
+
+            paint.label(c, "Adjust the audio settings to your setup.", labelX + (mw - 40.f) * .5f,
+                        my + 46.f, mw - 40.f, 12.5f, 0xff9fa6b0, false, true);
+
+            auto formatLatency = [](unsigned bs, unsigned sr) -> string {
+                unsigned rate = sr > 0 ? sr : 48000u;
+                char buf[48];
+                std::snprintf(buf, sizeof(buf), "%u samples (%.1f ms)", bs,
+                              (double(bs) * 1000.0) / double(rate));
+                return buf;
+            };
+
+            auto drawCombo = [&](float ry, const string& lbl, const string& value, const string& id,
+                                 bool open) -> Rect {
+                paint.label(c, lbl, labelX + labelW * .5f, ry + 13.f, labelW, 13.f, 0xffcfd4dc,
+                            false, true);
+                Rect r{ctrlX, ry, ctrlW, 26.f};
+                const bool hov = r.contains(stage.mouse.x, stage.mouse.y);
+                c.setColor(open ? 0xff1c222a : hov ? 0xff191c20 : 0xff121417);
+                c.roundedRectangle(r.x, r.y, r.w, r.h, 4.f);
+                c.setColor(open ? 0xff00aeff : 0xff343840);
+                c.roundedRectangleBorder(r.x, r.y, r.w, r.h, 4.f, 1.f);
+                // Up/down selector chevrons on the left (matching reference screenshot).
+                float ax = r.x + 11.f, ay = r.y + 13.f;
+                c.setColor(0xffc8ced6);
+                c.triangle(ax - 3.5f, ay - 2.f, ax + 3.5f, ay - 2.f, ax, ay - 5.5f);
+                c.triangle(ax - 3.5f, ay + 2.f, ax + 3.5f, ay + 2.f, ax, ay + 5.5f);
+                paint.label(c, value, r.x + 24.f + (r.w - 30.f) * .5f, r.y + 13.f, r.w - 30.f,
+                            13.5f, ink, false, true);
+                buttons.emplace_back(r, id);
+                return r;
+            };
+
+            const string activeDriver =
+                !audioSettings.driver.empty()
+                    ? audioSettings.driver
+                    : (!st.driverName.empty() ? st.driverName : string("WASAPI"));
+            const bool isAsio = (activeDriver == "ASIO");
+
+            string activeDevLabel = isAsio ? "No ASIO device" : "System Default";
+            if (!audioSettings.deviceId.empty()) {
+                for (const auto& d : cachedAudioDevices)
+                    if (d.id == audioSettings.deviceId) {
+                        activeDevLabel = d.name;
+                        break;
+                    }
+                if ((activeDevLabel == "System Default" || activeDevLabel == "No ASIO device") &&
+                    !st.deviceName.empty())
+                    activeDevLabel = st.deviceName;
+            } else if (!st.deviceName.empty() && st.running) {
+                activeDevLabel = st.deviceName;
+            } else if (isAsio && !cachedAudioDevices.empty()) {
+                activeDevLabel = cachedAudioDevices.front().name;
+            }
+
+            const unsigned activeSr =
+                audioSettings.sampleRate > 0 ? audioSettings.sampleRate
+                                             : (st.sampleRate > 0 ? st.sampleRate : 48000u);
+            const unsigned activeBuf =
+                audioSettings.bufferSize > 0 ? audioSettings.bufferSize
+                                             : (st.bufferSize > 0 ? st.bufferSize : 256u);
+
+            const Rect driverRect = drawCombo(my + 62.f, "Audio Driver", activeDriver,
+                                              "audio:open:driver",
+                                              audioDropdown == AudioDropdown::Driver);
+            const Rect deviceRect = drawCombo(my + 94.f, "Audio Device", activeDevLabel,
+                                              "audio:open:device",
+                                              audioDropdown == AudioDropdown::Device);
+
+            // Output channels scrollable checklist (stereo pairs).
+            paint.label(c, "Output channels", labelX + labelW * .5f, my + 140.f, labelW, 13.f,
+                        0xffcfd4dc, false, true);
+            audioOutListRect = {ctrlX, my + 128.f, ctrlW, 74.f};
+            c.setColor(0xff121417);
+            c.roundedRectangle(audioOutListRect.x, audioOutListRect.y, audioOutListRect.w,
+                               audioOutListRect.h, 4.f);
+            c.setColor(0xff2e3239);
+            c.roundedRectangleBorder(audioOutListRect.x, audioOutListRect.y, audioOutListRect.w,
+                                     audioOutListRect.h, 4.f, 1.f);
+            std::vector<audio::ChannelPairInfo> outPairs = st.outputPairs;
+            if (outPairs.empty())
+                outPairs.push_back({0, "Output 1 + 2"});
+            const int outTotal = int(outPairs.size());
+            const int outMaxScroll = std::max(0, outTotal - 3);
+            audioOutScroll = std::clamp(audioOutScroll, 0, outMaxScroll);
+            const float outRowW = outTotal > 3 ? audioOutListRect.w - 10.f : audioOutListRect.w - 2.f;
+            for (int rIdx = 0; rIdx < std::min(3, outTotal - audioOutScroll); ++rIdx) {
+                const auto& pair = outPairs[size_t(audioOutScroll + rIdx)];
+                Rect row{audioOutListRect.x + 1.f, audioOutListRect.y + 1.f + float(rIdx) * 24.f,
+                         outRowW, 24.f};
+                const bool checked = (audioSettings.outputPairIndex == pair.index);
+                const bool hov = row.contains(stage.mouse.x, stage.mouse.y);
+                c.setColor(hov ? 0xff272b33 : (rIdx % 2 == 1 ? 0xff1c1f24 : 0xff15171b));
+                c.rectangle(row.x, row.y, row.w, row.h);
+                Rect cb{row.x + 10.f, row.y + 5.f, 14.f, 14.f};
+                c.setColor(checked ? 0xff00a8f0 : 0xff181b1f);
+                c.roundedRectangle(cb.x, cb.y, cb.w, cb.h, 3.f);
+                c.setColor(checked ? 0xff4fd2ff : 0xff4c515b);
+                c.roundedRectangleBorder(cb.x, cb.y, cb.w, cb.h, 3.f, 1.f);
+                if (checked) {
+                    c.setColor(0xff0b1218);
+                    c.segment(cb.x + 3.5f, cb.y + 7.2f, cb.x + 6.2f, cb.y + 10.2f, 1.8f, true);
+                    c.segment(cb.x + 6.2f, cb.y + 10.2f, cb.x + 10.8f, cb.y + 4.2f, 1.8f, true);
+                }
+                paint.label(c, pair.name, row.x + 32.f + (row.w - 38.f) * .5f, row.y + 12.f,
+                            row.w - 38.f, 13.f, checked ? ink : 0xffcfd4dc, false, true);
+                buttons.emplace_back(row, "audio:outpair:" + std::to_string(pair.index));
+            }
+            if (outTotal > 3) {
+                float trackH = audioOutListRect.h - 8.f;
+                float thumbH = std::max(16.f, trackH * 3.f / float(outTotal));
+                float thumbY = audioOutListRect.y + 4.f +
+                               (outMaxScroll > 0 ? (trackH - thumbH) * float(audioOutScroll) /
+                                                       float(outMaxScroll)
+                                                 : 0.f);
+                c.setColor(0xff525862);
+                c.roundedRectangle(audioOutListRect.x + audioOutListRect.w - 6.f, thumbY, 3.5f,
+                                   thumbH, 1.5f);
+            }
+
+            // Input channels scrollable checklist.
+            paint.label(c, "Input channels", labelX + labelW * .5f, my + 222.f, labelW, 13.f,
+                        0xffcfd4dc, false, true);
+            audioInListRect = {ctrlX, my + 210.f, ctrlW, 74.f};
+            c.setColor(0xff121417);
+            c.roundedRectangle(audioInListRect.x, audioInListRect.y, audioInListRect.w,
+                               audioInListRect.h, 4.f);
+            c.setColor(0xff2e3239);
+            c.roundedRectangleBorder(audioInListRect.x, audioInListRect.y, audioInListRect.w,
+                                     audioInListRect.h, 4.f, 1.f);
+            const int inTotal = int(st.inputChannels.size());
+            if (inTotal == 0) {
+                paint.label(c, "No hardware input channels detected",
+                            audioInListRect.x + audioInListRect.w * .5f,
+                            audioInListRect.y + audioInListRect.h * .5f, audioInListRect.w - 16.f,
+                            12.5f, 0xff6e7580);
+            } else {
+                const int inMaxScroll = std::max(0, inTotal - 3);
+                audioInScroll = std::clamp(audioInScroll, 0, inMaxScroll);
+                const float inRowW = inTotal > 3 ? audioInListRect.w - 10.f : audioInListRect.w - 2.f;
+                for (int rIdx = 0; rIdx < std::min(3, inTotal - audioInScroll); ++rIdx) {
+                    const auto& ch = st.inputChannels[size_t(audioInScroll + rIdx)];
+                    Rect row{audioInListRect.x + 1.f, audioInListRect.y + 1.f + float(rIdx) * 24.f,
+                             inRowW, 24.f};
+                    const bool checked =
+                        std::find(audioSettings.enabledInputs.begin(),
+                                  audioSettings.enabledInputs.end(), ch.index) !=
+                        audioSettings.enabledInputs.end();
+                    const bool hov = row.contains(stage.mouse.x, stage.mouse.y);
+                    c.setColor(hov ? 0xff272b33 : (rIdx % 2 == 1 ? 0xff1c1f24 : 0xff15171b));
+                    c.rectangle(row.x, row.y, row.w, row.h);
+                    Rect cb{row.x + 10.f, row.y + 5.f, 14.f, 14.f};
+                    c.setColor(checked ? 0xff00a8f0 : 0xff181b1f);
+                    c.roundedRectangle(cb.x, cb.y, cb.w, cb.h, 3.f);
+                    c.setColor(checked ? 0xff4fd2ff : 0xff4c515b);
+                    c.roundedRectangleBorder(cb.x, cb.y, cb.w, cb.h, 3.f, 1.f);
+                    if (checked) {
+                        c.setColor(0xff0b1218);
+                        c.segment(cb.x + 3.5f, cb.y + 7.2f, cb.x + 6.2f, cb.y + 10.2f, 1.8f, true);
+                        c.segment(cb.x + 6.2f, cb.y + 10.2f, cb.x + 10.8f, cb.y + 4.2f, 1.8f, true);
+                    }
+                    paint.label(c, ch.name, row.x + 32.f + (row.w - 38.f) * .5f, row.y + 12.f,
+                                row.w - 38.f, 13.f, checked ? ink : 0xffcfd4dc, false, true);
+                    buttons.emplace_back(row, "audio:in:" + std::to_string(ch.index));
+                }
+                if (inTotal > 3) {
+                    float trackH = audioInListRect.h - 8.f;
+                    float thumbH = std::max(16.f, trackH * 3.f / float(inTotal));
+                    float thumbY = audioInListRect.y + 4.f +
+                                   (inMaxScroll > 0 ? (trackH - thumbH) * float(audioInScroll) /
+                                                          float(inMaxScroll)
+                                                    : 0.f);
+                    c.setColor(0xff525862);
+                    c.roundedRectangle(audioInListRect.x + audioInListRect.w - 6.f, thumbY, 3.5f,
+                                       thumbH, 1.5f);
+                }
+            }
+
+            const Rect bufRect = drawCombo(my + 292.f, "Buffer size",
+                                           formatLatency(activeBuf, activeSr), "audio:open:buf",
+                                           audioDropdown == AudioDropdown::Buffer);
+            const Rect rateRect = drawCombo(my + 324.f, "Sample rate",
+                                            std::to_string(activeSr) + " Hz", "audio:open:rate",
+                                            audioDropdown == AudioDropdown::Rate);
+
+            // Show Control Panel button (active on ASIO, dimmed on WASAPI).
+            const bool canPanel = st.supportsControlPanel || isAsio;
+            Rect panelBtn{ctrlX, my + 356.f, ctrlW, 26.f};
+            const bool panelHov = canPanel && panelBtn.contains(stage.mouse.x, stage.mouse.y);
+            c.setColor(canPanel ? (panelHov ? 0xff282c33 : 0xff181b1f) : 0xff16181b);
+            c.roundedRectangle(panelBtn.x, panelBtn.y, panelBtn.w, panelBtn.h, 4.f);
+            c.setColor(canPanel ? 0xff3b4049 : 0xff25282e);
+            c.roundedRectangleBorder(panelBtn.x, panelBtn.y, panelBtn.w, panelBtn.h, 4.f, 1.f);
+            paint.label(c, "Show Control Panel", panelBtn.x + panelBtn.w * .5f, panelBtn.y + 13.f,
+                        panelBtn.w - 16.f, 13.5f, canPanel ? ink : 0xff626872);
+            if (canPanel)
+                buttons.emplace_back(panelBtn, "audio:panel");
+
+            // Test Audio row: label + speaker icon + Play / Stop button.
+            paint.label(c, "Test Audio", labelX + 38.f, my + 401.f, 76.f, 13.f, 0xffcfd4dc, false,
+                        true);
+            {
+                const float sx = labelX + 86.f, sy = my + 401.f;
+                const bool toneOn = audioEngine.testToneEnabled();
+                c.setColor(toneOn ? 0xff4fd2ff : 0xffcfd4dc);
+                c.rectangle(sx - 5.5f, sy - 2.2f, 3.2f, 4.4f);
+                c.triangle(sx - 2.6f, sy - 2.2f, sx - 2.6f, sy + 2.2f, sx + 1.8f, sy - 4.8f);
+                c.triangle(sx - 2.6f, sy + 2.2f, sx + 1.8f, sy - 4.8f, sx + 1.8f, sy + 4.8f);
+                c.segment(sx + 4.f, sy - 2.5f, sx + 5.2f, sy, 1.3f, true);
+                c.segment(sx + 5.2f, sy, sx + 4.f, sy + 2.5f, 1.3f, true);
+                c.segment(sx + 6.4f, sy - 4.2f, sx + 7.8f, sy, 1.3f, true);
+                c.segment(sx + 7.8f, sy, sx + 6.4f, sy + 4.2f, 1.3f, true);
+            }
+            const bool toneOn = audioEngine.testToneEnabled();
+            Rect testBtn{ctrlX + 44.f, my + 388.f, 140.f, 26.f};
+            const bool testHov = testBtn.contains(stage.mouse.x, stage.mouse.y);
+            c.setColor(toneOn ? 0xff226688 : (testHov ? 0xff3d424a : 0xff2e3239));
+            c.roundedRectangle(testBtn.x, testBtn.y, testBtn.w, testBtn.h, 4.f);
+            c.setColor(toneOn ? 0xff4fd2ff : 0xff484d56);
+            c.roundedRectangleBorder(testBtn.x, testBtn.y, testBtn.w, testBtn.h, 4.f, 1.f);
+            paint.label(c, toneOn ? "Stop" : "Play", testBtn.x + testBtn.w * .5f, testBtn.y + 13.f,
+                        testBtn.w - 12.f, 13.5f, ink);
+            buttons.emplace_back(testBtn, "audio:testtone");
+
+            // Footer divider + Safety Limiter toggle + status/xruns + blue OK button.
+            c.setColor(0xff2c3037);
+            c.rectangle(mx + 14.f, my + 422.f, mw - 28.f, 1.f);
+
+            Rect limBtn{mx + 18.f, my + 431.f, 126.f, 26.f};
+            c.setColor(audioSettings.limiterEnabled ? 0xff3b2d18 : 0xff23262b);
+            c.roundedRectangle(limBtn.x, limBtn.y, limBtn.w, limBtn.h, 4.f);
+            c.setColor(audioSettings.limiterEnabled ? honey : 0xff3d4149);
+            c.roundedRectangleBorder(limBtn.x, limBtn.y, limBtn.w, limBtn.h, 4.f, 1.f);
+            paint.label(c, audioSettings.limiterEnabled ? "Limiter: ON" : "Limiter: OFF",
+                        limBtn.x + limBtn.w * .5f, limBtn.y + 13.f, limBtn.w - 8.f, 12.5f,
+                        audioSettings.limiterEnabled ? honey : dim);
+            buttons.emplace_back(limBtn, "audio:limiter");
+
+            const string stateTxt =
+                (st.running ? "Running" : (!st.error.empty() ? "Offline" : "Ready")) +
+                string(" · ") + std::to_string(st.xrunCount) + " xruns";
+            paint.label(c, stateTxt, mx + 152.f + 98.f, my + 444.f, 194.f, 12.f,
+                        st.running ? 0xff8dc4e6 : 0xff8a919c, false, true);
+            if (st.xrunCount > 0) {
+                Rect xrBtn{mx + 152.f, my + 432.f, 180.f, 24.f};
+                buttons.emplace_back(xrBtn, "audio:xruns");
+            }
+
+            Rect okBtn{mx + mw - 114.f, my + 430.f, 96.f, 28.f};
+            const bool okHov = okBtn.contains(stage.mouse.x, stage.mouse.y);
+            c.setColor(visage::Brush::vertical(
+                visage::Color(okHov ? 0xff24c6ff : 0xff0cb8ff),
+                visage::Color(okHov ? 0xff099ce0 : 0xff0092d6)));
+            c.roundedRectangle(okBtn.x, okBtn.y, okBtn.w, okBtn.h, 5.f);
+            paint.label(c, "OK", okBtn.x + okBtn.w * .5f, okBtn.y + 14.f, okBtn.w, 14.f, 0xffffffff);
+            buttons.emplace_back(okBtn, "audio:close");
+
+            // Render active dropdown menu on top so its clicks take priority.
+            auto drawDropdownList = [&](Rect anchor, const std::vector<std::pair<string, string>>& items,
+                                        const string& selectedId) {
+                if (items.empty())
+                    return;
+                const float itemH = 26.f;
+                const int maxVis = std::min(int(items.size()), 6);
+                const float popH = float(maxVis) * itemH + 6.f;
+                const float popY = (anchor.y + anchor.h + 2.f + popH <= height() - 6.f)
+                                       ? (anchor.y + anchor.h + 2.f)
+                                       : std::max(38.f, anchor.y - popH - 2.f);
+                Rect pop{anchor.x, popY, anchor.w, popH};
+                c.setColor(0xff14161a);
+                c.roundedRectangle(pop.x, pop.y, pop.w, pop.h, 5.f);
+                c.setColor(0xff4a515d);
+                c.roundedRectangleBorder(pop.x, pop.y, pop.w, pop.h, 5.f, 1.f);
+                for (int idx = 0; idx < maxVis; ++idx) {
+                    Rect row{pop.x + 3.f, pop.y + 3.f + float(idx) * itemH, pop.w - 6.f, itemH};
+                    const bool sel = (items[size_t(idx)].first == selectedId);
+                    const bool hov = row.contains(stage.mouse.x, stage.mouse.y);
+                    if (sel || hov) {
+                        c.setColor(sel ? 0xff1d4460 : 0xff2b3038);
+                        c.roundedRectangle(row.x, row.y, row.w, row.h, 3.f);
+                    }
+                    paint.label(c, items[size_t(idx)].second, row.x + 10.f + (row.w - 16.f) * .5f,
+                                row.y + itemH * .5f, row.w - 16.f, 13.f, sel ? 0xff7ce0ff : ink,
+                                false, true);
+                    buttons.emplace_back(row, items[size_t(idx)].first);
+                }
+            };
+
+            if (audioDropdown == AudioDropdown::Driver) {
+                std::vector<std::pair<string, string>> items;
+                for (const auto& drv : cachedAudioDrivers)
+                    items.emplace_back("audio:driver:" + drv, drv);
+                drawDropdownList(driverRect, items, "audio:driver:" + activeDriver);
+            } else if (audioDropdown == AudioDropdown::Device) {
+                std::vector<std::pair<string, string>> items;
+                if (!isAsio)
+                    items.emplace_back("audio:dev:", "System Default");
+                for (const auto& d : cachedAudioDevices)
+                    items.emplace_back("audio:dev:" + d.id, d.name);
+                if (items.empty())
+                    items.emplace_back("audio:dev:", "No ASIO drivers installed");
+                drawDropdownList(deviceRect, items, "audio:dev:" + audioSettings.deviceId);
+            } else if (audioDropdown == AudioDropdown::Buffer) {
+                std::vector<unsigned> sizes = st.supportedBufferSizes;
+                if (sizes.empty())
+                    sizes = {64u, 128u, 256u, 512u, 1024u};
+                std::vector<std::pair<string, string>> items;
+                for (unsigned bs : sizes)
+                    items.emplace_back("audio:buf:" + std::to_string(bs),
+                                       formatLatency(bs, activeSr));
+                drawDropdownList(bufRect, items, "audio:buf:" + std::to_string(activeBuf));
+            } else if (audioDropdown == AudioDropdown::Rate) {
+                std::vector<unsigned> rates = st.supportedSampleRates;
+                if (rates.empty())
+                    rates = {44100u, 48000u, 88200u, 96000u};
+                std::vector<std::pair<string, string>> items;
+                for (unsigned r : rates)
+                    items.emplace_back("audio:rate:" + std::to_string(r),
+                                       std::to_string(r) + " Hz");
+                drawDropdownList(rateRect, items, "audio:rate:" + std::to_string(activeSr));
+            }
+        } else if (setup || confirm) {
             c.setColor(0x99040507);
             c.fill(0, 0, width(), height());
             buttons.clear();
@@ -897,8 +1862,7 @@ struct Desk : visage::ApplicationWindow {
                 float span = std::clamp(float(message.size()) * 7.7f + 42, 180.f,
                                         std::min(655.f, float(width() - 36)));
                 float left = 18, y = float(height()) - 38;
-                if (workspace &&
-                    width() - std::lerp(868.f, 418.f, shell.transportView.amount) < span + 52)
+                if (workspace && width() - shell.barWidth(float(width())) < span + 52)
                     y -= 77;
                 box(left + span * .5f, y + 2, span + 2, 36, fade(0x77000000));
                 box(left + span * .5f, y, span, 34, fade(0xf11b1f23));
@@ -913,12 +1877,25 @@ struct Desk : visage::ApplicationWindow {
             preset(view);
         auto time = fixedTime ? 1.25 : now();
         std::vector<Feed> sources;
-        if (workspace) {
-            auto levels = stage.registry.levels(shell.session, time);
-            stage.updateLamps(levels, kit.theme, fixedTime ? -1 : time);
-            sources = stage.bay.feeds(stage.registry, levels, board, controls);
+        Snapshot s;
+        if (audioStarted && !shell.session.demo) {
+            auto levels = audioEngine.toSourceLevels();
+            if (workspace) {
+                for (const auto& [id, _] : stage.registry.sources)
+                    levels.try_emplace(id, 0.f);
+                stage.updateLamps(levels, kit.theme, fixedTime ? -1 : time);
+            }
+            shell.sourceLevels = std::move(levels);
+            s = audioEngine.toUiSnapshot(kit.spec, board, tempo, time);
+        } else {
+            if (workspace) {
+                auto levels = stage.registry.levels(shell.session, time);
+                stage.updateLamps(levels, kit.theme, fixedTime ? -1 : time);
+                sources = stage.bay.feeds(stage.registry, levels, board, controls);
+                shell.sourceLevels = std::move(levels);
+            }
+            s = simulate(kit.spec, board, controls, time, tempo, sources);
         }
-        auto s = simulate(kit.spec, board, controls, time, tempo, sources);
         paint.workspace = workspace;
         paint.grid = shell.grid;
         Camera local = cam;
@@ -957,9 +1934,9 @@ struct Desk : visage::ApplicationWindow {
                      {"1–4  Desk     5  Workspace     6  Sources     F2  Setup     F3  Tracks",
                       "Space   Play or pause      /      Ctrl + Space + drag   Pan",
                       "K   Stop      /      L   Loop      /      Home   Return to start",
-                      "Ctrl + I   Import WAV      /      F11   Fullscreen",
+                      "Ctrl + I   Import audio      /      F11   Fullscreen",
                       "T   Readouts      /      R   Zero board      /      F5   Reload",
-                      "Tracks use a silent waveform and meter preview."}) {
+                      "Ctrl + Click output jack   Audition   /   Right-click OUT   Audio"}) {
                     paint.label(c, line, x, y - 66 + 31.f * i++, 430, 16, ink);
                 }
                 paint.label(c, "Click anywhere to close", x, y + 129, 400, 14, ink);
@@ -1048,9 +2025,9 @@ struct Desk : visage::ApplicationWindow {
         };
         auto click = [&](ui::Panel& panel, A action, int index = -1, float drag = 0) {
             bool main = &panel == &shell.panel;
-            auto it = std::find_if(panel.zones.begin(), panel.zones.end(),
+            auto it = std::find_if(panel.zones.rbegin(), panel.zones.rend(),
                                    [&](const auto& z) { return z.action == action && z.index == index; });
-            if (it == panel.zones.end())
+            if (it == panel.zones.rend())
                 throw std::runtime_error("Missing workspace hit region");
             auto r = it->box;
             Mouse e;
@@ -1079,10 +2056,16 @@ struct Desk : visage::ApplicationWindow {
         auto& s = shell.session;
         click(shell.panel, A::Collapse);
         shell.transportView.tick(.2);
+        shell.outPeakL = 0.72f;
+        shell.outPeakR = 0.48f;
+        repaint(*this);
         shot(*this, "mini");
         check(std::none_of(shell.panel.zones.begin(), shell.panel.zones.end(),
                            [](const auto& z) { return z.action == A::Seek; }),
-              "No hidden seek target while collapsed");
+              "No seek target in collapsed transport");
+        check(shell.meterRect.w > 40.f && shell.meterRect.w < 120.f && shell.outButtonRect.w > 0,
+              "Collapsed transport keeps half-size continuous loudness meter and output button");
+        shell.outPeakL = shell.outPeakR = 0.f;
         click(shell.panel, A::Pause);
         check(s.paused && !s.playing, "Pause on compact deck");
         click(shell.panel, A::Play);
@@ -1151,12 +2134,36 @@ struct Desk : visage::ApplicationWindow {
         check(s.cursor == 0, "Return to start");
         click(tracks.panel, A::Play);
         repaint(tracks);
-        click(shell.panel, A::Seek);
-        check(std::abs(s.cursor - 60) < .01, "Seek from desk");
-        click(tracks.panel, A::Mute, 0);
-        click(tracks.panel, A::Solo, 1);
+        check(std::none_of(shell.panel.zones.begin(), shell.panel.zones.end(),
+                           [](const auto& z) { return z.action == A::Seek; }),
+              "Transport bar has no track seeker");
+        click(tracks.panel, A::TrackOn, 0);
         click(tracks.panel, A::Gain, 1, -16);
-        check(s.tracks[0].mute && s.tracks[1].solo && s.tracks[1].gain < -12, "Mute solo and gain");
+        check(!s.tracks[0].on && s.tracks[1].on && s.tracks[1].gain < -12, "Track ON toggle and gain");
+        {
+            // Alt+Click ON button = Solo On (turns only track 1 ON and all others OFF).
+            auto onIt = std::find_if(tracks.panel.zones.begin(), tracks.panel.zones.end(),
+                                     [](const auto& z) { return z.action == A::TrackOn && z.index == 1; });
+            check(onIt != tracks.panel.zones.end(), "Track ON zone present");
+            Mouse altOn;
+            altOn.button_id = visage::kMouseButtonLeft;
+            altOn.modifiers = visage::kModifierAlt;
+            altOn.position = {onIt->box.x + onIt->box.w * .5f, onIt->box.y + onIt->box.h * .5f};
+            tracks.mouseDown(altOn);
+            tracks.mouseUp(altOn);
+            check(!s.tracks[0].on && s.tracks[1].on && !s.tracks[2].on && !s.tracks[3].on &&
+                      !s.tracks[4].on,
+                  "Alt+Click ON solos track ON and turns all others OFF");
+            repaint(tracks);
+            // Tracks macro menu: All Tracks On.
+            click(tracks.panel, A::TracksMenu);
+            repaint(tracks);
+            shot(tracks, "tracks-macro-menu");
+            click(tracks.panel, A::MacroAllOn);
+            check(std::all_of(s.tracks.begin(), s.tracks.end(), [](const Track& tr) { return tr.on; }),
+                  "Tracks menu All Tracks On restores every track");
+            repaint(tracks);
+        }
         repaint(tracks);
         click(tracks.panel, A::Tempo);
         repaint(tracks);
@@ -1177,12 +2184,68 @@ struct Desk : visage::ApplicationWindow {
         repaint(tracks);
         click(tracks.panel, A::Zoom, 1);
         check(tracks.zoom == 2, "Zoom timeline");
-        click(tracks.panel, A::Import);
-        repaint(tracks);
-        check(tracks.files, "Import browser opens");
-        click(tracks.panel, A::Cancel);
-        check(!tracks.files, "Import cancel");
-        repaint(tracks);
+        {
+            bool dialogCalled = false;
+            tracks.fileDialogFn = [&](void*) {
+                dialogCalled = true;
+                return std::vector<fs::path>{};
+            };
+            click(tracks.panel, A::Import);
+            tracks.fileDialogFn = nullptr;
+            check(dialogCalled, "Import invokes native OS file picker");
+            check(!receivesDragDropFiles() && tracks.receivesDragDropFiles(),
+                  "Explorer drag-and-drop accepted only in Tracks window");
+
+            tracks.dragFilesEnter({"C:/stems/guitar.wav", "C:/stems/keys.flac"});
+            tracks.dragFilesMove(560.f, 235.f, {"C:/stems/guitar.wav", "C:/stems/keys.flac"});
+            repaint(tracks);
+            check(tracks.fileDragActive && tracks.fileDragCount == 2,
+                  "Tracks shows Studio One drop guide while dragging files");
+            shot(tracks, "tracks-drop-preview");
+            tracks.dragFilesExit();
+            repaint(tracks);
+            check(!tracks.fileDragActive, "Tracks clears drop guide on drag exit");
+
+            // Drop a real WAV at a specific timeline coordinate and verify exact clip timestamp.
+            const fs::path dropWav = path / "drop-clip.wav";
+            {
+                std::ofstream out(dropWav, std::ios::binary);
+                const uint32_t sr = 48000, frames = 24000, dataBytes = frames * 2;
+                const uint32_t riffSize = 36 + dataBytes, fmtSize = 16, byteRate = sr * 2;
+                const uint16_t pcm = 1, ch = 1, align = 2, bps = 16;
+                out.write("RIFF", 4);
+                out.write(reinterpret_cast<const char*>(&riffSize), 4);
+                out.write("WAVEfmt ", 8);
+                out.write(reinterpret_cast<const char*>(&fmtSize), 4);
+                out.write(reinterpret_cast<const char*>(&pcm), 2);
+                out.write(reinterpret_cast<const char*>(&ch), 2);
+                out.write(reinterpret_cast<const char*>(&sr), 4);
+                out.write(reinterpret_cast<const char*>(&byteRate), 4);
+                out.write(reinterpret_cast<const char*>(&align), 2);
+                out.write(reinterpret_cast<const char*>(&bps), 2);
+                out.write("data", 4);
+                out.write(reinterpret_cast<const char*>(&dataBytes), 4);
+                std::vector<int16_t> samples(frames, 8000);
+                out.write(reinterpret_cast<const char*>(samples.data()),
+                          std::streamsize(samples.size() * sizeof(int16_t)));
+            }
+            const auto savedSession = s;
+            const double expectedSec = tracks.seconds(560.f);
+            tracks.dropFilesAt(560.f, 235.f, {dropWav.string()});
+            for (int w = 0; w < 200 && tracks.job.valid(); ++w) {
+                tracks.poll();
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            check(!tracks.job.valid() && !s.demo && s.tracks.size() == 1 &&
+                      s.tracks[0].clips.size() == 1 &&
+                      std::abs(s.tracks[0].clips[0].start - expectedSec) < 0.01,
+                  "Studio One drop places audio clip at exact timeline drop timestamp");
+            std::error_code ec;
+            fs::remove(dropWav, ec);
+            s = savedSession;
+            tracks.resetView();
+            repaint(tracks);
+        }
         click(tracks.panel, A::Fit);
         s.setLoop(0, s.duration());
         repaint(tracks);
@@ -1192,10 +2255,92 @@ struct Desk : visage::ApplicationWindow {
         repaint(tracks);
         tracks.keyPress(visage::KeyEvent(Key::L, visage::kModifierShift, true));
         check(std::abs(tracks.offset - s.loopIn) < .001 &&
-                  std::abs(s.duration() / tracks.zoom - (s.loopOut - s.loopIn)) < .001,
+                  std::abs(tracks.timelineLength() / tracks.zoom - (s.loopOut - s.loopIn)) < .001,
               "Zoom to loop");
         click(tracks.panel, A::Fit);
         repaint(tracks);
+        // Waveform Zoom vertical slider popover (0% bottom -> 300% top, double-click resets to 0%).
+        {
+            click(tracks.panel, A::WaveZoom);
+            repaint(tracks);
+            check(tracks.popup.action == A::WaveZoom, "Waveform zoom button opens vertical slider");
+            Mouse wzDrag;
+            wzDrag.button_id = visage::kMouseButtonLeft;
+            wzDrag.position = {tracks.waveZoomSliderRect.x + tracks.waveZoomSliderRect.w * .5f,
+                               tracks.waveZoomSliderRect.y + 6.f};
+            tracks.mouseDown(wzDrag);
+            tracks.mouseUp(wzDrag);
+            repaint(tracks);
+            check(tracks.waveformZoom > 0.98f && tracks.waveformZoomScale() > 3.9f,
+                  "Waveform zoom top sets 300% vertical stretch");
+            shot(tracks, "tracks-wavezoom");
+            wzDrag.repeat_click_count = 2;
+            tracks.mouseDown(wzDrag);
+            tracks.mouseUp(wzDrag);
+            check(tracks.waveformZoom == 0.f && tracks.waveformZoomScale() == 1.f,
+                  "Double-clicking waveform zoom slider resets to 0%");
+            tracks.keyPress(visage::KeyEvent(Key::Escape, 0, true));
+            repaint(tracks);
+        }
+        // Moving full-length clip freely right past previous arrangement end + cross-track clip drag indication.
+        {
+            const auto savedClips0 = s.tracks[0].clips;
+            const auto savedClips1 = s.tracks[1].clips;
+            auto findClip = [&](int trIdx, int clIdx) {
+                auto it = std::find_if(tracks.panel.zones.begin(), tracks.panel.zones.end(),
+                                       [&](const auto& z) {
+                                           return z.action == A::Move && z.index == trIdx &&
+                                                  z.clip == clIdx;
+                                       });
+                check(it != tracks.panel.zones.end(), "Clip hit zone present");
+                return it->box;
+            };
+            // Move Drums full-length clip (0..120s) right past 120s!
+            const double prevDur = s.duration();
+            Rect c0 = findClip(0, 0);
+            Mouse mv;
+            mv.button_id = visage::kMouseButtonLeft;
+            mv.position = {c0.x + c0.w * .5f, c0.y + c0.h * .5f};
+            tracks.mouseDown(mv);
+            mv.position.x += 60.f;
+            tracks.mouseDrag(mv);
+            tracks.mouseUp(mv);
+            check(s.tracks[0].clips[0].start > 1.0 && s.duration() > prevDur + 1.0,
+                  "Full-length clip moves freely right past original arrangement end");
+            s.tracks[0].clips = savedClips0;
+            repaint(tracks);
+
+            // Drag Bass clip 1 vertically onto Drums lane (past 120s) to test cross-track visual indicator.
+            Rect c1 = findClip(1, 1);
+            mv.position = {c1.x + c1.w * .5f, c1.y + c1.h * .5f};
+            tracks.mouseDown(mv);
+            mv.position.x += 180.f;
+            mv.position.y -= tracks.laneHeight;
+            tracks.mouseDrag(mv);
+            repaint(tracks);
+            check(tracks.dragClipTargetTrack == 0, "Cross-track clip drag highlights destination lane");
+            shot(tracks, "tracks-clip-drag");
+            tracks.mouseUp(mv);
+            s.tracks[0].clips = savedClips0;
+            s.tracks[1].clips = savedClips1;
+            repaint(tracks);
+        }
+        {
+            bool timelineFired = false;
+            bool timelineSeek = false;
+            auto savedTransportCb = shell.onTransportChanged;
+            shell.onTransportChanged = [&](bool playing, double seekSec, bool doSeek) {
+                timelineFired = true;
+                timelineSeek = doSeek;
+                if (savedTransportCb)
+                    savedTransportCb(playing, seekSec, doSeek);
+            };
+            click(tracks.panel, A::Timeline);
+            shell.onTransportChanged = std::move(savedTransportCb);
+            check(timelineFired && timelineSeek,
+                  "Clicking Tracks timeline ruler fires onTransportChanged(true)");
+            repaint(tracks);
+        }
         Mouse drag;
         drag.button_id = visage::kMouseButtonLeft;
         drag.position = {520, 130};
@@ -1234,10 +2379,109 @@ struct Desk : visage::ApplicationWindow {
                 tracks.mouseUp(e);
                 repaint(tracks);
             };
-            s.tracks[0].mute = false;
-            s.tracks[1].solo = false;
+            s.setAllOn(true);
             s.bars = true;
             repaint(tracks);
+            // Vertical drag-to-reorder tracks (Drums 0 -> 2, then back 2 -> 0) preserving TrackId.
+            {
+                const TrackId orig0 = s.tracks[0].id;
+                auto findName = [&](int idx) {
+                    auto it = std::find_if(tracks.panel.zones.begin(), tracks.panel.zones.end(),
+                                           [&](const auto& z) { return z.action == A::Name && z.index == idx; });
+                    check(it != tracks.panel.zones.end(), "Visible track name for reorder");
+                    return it->box;
+                };
+                Rect b0 = findName(0), b2 = findName(2);
+                Mouse re;
+                re.button_id = visage::kMouseButtonLeft;
+                re.position = {b0.x + 12, b0.y + 10};
+                tracks.mouseDown(re);
+                re.position.y = b2.y + tracks.laneHeight * 0.7f;
+                tracks.mouseDrag(re);
+                tracks.mouseUp(re);
+                repaint(tracks);
+                check(s.tracks[2].id == orig0, "Vertical drag reorders tracks preserving TrackId");
+                // Reorder back to original position 0.
+                b2 = findName(2);
+                b0 = findName(0);
+                re.position = {b2.x + 12, b2.y + 10};
+                tracks.mouseDown(re);
+                re.position.y = b0.y - tracks.laneHeight * 0.25f;
+                tracks.mouseDrag(re);
+                tracks.mouseUp(re);
+                repaint(tracks);
+                check(s.tracks[0].id == orig0, "Vertical drag restores track order");
+            }
+            // Multi-select tracks 0..3 via Shift+Click and batch-edit Source Properties to Condenser Mic.
+            {
+                auto findName = [&](int idx) {
+                    auto it = std::find_if(tracks.panel.zones.begin(), tracks.panel.zones.end(),
+                                           [&](const auto& z) { return z.action == A::Name && z.index == idx; });
+                    check(it != tracks.panel.zones.end(), "Visible track name for multi-select");
+                    return it->box;
+                };
+                Mouse sel;
+                sel.button_id = visage::kMouseButtonLeft;
+                Rect r0 = findName(0), r3 = findName(3);
+                sel.position = {r0.x + 12, r0.y + 10};
+                tracks.mouseDown(sel);
+                tracks.mouseUp(sel);
+                sel.modifiers = visage::kModifierShift;
+                sel.position = {r3.x + 12, r3.y + 10};
+                tracks.mouseDown(sel);
+                tracks.mouseUp(sel);
+                repaint(tracks);
+                check(tracks.selectedTracks.size() == 4, "Shift+Click selects 4 tracks");
+                // Right-click track 1 (keeps all 4 selected) -> Source properties...
+                Mouse ctx;
+                ctx.button_id = visage::kMouseButtonRight;
+                ctx.position = {r0.x + 20, r0.y + 10};
+                tracks.mouseDown(ctx);
+                tracks.mouseUp(ctx);
+                repaint(tracks);
+                click(tracks.panel, A::SourceProps);
+                repaint(tracks);
+                check(tracks.sourceOverlay == ui::Tracks::SourceOverlay::Properties &&
+                          tracks.sourceTargets.size() == 5,
+                      "Batch Source Properties opens for all 4 tracks (5 channels incl. stereo Keys)");
+                shot(tracks, "tracks-batch-props");
+                auto condBtn = std::find_if(tracks.sourceControls.begin(), tracks.sourceControls.end(),
+                                            [](const auto& ctrl) {
+                                                return ctrl.field == ui::Stage::Field::Preset &&
+                                                       ctrl.value == 1;
+                                            });
+                check(condBtn != tracks.sourceControls.end(), "Condenser preset button in Tracks popup");
+                Mouse pickCond;
+                pickCond.button_id = visage::kMouseButtonLeft;
+                pickCond.position = {condBtn->box.x + condBtn->box.w * .5f,
+                                     condBtn->box.y + condBtn->box.h * .5f};
+                tracks.mouseDown(pickCond);
+                tracks.mouseUp(pickCond);
+                repaint(tracks);
+                for (SourceId sid : tracks.sourceTargets) {
+                    const auto& pr = stage.registry.sources.at(sid).properties;
+                    check(pr.condenser && pr.requiresPhantom && pr.connector == Connector::Xlr,
+                          "One-click batch Condenser Mic updates all selected tracks & stereo sides");
+                }
+                // Restore balanced line preset for remaining checks and close overlay.
+                auto lineBtn = std::find_if(tracks.sourceControls.begin(), tracks.sourceControls.end(),
+                                            [](const auto& ctrl) {
+                                                return ctrl.field == ui::Stage::Field::Preset &&
+                                                       ctrl.value == 2;
+                                            });
+                check(lineBtn != tracks.sourceControls.end(), "Balanced line preset button");
+                pickCond.position = {lineBtn->box.x + lineBtn->box.w * .5f,
+                                     lineBtn->box.y + lineBtn->box.h * .5f};
+                tracks.mouseDown(pickCond);
+                tracks.mouseUp(pickCond);
+                tracks.keyPress(visage::KeyEvent(Key::Escape, 0, true));
+                repaint(tracks);
+                check(tracks.sourceOverlay == ui::Tracks::SourceOverlay::None,
+                      "Escape closes Tracks Source Properties overlay");
+                tracks.selectedTracks.clear();
+                tracks.selected = -1;
+                repaint(tracks);
+            }
             headerClick(0, true);
             shot(tracks, "track-menu");
             click(tracks.panel, A::Color, 7);
@@ -1296,7 +2540,8 @@ struct Desk : visage::ApplicationWindow {
             check(stage.popup == ui::Stage::Popup::Properties, "Source properties");
             field(Field::Preset, 1);
             check(registry.at(first).properties.condenser &&
-                      registry.at(first).properties.connector == Connector::Xlr,
+                      registry.at(first).properties.connector == Connector::Xlr &&
+                      registry.at(first).properties.requiresPhantom,
                   "Condenser preset");
             shot(*this, "properties");
             field(Field::Pick);
@@ -1309,15 +2554,42 @@ struct Desk : visage::ApplicationWindow {
             field(Field::IconChoice, 0);
             check(registry.at(first).illustration() == Icon::Condenser, "Restore automatic icon");
             field(Field::Mic, 0);
+            check(!registry.at(first).properties.requiresPhantom, "Dynamic mic clears +48V requirement");
             field(Field::Signal, 3);
             field(Field::Connector, 2);
+            field(Field::Phantom, 1);
+            check(registry.at(first).properties.requiresPhantom, "Manual +48V toggle for custom source");
+            field(Field::Phantom, 0);
             field(Field::Level);
             field(Field::Step, 1);
             auto& props = registry.at(first).properties;
-            check(!props.balanced && !props.condenser && props.signal == Signal::Custom &&
-                      props.dbu == -27,
+            check(!props.balanced && !props.condenser && !props.requiresPhantom &&
+                      props.signal == Signal::Custom && props.dbu == -27,
                   "Individual source settings");
+            // Change playback source color from Source Cloud -> linked Track color updates automatically.
+            field(Field::ColorChoice, 4);
+            check(s.tracks[0].color == 4 && registry.at(first).color == 4,
+                  "Changing playback source color from Source Cloud updates linked track color");
+            field(Field::ColorChoice, 7);
             field(Field::Close);
+            // Hide & disable a live source, verify Hidden (1) drawer appears and restores it cleanly.
+            {
+                SourceId liveHide{0, 2};
+                gesture(pos(liveHide), true);
+                check(stage.popup == ui::Stage::Popup::Properties, "Open live source properties");
+                field(Field::HideSource);
+                check(stage.registry.sources.at(liveHide).hidden && stage.registry.hiddenCount() == 1 &&
+                          !layout.positions.contains(liveHide),
+                      "Hide & disable removes source from cloud and increments hiddenCount");
+                auto hBtn = screen(layout.cloud.x + layout.cloud.w - 150.f, layout.cloud.y + 12.f);
+                gesture(hBtn);
+                check(stage.popup == ui::Stage::Popup::Hidden, "Hidden (N) button opens hidden drawer");
+                shot(*this, "cloud-hidden-drawer");
+                field(Field::ShowSource, 0);
+                check(!stage.registry.sources.at(liveHide).hidden && stage.registry.hiddenCount() == 0 &&
+                          layout.positions.contains(liveHide),
+                      "Show button in Hidden drawer restores source to Source Cloud");
+            }
             float oldX = layout.positions.at(first).x;
             gesture(pos(first), false, 440, 0);
             check(std::abs(layout.positions.at(first).x - oldX - 440) < .01f,
@@ -1398,6 +2670,27 @@ struct Desk : visage::ApplicationWindow {
             gesture(pos(one));
             gesture({40, 250});
             check(!stage.bay.cables.contains(one), "Click away disconnects");
+            {
+                auto& pTwo = stage.registry.sources.at(two).properties;
+                pTwo = presets[4];
+                pTwo.connector = Connector::Xlr;
+                pTwo.balanced = true;
+                pTwo.requiresPhantom = true;
+                controls["ch2.mic"] = 1;
+                controls["ch2.phantom"] = 0;
+                stage.mouse = pos(two);
+                hoverUntil = now() + 3;
+                repaint(*this);
+                check(stage.trace.find("+48V off") != string::npos,
+                      "Trace warns when requiresPhantom has +48V off");
+                pTwo.balanced = false;
+                repaint(*this);
+                check(stage.trace.find("+48V needs balanced XLR") != string::npos,
+                      "Trace warns when requiresPhantom is unbalanced");
+                pTwo = presets[0];
+                stage.mouse = {-1, -1};
+                hoverUntil = 0;
+            }
             auto options = [&] {
                 auto tab = WorkspaceLayout::optionsTab(board.w, board.h);
                 gesture(screen(layout.desk.x + tab.x + tab.w / 2, layout.desk.y + tab.y + tab.h / 2));
@@ -1406,6 +2699,26 @@ struct Desk : visage::ApplicationWindow {
             noticeUntil = tipUntil = 0;
             options();
             shot(*this, "options");
+            field(Field::Group, 2 * int(GroupSet::InheritNames));
+            check(paint.names.at("ch2") == "Live 2" && !paint.names.contains("ch3"),
+                  "Inherit source names populates patched scribble strips and leaves unpatched unchanged");
+            {
+                // Capture a zoomed scribble-strip view showing 2-line wrapping, FOH abbreviation, and stereo merge.
+                auto savedNames = paint.names;
+                paint.names["ch1"] = formatScribbleStripName("Acoustic Guitar");
+                paint.names["ch2"] = formatScribbleStripName("Background Vocals 1");
+                paint.names["ch3"] = formatScribbleStripName("Keys");
+                paint.names["ch4"] = formatScribbleStripName("Overhead Left Condenser");
+                auto savedCam = cam;
+                cam.frame({layout.desk.x - 4, layout.desk.y + board.bed - 26, board.pitch * 4.5f, 84},
+                          float(width()), float(height()));
+                target = cam;
+                shot(*this, "scribble-2line-closeup");
+                cam = target = savedCam;
+                paint.names = std::move(savedNames);
+            }
+            shot(*this, "inherit-names");
+            options();
             field(Field::Set, 1);
             shot(*this, "levels");
             field(Field::Group, int(GroupSet::Inputs) * 2 + 1);
@@ -1428,6 +2741,18 @@ struct Desk : visage::ApplicationWindow {
             gesture(screen(r.x + 2, r.y + 28), false, 158, 50);
             check(stage.selection.size() == 2, "Marquee select two sources");
             auto second = *stage.selection.rbegin();
+            // Batch-edit selected sources in Source Cloud via right-click.
+            gesture(pos(first), true);
+            check(stage.popup == ui::Stage::Popup::Properties && stage.propertyTargets.size() == 2,
+                  "Source Cloud multi-select right-click opens batch Source Properties");
+            shot(*this, "cloud-batch-props");
+            field(Field::Preset, 1);
+            check(registry.at(first).properties.condenser && registry.at(second).properties.condenser &&
+                      registry.at(first).properties.requiresPhantom &&
+                      registry.at(second).properties.requiresPhantom,
+                  "Source Cloud batch edit applies Condenser mic to all selected sources at once");
+            field(Field::Preset, 2);
+            field(Field::Close);
             auto otherX = layout.positions.at(second).x;
             auto dragOrigin = layout.positions.at(first);
             gesture(pos(first), false, 14, 0);
@@ -1459,6 +2784,240 @@ struct Desk : visage::ApplicationWindow {
             check(layout.positions.at(left).x == beforeX &&
                       layout.positions.at(right).x > beforeX + 100 && registry.size() == 13,
                   "Independent stereo track connectors");
+            {
+                auto modClick = [&](Point pt, int mods, int repeats = 1, bool right = false) {
+                    Mouse e;
+                    e.position = pt;
+                    e.button_id = right ? visage::kMouseButtonRight : visage::kMouseButtonLeft;
+                    e.modifiers = mods;
+                    e.repeat_click_count = repeats;
+                    mouseDown(e);
+                    mouseUp(e);
+                    repaint(*this);
+                };
+                preset(5, true);
+                repaint(*this);
+                check(audition == AuditionTarget{AuditionBus::Main, AuditionLegs::Stereo} &&
+                          paint.audition == audition,
+                      "Default audition is MAIN L/R");
+                modClick(jack("phones.jack"), visage::kModifierRegCtrl, 1);
+                check(audition == AuditionTarget{AuditionBus::Phones, AuditionLegs::Stereo} &&
+                          notice == "Auditioning PHONES",
+                      "Ctrl+Click selects PHONES");
+                modClick(jack("phones.jack"), visage::kModifierRegCtrl, 2);
+                check(audition == AuditionTarget{AuditionBus::None, AuditionLegs::Stereo} &&
+                          notice == "Auditioning off",
+                      "Double-Click on non-stereo PHONES toggles off without mono leg");
+                cam.frame({layout.desk.x + board.master - 8, layout.desk.y - 8,
+                           board.w - board.master + 95, 118},
+                          float(width()), float(height()));
+                target = cam;
+                repaint(*this);
+                modClick(jack("main.l"), visage::kModifierRegCtrl, 1);
+                check(audition == AuditionTarget{AuditionBus::Main, AuditionLegs::Stereo} &&
+                          notice == "Auditioning MAIN L/R",
+                      "Ctrl+Click selects MAIN L/R");
+                Mouse mv;
+                mv.position = jack("main.l");
+                mouseMove(mv);
+                check(tip.find("MAIN L") != string::npos &&
+                          tip.find("Ctrl+Click to audition") != string::npos &&
+                          tip.find("Ctrl+Double-Click for mono leg") != string::npos,
+                      "Output socket hover tip");
+                modClick(jack("main.l"), visage::kModifierRegCtrl, 1);
+                check(audition == AuditionTarget{AuditionBus::None, AuditionLegs::Stereo} &&
+                          paint.audition == audition && notice == "Auditioning off",
+                      "Ctrl+Click toggles active audition off");
+                modClick(jack("subA.l"), visage::kModifierRegCtrl, 1);
+                check(audition == AuditionTarget{AuditionBus::SubA, AuditionLegs::Stereo} &&
+                          paint.audition == audition && notice == "Auditioning SUB 1-2",
+                      "Ctrl+Click selects stereo subgroup pair");
+                modClick(jack("main.r"), visage::kModifierRegCtrl, 2);
+                check(audition == AuditionTarget{AuditionBus::Main, AuditionLegs::RightOnly} &&
+                          paint.audition == audition && notice == "Auditioning MAIN R (Mono)",
+                      "Ctrl+Double-Click selects right mono leg");
+                modClick(jack("main.l"), visage::kModifierRegCtrl, 1);
+                noticeUntil = tipUntil = 0;
+                modClick(jack("main.r"), 0, 1, true);
+                check(stage.popup == ui::Stage::Popup::Audition && stage.auditionSocket == "main.r",
+                      "Right-click opens output audition menu");
+                shot(*this, "audition-menu");
+                shot(*this, "audition-jacks");
+                field(Field::AuditionChoice, 1);
+                check(audition == AuditionTarget{AuditionBus::Main, AuditionLegs::LeftOnly} &&
+                          stage.popup == ui::Stage::Popup::None &&
+                          notice == "Auditioning MAIN L (Mono)",
+                      "Audition menu selects left mono leg");
+                modClick(jack("aux4.out"), 0, 1, true);
+                check(stage.popup == ui::Stage::Popup::Audition, "Open non-stereo audition menu");
+                field(Field::AuditionChoice, 0);
+                check(audition == AuditionTarget{AuditionBus::Aux4, AuditionLegs::Stereo} &&
+                          notice == "Auditioning AUX 4",
+                      "Audition menu selects AUX 4");
+                keyPress(visage::KeyEvent(Key::F2, 0, true));
+                choose("aux-");
+                choose("aux-");
+                choose("accept");
+                check(audition == AuditionTarget{AuditionBus::Main, AuditionLegs::Stereo} &&
+                          paint.audition == audition,
+                      "Topology change reconciles removed audition bus");
+                keyPress(visage::KeyEvent(Key::F2, 0, true));
+                choose("aux+");
+                choose("aux+");
+                choose("accept");
+                setAudition({AuditionBus::Main, AuditionLegs::Stereo});
+                noticeUntil = tipUntil = 0;
+            }
+            {
+                preset(5, true);
+                repaint(*this);
+                auto assertTransportLayout = [&](const string& tag) {
+                    check(shell.meterRect.w > 120.f && shell.outButtonRect.w > 0,
+                          tag + ": Unified meter and output button bounds present");
+                    check(std::none_of(shell.panel.zones.begin(), shell.panel.zones.end(),
+                                       [](const auto& z) { return z.action == A::Seek; }),
+                          tag + ": No track seeker in transport bar");
+                    check(shell.barRect.x >= 0 && shell.barRect.x + shell.barRect.w <= width(),
+                          tag + ": Transport bar fits window");
+                    auto findZone = [&](A act) -> const ui::Hit* {
+                        for (const auto& z : shell.panel.zones)
+                            if (z.action == act)
+                                return &z;
+                        return nullptr;
+                    };
+                    const auto* tracksBtn = findZone(A::Tracks);
+                    const auto* collapseBtn = findZone(A::Collapse);
+                    const auto* stopBtn = findZone(A::Stop);
+                    const auto* outBtn = findZone(A::OutputPopup);
+                    check(tracksBtn && collapseBtn && stopBtn && outBtn,
+                          tag + ": Transport controls present");
+                    check(stopBtn->box.x + stopBtn->box.w <= shell.displayRect.x &&
+                              shell.displayRect.x + shell.displayRect.w <= outBtn->box.x &&
+                              outBtn->box.x + outBtn->box.w <= tracksBtn->box.x &&
+                              tracksBtn->box.x + tracksBtn->box.w <= collapseBtn->box.x &&
+                              collapseBtn->box.x + collapseBtn->box.w <= width(),
+                          tag + ": Display, Output button, Tracks, and Collapse non-overlapping");
+                };
+                assertTransportLayout("1080p");
+                shell.phase = 1.25;
+                shell.outPeakL = 0.90f;
+                shell.outPeakR = 0.56f;
+                shell.limiting = true;
+                shell.limHoldUntil = shell.phase + 0.15;
+                shell.clipped = true;
+                click(shell.panel, A::OutputPopup);
+                repaint(*this);
+                check(shell.outputPopupOpen && shell.outputPopupRect.w > 0 &&
+                          shell.outSliderRect.w > 0,
+                      "Output volume button opens volume popover");
+                shot(*this, "transport-output");
+                click(shell.panel, A::OutputVolume, -1, 88.f);
+                repaint(*this);
+                check(shell.outGainDb > 0.f && audioSettings.outputGainDb == shell.outGainDb,
+                      "Output volume popover drag increases gain");
+                click(shell.panel, A::OutputVolume, -1, -48.f);
+                repaint(*this);
+                check(shell.outGainDb < 0.f && audioSettings.outputGainDb == shell.outGainDb,
+                      "Output volume popover drag decreases gain");
+                {
+                    auto sliderBox = shell.outSliderRect;
+                    Mouse dbl;
+                    dbl.button_id = visage::kMouseButtonLeft;
+                    dbl.repeat_click_count = 2;
+                    dbl.position = {sliderBox.x + sliderBox.w * 0.5f,
+                                    sliderBox.y + sliderBox.h * 0.5f};
+                    mouseDown(dbl);
+                    mouseUp(dbl);
+                    repaint(*this);
+                }
+                check(std::abs(shell.outGainDb) < 0.001f && audioSettings.outputGainDb == 0.f,
+                      "Output volume double-click resets to 0 dB");
+                click(shell.panel, A::ToggleLimiter);
+                repaint(*this);
+                check(!shell.limiterEnabled && !audioSettings.limiterEnabled &&
+                          !shell.isLimitingActive(),
+                      "Output popover toggles limiter off");
+                click(shell.panel, A::ToggleLimiter);
+                repaint(*this);
+                check(shell.limiterEnabled && audioSettings.limiterEnabled &&
+                          !shell.isLimitingActive(),
+                      "Output popover toggles limiter back on");
+                click(shell.panel, A::ClearClip);
+                repaint(*this);
+                check(!shell.clipped, "Output popover clears clipped");
+                click(shell.panel, A::OutputPopup);
+                repaint(*this);
+                check(!shell.outputPopupOpen, "Clicking output button again closes popover");
+                shell.clipped = true;
+                repaint(*this);
+                click(shell.panel, A::ClearClip);
+                repaint(*this);
+                check(!shell.clipped, "Clicking CLIP LED on unified meter clears clipped");
+                {
+                    Mouse rc;
+                    rc.button_id = visage::kMouseButtonRight;
+                    rc.position = {shell.meterRect.x + shell.meterRect.w * 0.5f,
+                                   shell.meterRect.y + shell.meterRect.h * 0.5f};
+                    mouseDown(rc);
+                    mouseUp(rc);
+                    repaint(*this);
+                }
+                check(shell.outputPopupOpen, "Right-clicking unified meter opens output popover");
+                click(shell.panel, A::OutputVolume, -1, 88.f);
+                repaint(*this);
+                check(shell.outGainDb > 0.f, "Adjust output gain before menu reset");
+                click(shell.panel, A::ResetOutputVolume);
+                repaint(*this);
+                check(std::abs(shell.outGainDb) < 0.001f, "Output popover resets volume to 0 dB");
+                click(shell.panel, A::AudioSettings);
+                repaint(*this);
+                check(showAudioSettings && !shell.outputPopupOpen,
+                      "Output popover opens Audio Settings modal");
+                shot(*this, "audio-settings");
+                auto clickModalBtn = [&](const string& id) {
+                    auto it = std::find_if(buttons.rbegin(), buttons.rend(),
+                                           [&](const auto& pair) { return pair.second == id; });
+                    if (it == buttons.rend())
+                        throw std::runtime_error("Missing Audio Settings button " + id);
+                    Mouse e;
+                    e.button_id = visage::kMouseButtonLeft;
+                    e.position = {it->first.x + it->first.w * 0.5f, it->first.y + it->first.h * 0.5f};
+                    mouseDown(e);
+                    mouseUp(e);
+                    repaint(*this);
+                };
+                clickModalBtn("audio:open:buf");
+                check(audioDropdown == AudioDropdown::Buffer, "Buffer dropdown opens");
+                clickModalBtn("audio:buf:512");
+                check(audioSettings.bufferSize == 512 && audioDropdown == AudioDropdown::None,
+                      "Audio Settings changes buffer size via dropdown");
+                clickModalBtn("audio:open:rate");
+                check(audioDropdown == AudioDropdown::Rate, "Sample rate dropdown opens");
+                clickModalBtn("audio:rate:44100");
+                check(audioSettings.sampleRate == 44100 && shell.audioSampleRate == 44100,
+                      "Audio Settings changes sample rate via dropdown");
+                clickModalBtn("audio:open:rate");
+                clickModalBtn("audio:rate:48000");
+                clickModalBtn("audio:testtone");
+                check(audioEngine.testToneEnabled(), "Test Audio Play starts test tone");
+                clickModalBtn("audio:limiter");
+                check(!audioSettings.limiterEnabled && !shell.limiterEnabled,
+                      "Audio Settings toggles Safety Limiter");
+                clickModalBtn("audio:limiter");
+                clickModalBtn("audio:open:buf");
+                clickModalBtn("audio:buf:256");
+                keyPress(visage::KeyEvent(Key::Escape, 0, true));
+                repaint(*this);
+                check(!showAudioSettings && !audioEngine.testToneEnabled(),
+                      "Escape closes Audio Settings modal and stops Test Audio");
+                check(!audioEngine.status().running,
+                      "Headless review never opens OS audio device");
+                shell.outPeakL = shell.outPeakR = 0.f;
+                shell.limiting = false;
+                shell.limHoldUntil = 0;
+                shell.clipped = false;
+                noticeUntil = tipUntil = 0;
+            }
             for (int j = 0; j < stage.live && j < int(board.strips.size()); ++j)
                 stage.bay.connect({{0, unsigned(j)}, board.strips[j].id + ".xlr"}, stage.registry, board,
                                   true);
@@ -1476,7 +3035,48 @@ struct Desk : visage::ApplicationWindow {
             fixedTime = true;
             setWindowless(720, 520);
             preset(5, true);
+            shell.outPeakL = 0.85f;
+            shell.outPeakR = 0.45f;
+            shell.limiting = true;
+            shell.limHoldUntil = 9999.0;
+            shell.clipped = true;
             repaint(*this);
+            check(shell.meterRect.w > 120.f && shell.outButtonRect.w > 0 &&
+                      shell.barRect.x >= 0 && shell.barRect.x + shell.barRect.w <= width(),
+                  "Unified transport fits minimum window");
+            {
+                auto findZone = [&](A act) -> const ui::Hit* {
+                    for (const auto& z : shell.panel.zones)
+                        if (z.action == act)
+                            return &z;
+                    return nullptr;
+                };
+                const auto* tracksBtn = findZone(A::Tracks);
+                const auto* collapseBtn = findZone(A::Collapse);
+                const auto* stopBtn = findZone(A::Stop);
+                const auto* outBtn = findZone(A::OutputPopup);
+                check(tracksBtn && collapseBtn && stopBtn && outBtn &&
+                          stopBtn->box.x + stopBtn->box.w <= shell.displayRect.x &&
+                          shell.displayRect.x + shell.displayRect.w <= outBtn->box.x &&
+                          outBtn->box.x + outBtn->box.w <= tracksBtn->box.x &&
+                          tracksBtn->box.x + tracksBtn->box.w <= collapseBtn->box.x &&
+                          collapseBtn->box.x + collapseBtn->box.w <= width(),
+                      "Transport controls non-overlapping at 720x520");
+            }
+            shot(*this, "small-transport");
+            command({{}, A::AudioSettings});
+            repaint(*this);
+            for (const auto& [box, _] : buttons)
+                check(box.x >= 0 && box.x + box.w <= width() && box.y >= 34 &&
+                          box.y + box.h <= height(),
+                      "Audio Settings buttons fit minimum window");
+            keyPress(visage::KeyEvent(Key::Escape, 0, true));
+            repaint(*this);
+            check(!showAudioSettings, "Escape closes Audio Settings at 720x520");
+            shell.outPeakL = shell.outPeakR = 0.f;
+            shell.limiting = false;
+            shell.limHoldUntil = 0;
+            shell.clipped = false;
             options();
             field(Field::Set, 1);
             check(stage.menu.y >= 34 && stage.menu.x >= 0 && stage.menu.y + stage.menu.h <= height() &&
@@ -1909,6 +3509,7 @@ struct Desk : visage::ApplicationWindow {
 } // namespace lab
 int main(int argc, char** argv) {
     using namespace lab;
+    platform::ComStaGuard comGuard;
     auto bin = fs::absolute(argv[0]).parent_path();
     try {
         auto data = bin / "studio";

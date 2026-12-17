@@ -324,6 +324,20 @@ void checkPhysicalLayout(Spec spec, Theme theme) {
                     check(mainOutputs == 2 &&
                               outputs == int(spec.groups.size()) * 2 + aux + 1 + 2 + 2 + 1,
                           "Output count");
+                    auto hasSocket = [&](const string& id) {
+                        return std::any_of(board.items.begin(), board.items.end(), [&](const Item& item) {
+                            return item.type == Part::Socket && item.id == id;
+                        });
+                    };
+                    for (const auto& group : spec.groups)
+                        check(hasSocket("sub" + group + ".l") && hasSocket("sub" + group + ".r"),
+                              "Subgroup output socket IDs");
+                    for (int a = 0; a < aux; ++a)
+                        check(hasSocket(auxName(a) + ".out"), "Aux output socket ID");
+                    check(!hasSocket(auxName(aux) + ".out") && hasSocket("fx.out") &&
+                              hasSocket("main.l") && hasSocket("main.r") && hasSocket("room.l") &&
+                              hasSocket("room.r") && hasSocket("phones.jack"),
+                          "Master and monitor output socket IDs");
                     for (int index = 0; index <= aux; ++index) {
                         auto id = index == aux ? string("fx") : auxName(index);
                         float y = board.firstSend + index * theme.row;
@@ -378,12 +392,13 @@ void checkTimeline(const Spec& spec, const Layout& board) {
     reg.sources.at(l).icon = Icon::Ribbon;
     check(reg.sources.at(l).properties.signal == Signal::Line && reg.levels(s, 1) == activity,
           "Visual only icon");
-    s.tracks[3].mute = true;
-    check(reg.levels(s, 1).at(l) == 0 && reg.levels(s, 1).at(r) == 0, "Mute both sides");
-    s.tracks[3].mute = false;
-    s.tracks[0].solo = true;
-    check(reg.levels(s, 1).at(r) == 0, "Playback solo");
-    s.tracks[0].solo = false;
+    s.tracks[3].on = false;
+    check(reg.levels(s, 1).at(l) == 0 && reg.levels(s, 1).at(r) == 0, "Track OFF silences both sides");
+    s.tracks[3].on = true;
+    s.soloOn({0});
+    check(s.tracks[0].on && !s.tracks[3].on && reg.levels(s, 1).at(r) == 0, "Track Solo On");
+    s.setAllOn(true);
+    check(s.tracks[3].on && reg.levels(s, 1).at(r) > 0, "All On restores playback");
     s.playing = false;
     s.cursor = 0;
     check(sourceSegments(0) == 0, "Unlit source");
@@ -426,7 +441,7 @@ void checkTimeline(const Spec& spec, const Layout& board) {
     check(!s.playing && s.cursor == s.duration(), "Transport end");
     s.play();
     check(s.cursor == 0 && s.playing, "Restart at end");
-    s.tracks[0].solo = true;
+    s.soloOn({0});
     SourceRegistry sources;
     sources.sync(s, 4);
     PatchBay bay;
@@ -442,8 +457,8 @@ void checkTimeline(const Spec& spec, const Layout& board) {
     check(initial > 0 && lamp("ch1.sig") == 0, "Patch playback");
     s.tracks[0].gain = -6;
     check(std::abs(lamp("ch2.sig") / initial - .501187f) < .0001f, "Track level");
-    s.tracks[0].mute = true;
-    check(lamp("ch2.sig") == 0, "Track mute");
+    s.tracks[0].on = false;
+    check(lamp("ch2.sig") == 0, "Track OFF silences channel");
     s.playing = false;
     check(!bay.connect({live, "ch1.line"}, sources, board), "Mismatch needs consent");
     check(bay.connect({live, "ch2.xlr"}, sources, board) && lamp("ch2.sig") == 0, "XLR and LINE coexist");
@@ -603,6 +618,162 @@ void checkStage() {
     stage.sync(registry);
     check(pos.size() == 10 && !registry.sync(s, 0), "Live inputs removed and unchanged sync skipped");
 }
+void checkAudioCoreContracts(const Spec& spec, const Layout& board) {
+    std::vector<string> expectedSockets{"main.l", "main.r", "room.l", "room.r", "fx.out", "phones.jack"};
+    for (const auto& group : spec.groups) {
+        expectedSockets.push_back("sub" + group + ".l");
+        expectedSockets.push_back("sub" + group + ".r");
+    }
+    for (int a = 0; a < spec.aux; ++a)
+        expectedSockets.push_back(auxName(a) + ".out");
+
+    for (const auto& outId : expectedSockets) {
+        bool found = std::any_of(board.items.begin(), board.items.end(), [&](const Item& item) {
+            return item.type == Part::Socket && item.id == outId;
+        });
+        check(found, "Missing output socket " + outId);
+        check(isOutputSocket(outId), "Expected output socket " + outId);
+        check(!outputSocketLabel(outId).empty(), "Expected label for " + outId);
+    }
+    check(!isOutputSocket("") && !isOutputSocket("ch1.xlr") && !isOutputSocket("ch1.line") &&
+              !isOutputSocket("aux5.out") && outputSocketLabel("ch1.xlr").empty(),
+          "Non-output socket classification");
+    check(isStereoOutputSocket("main.l") && isStereoOutputSocket("main.r") &&
+              isStereoOutputSocket("room.l") && isStereoOutputSocket("room.r") &&
+              isStereoOutputSocket("subA.l") && isStereoOutputSocket("subA.r") &&
+              isStereoOutputSocket("subB.l") && isStereoOutputSocket("subB.r") &&
+              !isStereoOutputSocket("phones.jack") && !isStereoOutputSocket("aux1.out") &&
+              !isStereoOutputSocket("fx.out") && !isStereoOutputSocket("ch1.xlr"),
+          "Stereo-pair output socket classification");
+
+    Session s = Session::example();
+    SourceRegistry reg;
+    reg.sync(s, 2);
+    PatchBay bay;
+    SourceId live{0, 0};
+    for (const auto& outId : expectedSockets)
+        check(!bay.connect({live, outId}, reg, board, true), "PatchBay rejects output socket " + outId);
+
+    check(auditionFromSocket("main.l", false) == AuditionTarget{AuditionBus::Main, AuditionLegs::Stereo} &&
+              auditionFromSocket("main.l", true) ==
+                  AuditionTarget{AuditionBus::Main, AuditionLegs::LeftOnly} &&
+              auditionFromSocket("main.r", true) ==
+                  AuditionTarget{AuditionBus::Main, AuditionLegs::RightOnly} &&
+              auditionFromSocket("subB.r", true) ==
+                  AuditionTarget{AuditionBus::SubB, AuditionLegs::RightOnly} &&
+              auditionFromSocket("room.l", true) ==
+                  AuditionTarget{AuditionBus::Room, AuditionLegs::LeftOnly} &&
+              auditionFromSocket("phones.jack", true) ==
+                  AuditionTarget{AuditionBus::Phones, AuditionLegs::Stereo} &&
+              auditionFromSocket("aux2.out", false) ==
+                  AuditionTarget{AuditionBus::Aux2, AuditionLegs::Stereo} &&
+              auditionFromSocket("aux2.out", true) ==
+                  AuditionTarget{AuditionBus::Aux2, AuditionLegs::Stereo} &&
+              auditionFromSocket("fx.out", false) ==
+                  AuditionTarget{AuditionBus::Fx, AuditionLegs::Stereo} &&
+              auditionFromSocket("ch1.xlr", false) ==
+                  AuditionTarget{AuditionBus::None, AuditionLegs::Stereo},
+          "auditionFromSocket contracts");
+
+    check(socketMatchesAudition("main.l", {AuditionBus::Main, AuditionLegs::Stereo}) &&
+              socketMatchesAudition("main.r", {AuditionBus::Main, AuditionLegs::Stereo}) &&
+              socketMatchesAudition("main.l", {AuditionBus::Main, AuditionLegs::LeftOnly}) &&
+              !socketMatchesAudition("main.r", {AuditionBus::Main, AuditionLegs::LeftOnly}) &&
+              socketMatchesAudition("main.r", {AuditionBus::Main, AuditionLegs::RightOnly}) &&
+              socketMatchesAudition("phones.jack", {AuditionBus::Phones, AuditionLegs::Stereo}) &&
+              socketMatchesAudition("aux1.out", {AuditionBus::Aux1, AuditionLegs::Stereo}) &&
+              !socketMatchesAudition("main.l", {AuditionBus::None, AuditionLegs::Stereo}) &&
+              !socketMatchesAudition("subA.l", {AuditionBus::Main, AuditionLegs::Stereo}),
+          "socketMatchesAudition contracts");
+
+    Spec specWith2Aux = spec;
+    specWith2Aux.aux = 2;
+    check(reconcileAudition({AuditionBus::Aux4, AuditionLegs::Stereo}, specWith2Aux) ==
+                  AuditionTarget{AuditionBus::Main, AuditionLegs::Stereo} &&
+              reconcileAudition({AuditionBus::Aux3, AuditionLegs::Stereo}, specWith2Aux) ==
+                  AuditionTarget{AuditionBus::Main, AuditionLegs::Stereo} &&
+              reconcileAudition({AuditionBus::Aux2, AuditionLegs::Stereo}, specWith2Aux) ==
+                  AuditionTarget{AuditionBus::Aux2, AuditionLegs::Stereo} &&
+              reconcileAudition({AuditionBus::SubA, AuditionLegs::RightOnly}, specWith2Aux) ==
+                  AuditionTarget{AuditionBus::SubA, AuditionLegs::RightOnly} &&
+              reconcileAudition({AuditionBus::None, AuditionLegs::Stereo}, specWith2Aux) ==
+                  AuditionTarget{AuditionBus::None, AuditionLegs::Stereo},
+          "reconcileAudition contracts");
+
+    check(!presets[0].requiresPhantom && presets[1].requiresPhantom && !presets[2].requiresPhantom &&
+              !presets[3].requiresPhantom && !presets[4].requiresPhantom,
+          "Preset requiresPhantom defaults");
+
+    Properties di{};
+    di.signal = Signal::Instrument;
+    di.connector = Connector::Xlr;
+    di.balanced = true;
+    di.condenser = false;
+    di.dbu = -20;
+    di.requiresPhantom = true;
+    check(!mismatch(di, "ch1.line").empty(), "mismatch warns when requiresPhantom && !mic");
+    di.balanced = false;
+    check(!mismatch(di, "ch1.xlr").empty(), "mismatch warns when requiresPhantom && !balanced");
+    di.balanced = true;
+
+    Properties customDi = di;
+    customDi.signal = Signal::Custom;
+    check(mismatch(customDi, "ch1.xlr").empty(), "Balanced XLR custom phantom source has no mismatch");
+    check(!mismatch(customDi, "ch1.line").empty(), "Custom phantom source warns on LINE");
+    customDi.balanced = false;
+    check(!mismatch(customDi, "ch1.xlr").empty(), "Custom phantom source warns when unbalanced");
+
+    reg.sources.at(live).properties = di;
+    check(bay.connect({live, "ch1.xlr"}, reg, board, true), "Patch phantom DI to XLR");
+    auto controls = board.defaults();
+    controls["ch1.mic"] = 1;
+    controls["ch1.phantom"] = 0;
+    auto levels = reg.levels(s, 1);
+    check(bay.feeds(reg, levels, board, controls).at(0).left == 0, "requiresPhantom silent with +48V off");
+    controls["ch1.phantom"] = 1;
+    check(bay.feeds(reg, levels, board, controls).at(0).left > 0, "requiresPhantom active with +48V on");
+    reg.sources.at(live).properties.balanced = false;
+    check(bay.feeds(reg, levels, board, controls).at(0).left == 0, "requiresPhantom silent when unbalanced");
+    reg.sources.at(live).properties.balanced = true;
+    reg.sources.at(live).properties.connector = Connector::Trs;
+    check(bay.feeds(reg, levels, board, controls).at(0).left == 0,
+          "requiresPhantom silent when connector != XLR");
+    reg.sources.at(live).properties.connector = Connector::Xlr;
+    check(bay.connect({live, "ch1.line"}, reg, board, true), "Patch phantom DI to LINE");
+    controls["ch1.mic"] = 0;
+    check(bay.feeds(reg, levels, board, controls).at(0).left == 0, "requiresPhantom silent when mic == 0");
+
+    auto gainIt = std::find_if(board.items.begin(), board.items.end(),
+                               [](const Item& item) { return item.id == "ch1.gain"; });
+    check(gainIt != board.items.end(), "Missing ch1.gain");
+    Values stateWithMic0 = board.defaults();
+    stateWithMic0["ch1.mic"] = 0.f;
+    Values stateWithMic1 = board.defaults();
+    stateWithMic1["ch1.mic"] = 1.f;
+    check(std::abs(micGainMaxDb - 72.f) < 1e-5f &&
+              std::abs(lineGainUnityPos - (20.f / 72.f)) < 1e-5f &&
+              std::abs(preampGainDb(0.f, true) - 0.f) < 1e-5f &&
+              std::abs(preampGainDb(1.f, true) - 72.f) < 1e-5f &&
+              std::abs(preampGainDb(0.f, false) - (-20.f)) < 1e-5f &&
+              std::abs(preampGainDb(1.f, false) - 52.f) < 1e-5f &&
+              std::abs(preampGainDb(lineGainUnityPos, false) - 0.f) < 1e-4f,
+          "Dual-scale +72 dB MIC / -20..+52 dB LINE preamp calibration");
+    check(readout(*gainIt, lineGainUnityPos, spec, stateWithMic0) == "+0.0 dB" &&
+              readout(*gainIt, 0.0f, spec, stateWithMic0) == "-20.0 dB" &&
+              readout(*gainIt, 1.0f, spec, stateWithMic0) == "+52.0 dB" &&
+              readout(*gainIt, lineGainUnityPos - 0.0001f, spec, stateWithMic0) == "+0.0 dB" &&
+              readout(*gainIt, lineGainUnityPos, spec, stateWithMic1) == "+20.0 dB" &&
+              readout(*gainIt, 0.0f, spec, stateWithMic1) == "+0.0 dB" &&
+              readout(*gainIt, 1.0f, spec, stateWithMic1) == "+72.0 dB" &&
+              readout(*gainIt, lineGainUnityPos, spec, {}) == "+20.0 dB",
+          "Mode-aware dual-scale +72 dB gain readout");
+
+    Clip clip;
+    check(clip.audio == nullptr, "Clip::audio defaults to null");
+    auto payload = std::make_shared<int>(42);
+    clip.audio = payload;
+    check(clip.audio == payload, "Clip::audio attaches opaque payload");
+}
 int main(int argc, char** argv) {
 
     try {
@@ -614,6 +785,7 @@ int main(int argc, char** argv) {
         checkTimeline(spec, compose(spec, k.theme));
         checkStage();
         checkInputAndMonitoring(spec, compose(spec, k.theme));
+        checkAudioCoreContracts(spec, compose(spec, k.theme));
         check(sendGain(0) == 0 && sendGain(sendUnity) == 1 && sendUnity > .7f &&
                   std::abs(sendGain(1) - std::sqrt(10.f)) < .00001f,
               "Send calibration");
@@ -639,13 +811,17 @@ int main(int argc, char** argv) {
         check(simulate(spec, demo, values, 6, tempo).lamps.at("fx.beat") == 1 &&
                   simulate(spec, demo, values, 6.2, tempo).lamps.at("fx.beat") == 0,
               "Tempo LED snapshot");
+        check(meterDb == std::array<int, 12>{15, 10, 6, 3, 0, -3, -6, -12, -18, -24, -36, -48} &&
+                  std::abs(vuReferenceDbfs - (-18.f)) < 1e-5f,
+              "Analog VU meter markings (+15..-48 dB VU, 0 VU = -18 dBFS)");
         for (int j = 0; j < int(meterDb.size()); ++j) {
-            float threshold = std::pow(10.f, meterDb[j] / 20.f);
-            check(meterSegments(threshold) == int(meterDb.size()) - j &&
+            float threshold = std::pow(10.f, (float(meterDb[j]) + vuReferenceDbfs) / 20.f);
+            check(meterSegments(threshold * 1.0005f) == int(meterDb.size()) - j &&
                       meterSegments(threshold * .999f) == int(meterDb.size()) - j - 1,
-                  "Meter calibration " + num(meterDb[j]));
+                  "Analog VU meter calibration " + num(meterDb[j]));
         }
-        check(meterSegments(0) == 0 && meterSegments(2) == 12, "Meter endpoints");
+        check(meterSegments(0) == 0 && meterSegments(0.126f) == 8 && meterSegments(0.71f) == 12,
+              "Analog VU meter endpoints (0 VU = 8 LEDs, +15 VU = 12 LEDs)");
         for (int count : {2, 16, 17, 32}) {
             auto custom = spec;
             custom.effects.resize(count, spec.effects.front());
@@ -930,6 +1106,289 @@ int main(int argc, char** argv) {
         Camera cam{5, 8, 2};
         cam.zoom(10, 20, 2);
         check(cam.x + 10 / cam.z == 10 && cam.y + 20 / cam.z == 18, "Zoom anchor");
+
+        // Studio One-style drop-at-timestamp placement via Session::appendAt.
+        {
+            Session drop = Session::example();
+            Track t1;
+            t1.name = "Kick";
+            t1.channels = 1;
+            Clip c1;
+            c1.start = 0.0;
+            c1.length = 4.0;
+            t1.clips.push_back(c1);
+            drop.appendAt({t1}, 12.5, 0);
+            check(!drop.demo && drop.tracks.size() == 1 && drop.tracks[0].clips.size() == 1 &&
+                      std::abs(drop.tracks[0].clips[0].start - 12.5) < 1e-6 &&
+                      std::abs(drop.duration() - 16.5) < 1e-6,
+                  "First drop replaces demo and places clip at exact drop time");
+
+            // Drop another mono clip onto lane 0 at non-overlapping time 20.0 -> inserts into lane 0.
+            Track t2;
+            t2.name = "Kick2";
+            t2.channels = 1;
+            Clip c2;
+            c2.start = 0.0;
+            c2.length = 3.0;
+            t2.clips.push_back(c2);
+            drop.appendAt({t2}, 20.0, 0);
+            check(drop.tracks.size() == 1 && drop.tracks[0].clips.size() == 2 &&
+                      std::abs(drop.tracks[0].clips[1].start - 20.0) < 1e-6,
+                  "Non-overlapping drop onto compatible lane inserts clip into that track");
+
+            // Drop overlapping clip onto lane 0 at time 14.0 -> falls back to creating a new track at 14.0.
+            Track t3;
+            t3.name = "Snare";
+            t3.channels = 1;
+            Clip c3;
+            c3.start = 0.0;
+            c3.length = 5.0;
+            t3.clips.push_back(c3);
+            drop.appendAt({t3}, 14.0, 0);
+            check(drop.tracks.size() == 2 && std::abs(drop.tracks[1].clips[0].start - 14.0) < 1e-6,
+                  "Overlapping drop creates a new track at exact drop time");
+
+            // Drop stereo clip onto mono lane 0 at non-overlapping time 30.0 -> channel mismatch creates new track.
+            Track t4;
+            t4.name = "Keys";
+            t4.channels = 2;
+            Clip c4;
+            c4.start = 0.0;
+            c4.length = 6.0;
+            t4.clips.push_back(c4);
+            drop.appendAt({t4}, 30.0, 0);
+            check(drop.tracks.size() == 3 && drop.tracks[2].channels == 2 &&
+                      std::abs(drop.tracks[2].clips[0].start - 30.0) < 1e-6,
+                  "Channel-mismatched drop creates a new track at exact drop time");
+
+            // Negative drop time clamps cleanly to 0.0.
+            Track t5;
+            t5.name = "Lead";
+            t5.channels = 1;
+            Clip c5;
+            c5.start = 0.0;
+            c5.length = 2.0;
+            t5.clips.push_back(c5);
+            drop.appendAt({t5}, -5.0, -1);
+            check(drop.tracks.size() == 4 && drop.tracks[3].clips[0].start == 0.0,
+                  "Negative drop time clamps to 0.0");
+        }
+
+        // Component 2: 2-line scribble strip abbreviation, inherit source names, lower-right options tab.
+        {
+            auto checkLines = [](const string& formatted, size_t maxPerLine = 12, size_t maxLines = 2) {
+                std::vector<string> lines;
+                size_t start = 0;
+                while (true) {
+                    size_t nl = formatted.find('\n', start);
+                    lines.push_back(nl == string::npos ? formatted.substr(start)
+                                                       : formatted.substr(start, nl - start));
+                    if (nl == string::npos)
+                        break;
+                    start = nl + 1;
+                }
+                if (lines.size() > maxLines)
+                    return false;
+                for (const auto& line : lines) {
+                    size_t cp = 0;
+                    for (unsigned char b : line)
+                        if ((b & 0xc0u) != 0x80u)
+                            ++cp;
+                    if (cp > maxPerLine)
+                        return false;
+                }
+                return !formatted.empty();
+            };
+            check(formatScribbleStripName("Kick") == "Kick", "Short scribble name stays on 1 line");
+            check(formatScribbleStripName("Acoustic Guitar") == "Acoustic\nGuitar",
+                  "Two-word scribble name wraps cleanly onto 2 lines");
+            const string bgv = formatScribbleStripName("Background Vocals 1");
+            check(checkLines(bgv) && bgv.find('1') != string::npos,
+                  "Long scribble name abbreviates within 2x12 chars and preserves trailing number");
+            const string oh = formatScribbleStripName("Overhead Left Condenser");
+            check(checkLines(oh) && oh.find('\n') != string::npos,
+                  "Very long scribble name abbreviates onto 2 lines within 12 chars/line");
+            const string singleHuge = formatScribbleStripName("Supercalifragilistic");
+            check(checkLines(singleHuge) && singleHuge[0] == 'S',
+                  "Oversized single word abbreviates cleanly within 12 chars");
+
+            Session ex = Session::example();
+            SourceRegistry reg;
+            reg.sync(ex, 2);
+            PatchBay bay;
+            auto vals = l.defaults();
+            vals["ch1.mic"] = 1.f;
+            vals["ch2.mic"] = 0.f;
+            check(bay.connect({{0, 0}, "ch1.xlr"}, reg, l, true), "Patch Live 1 -> ch1.xlr");
+            check(bay.connect({{ex.tracks[0].id, 0}, "ch2.line"}, reg, l, true),
+                  "Patch Drums -> ch2.line");
+            size_t stIdx = 0;
+            while (stIdx < l.strips.size() && !l.strips[stIdx].stereo)
+                ++stIdx;
+            const auto& stStrip = l.strips.at(stIdx);
+            vals[stStrip.id + ".mic"] = 0.f;
+            // Keys is track index 3 (stereo).
+            check(bay.connect({{ex.tracks[3].id, 0}, stStrip.id + ".line"}, reg, l, true) &&
+                      bay.connect({{ex.tracks[3].id, 1}, stStrip.id + ".right"}, reg, l, true),
+                  "Patch Keys L/R -> stereo strip");
+
+            check(resolveStripInheritedName(l.strips[0], bay, reg, vals) == "Live 1",
+                  "Mono MIC strip inherits XLR source name");
+            check(resolveStripInheritedName(l.strips[1], bay, reg, vals) == "Drums",
+                  "Mono LINE strip inherits LINE source name");
+            check(resolveStripInheritedName(l.strips[2], bay, reg, vals).empty(),
+                  "Unpatched strip returns empty inherited name");
+            check(resolveStripInheritedName(stStrip, bay, reg, vals) == "Keys",
+                  "Stereo pair Keys L + Keys R merges to 'Keys'");
+
+            // Distinct L & R on stereo strip stack onto 2 lines.
+            check(bay.connect({{ex.tracks[1].id, 0}, stStrip.id + ".line"}, reg, l, true) &&
+                      bay.connect({{ex.tracks[2].id, 0}, stStrip.id + ".right"}, reg, l, true),
+                  "Patch Bass + Guitar -> stereo strip");
+            check(resolveStripInheritedName(stStrip, bay, reg, vals) == "Bass\nGuitar",
+                  "Distinct L and R sources stack onto 2 scribble strip lines");
+
+            const Rect opts = WorkspaceLayout::optionsTab(l.w, l.h);
+            check(std::abs((opts.x + opts.w) - l.w) < 0.01f && opts.y > l.h,
+                  "Console options tab sits at lower-right corner of board");
+        }
+
+        // Component 3: Track::on macros, track reordering preserving TrackId/patches, non-destructive clip trim/duplicate/delete.
+        {
+            Session s = Session::example();
+            const TrackId drumsId = s.tracks[0].id;
+            const TrackId keysId = s.tracks[3].id;
+            SourceRegistry reg;
+            reg.sync(s, 0);
+            reg.sources.at({drumsId, 0}).properties = presets[1]; // Condenser
+            PatchBay bay;
+            check(bay.connect({{drumsId, 0}, "ch1.xlr"}, reg, l, true), "Patch Drums -> ch1.xlr");
+
+            // Reorder track 0 (Drums) -> index 2.
+            check(s.moveTrack(0, 2), "moveTrack(0, 2) succeeds");
+            check(s.tracks[2].id == drumsId && s.tracks[2].name == "Drums",
+                  "Reordered track keeps stable TrackId and name");
+            reg.sync(s, 0);
+            bay.reconcile(reg, l);
+            check(reg.sources.at({drumsId, 0}).number == 3 &&
+                      reg.sources.at({drumsId, 0}).properties.condenser &&
+                      bay.at("ch1.xlr") == SourceId{drumsId, 0},
+                  "Reordering updates source number while preserving properties and patch cable");
+
+            // Track ON / All Off / Solo On macros.
+            s.setAllOn(false);
+            for (const auto& tr : s.tracks)
+                check(!tr.on, "setAllOn(false) turns every track off");
+            s.soloOn({1, 3});
+            check(!s.tracks[0].on && s.tracks[1].on && !s.tracks[2].on && s.tracks[3].on &&
+                      !s.tracks[4].on,
+                  "soloOn turns only specified track indices ON");
+            s.setAllOn(true);
+            for (const auto& tr : s.tracks)
+                check(tr.on, "setAllOn(true) turns every track on");
+
+            // Batch source lookup for tracks (including both channels of stereo track Keys).
+            const auto batchIds = reg.sourcesForTracks({drumsId, keysId});
+            check(batchIds.size() == 3, "Mono + stereo track yields 3 SourceIds for batch editing");
+
+            // Non-destructive clip trim left/right, duplicate, and delete.
+            // Track 1 (Guitar or Bass) has multiple clips; let's use Drums at index 2 (single clip 0..120).
+            const size_t drumsIdx = 2;
+            check(s.tracks[drumsIdx].clips.size() == 1 &&
+                      s.tracks[drumsIdx].clips[0].sourceDuration == 120.0 &&
+                      s.tracks[drumsIdx].clips[0].sourceOffset == 0.0,
+                  "Example clip initializes sourceDuration and sourceOffset");
+            check(s.trimClipLeft(drumsIdx, 0, 10.0), "Trim left edge from 0 -> 10");
+            check(std::abs(s.tracks[drumsIdx].clips[0].start - 10.0) < 1e-6 &&
+                      std::abs(s.tracks[drumsIdx].clips[0].sourceOffset - 10.0) < 1e-6 &&
+                      std::abs(s.tracks[drumsIdx].clips[0].length - 110.0) < 1e-6,
+                  "Left trim advances start and sourceOffset while shrinking length");
+            check(s.trimClipRight(drumsIdx, 0, 40.0), "Trim right edge to 40");
+            check(std::abs(s.tracks[drumsIdx].clips[0].length - 30.0) < 1e-6,
+                  "Right trim shortens clip length to 30");
+            // Extend left back to 5.0 (non-destructive!).
+            check(s.trimClipLeft(drumsIdx, 0, 5.0) &&
+                      std::abs(s.tracks[drumsIdx].clips[0].start - 5.0) < 1e-6 &&
+                      std::abs(s.tracks[drumsIdx].clips[0].sourceOffset - 5.0) < 1e-6 &&
+                      std::abs(s.tracks[drumsIdx].clips[0].length - 35.0) < 1e-6,
+                  "Left trim can non-destructively reveal earlier audio");
+            check(s.duplicateClip(drumsIdx, 0) && s.tracks[drumsIdx].clips.size() == 2 &&
+                      std::abs(s.tracks[drumsIdx].clips[1].start - 40.0) < 1e-6 &&
+                      std::abs(s.tracks[drumsIdx].clips[1].sourceOffset - 5.0) < 1e-6,
+                  "Duplicate clip places copy cleanly after original preserving sourceOffset");
+            check(s.deleteClip(drumsIdx, 1) && s.tracks[drumsIdx].clips.size() == 1,
+                  "Delete clip removes only targeted clip");
+        }
+
+        // Phase D TDD tests: TRS inherit fallback, hidden/disabled sources, linked color, cross-track clip move, RMS envelopes.
+        {
+            Session s = Session::example();
+            SourceRegistry reg;
+            reg.sync(s, 2);
+            PatchBay bay;
+            auto vals = l.defaults();
+            // Mono strip ch1 defaults to mic == 1. Patch a TRS playback source into ch1.line ONLY.
+            const SourceId drumsSrc{s.tracks[0].id, 0};
+            vals["ch1.mic"] = 1.f;
+            check(bay.connect({drumsSrc, "ch1.line"}, reg, l, true), "Patch Drums TRS -> ch1.line");
+            check(resolveStripInheritedName(l.strips[0], bay, reg, vals) == "Drums",
+                  "Inherit source names falls back to patched TRS LINE input when XLR is empty");
+            // When BOTH XLR and LINE are patched, MIC/LINE switch selects which one wins.
+            check(bay.connect({{0, 0}, "ch1.xlr"}, reg, l, true), "Patch Live 1 -> ch1.xlr too");
+            check(resolveStripInheritedName(l.strips[0], bay, reg, vals) == "Live 1",
+                  "With both XLR and LINE patched, MIC switch selects XLR name");
+            vals["ch1.mic"] = 0.f;
+            check(resolveStripInheritedName(l.strips[0], bay, reg, vals) == "Drums",
+                  "With both XLR and LINE patched, LINE switch selects TRS name");
+
+            // Hidden & disabled sources: disconnects cable, blocks connect, omitted from layout, countable & restorable.
+            WorkspaceLayout wl;
+            wl.init(l.w);
+            wl.sync(reg);
+            check(reg.hiddenCount() == 0 && wl.positions.contains(drumsSrc),
+                  "Visible source starts in WorkspaceLayout");
+            reg.sources.at(drumsSrc).hidden = true;
+            bay.reconcile(reg, l);
+            wl.sync(reg);
+            check(reg.hiddenCount() == 1 && !bay.cables.contains(drumsSrc) &&
+                      !bay.connect({drumsSrc, "ch1.line"}, reg, l, true) &&
+                      !wl.positions.contains(drumsSrc),
+                  "Hidden source disconnects, blocks patching, and leaves cloud layout");
+            reg.sources.at(drumsSrc).hidden = false;
+            wl.sync(reg);
+            check(reg.hiddenCount() == 0 && wl.positions.contains(drumsSrc) &&
+                      bay.connect({drumsSrc, "ch1.line"}, reg, l, true),
+                  "Restoring hidden source returns it to cloud layout and enables patching");
+
+            // Linked track color change via SourceId (updates both stereo sides, ignores live).
+            const TrackId keysId = s.tracks[3].id;
+            const SourceId keysL{keysId, 0}, keysR{keysId, 1}, live0{0, 0};
+            check(s.setTrackColor(keysId, 11), "setTrackColor updates stereo track color");
+            reg.sync(s, 2);
+            check(s.tracks[3].color == 11 && reg.sources.at(keysL).color == 11 &&
+                      reg.sources.at(keysR).color == 11 && !s.setTrackColor(0, 5),
+                  "Track color syncs to both stereo sources and rejects live TrackId 0");
+            (void)live0;
+
+            // Cross-track clip move + moving past original duration.
+            const double origDur = s.duration();
+            // Track 1 (Bass, mono) clip 0 (0..56) cannot move onto Track 0 (Drums, mono) at 10 (overlap with 0..120),
+            // nor onto Track 3 (Keys, stereo) at 130 (channel mismatch),
+            // CAN move onto Track 0 at 125 (past original duration!).
+            check(!s.canMoveClipToTrack(1, 0, 0, 10.0), "Rejects overlapping cross-track clip drop");
+            check(!s.canMoveClipToTrack(1, 0, 3, 130.0), "Rejects mono->stereo cross-track clip drop");
+            check(s.canMoveClipToTrack(1, 0, 0, 125.0) && s.moveClipToTrack(1, 0, 0, 125.0),
+                  "Moves mono clip cleanly onto another mono track past original end");
+            check(s.tracks[0].clips.size() == 2 && s.tracks[1].clips.size() == 1 &&
+                      s.duration() > origDur + 50.0,
+                  "Cross-track move transfers clip and grows session duration cleanly");
+
+            // Detailed Peak + RMS envelope query.
+            const Peak p = s.tracks[0].clips[0].traces[0].range(0.05, 0.25);
+            const float maxAbs = std::max(-p.low, p.high);
+            check(p.rms > 0.01f && p.rms <= maxAbs + 1e-4f,
+                  "Envelope range returns valid RMS body bounded by peak amplitude");
+        }
         std::cout << "15 layouts, calibrated faders, hit regions, routing and validation passed\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

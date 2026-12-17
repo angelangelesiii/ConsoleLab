@@ -19,6 +19,7 @@ struct Sheet {
 };
 struct Paint {
     bool workspace = false, grid = true;
+    AuditionTarget audition{AuditionBus::Main, AuditionLegs::Stereo};
     std::map<string, std::shared_ptr<Sheet>> images;
     std::vector<std::shared_ptr<Sheet>> retired;
     std::vector<unsigned char> font, marker, fallbackMarker;

@@ -20,6 +20,35 @@ int integer(const Json& v) {
     require(v.is_number_integer() && v >= 0 && v <= 99999, "Invalid whole number");
     return v.get<int>();
 }
+struct OutputSocketMeta {
+    const char* id;
+    AuditionBus bus;
+    AuditionLegs leg;
+    bool stereoPair;
+    const char* label;
+};
+constexpr std::array<OutputSocketMeta, 14> outputSockets{{
+    {"main.l", AuditionBus::Main, AuditionLegs::LeftOnly, true, "MAIN L"},
+    {"main.r", AuditionBus::Main, AuditionLegs::RightOnly, true, "MAIN R"},
+    {"room.l", AuditionBus::Room, AuditionLegs::LeftOnly, true, "C/ROOM L"},
+    {"room.r", AuditionBus::Room, AuditionLegs::RightOnly, true, "C/ROOM R"},
+    {"subA.l", AuditionBus::SubA, AuditionLegs::LeftOnly, true, "SUB 1 L"},
+    {"subA.r", AuditionBus::SubA, AuditionLegs::RightOnly, true, "SUB 2 R"},
+    {"subB.l", AuditionBus::SubB, AuditionLegs::LeftOnly, true, "SUB 3 L"},
+    {"subB.r", AuditionBus::SubB, AuditionLegs::RightOnly, true, "SUB 4 R"},
+    {"aux1.out", AuditionBus::Aux1, AuditionLegs::Stereo, false, "AUX 1"},
+    {"aux2.out", AuditionBus::Aux2, AuditionLegs::Stereo, false, "AUX 2"},
+    {"aux3.out", AuditionBus::Aux3, AuditionLegs::Stereo, false, "AUX 3"},
+    {"aux4.out", AuditionBus::Aux4, AuditionLegs::Stereo, false, "AUX 4"},
+    {"fx.out", AuditionBus::Fx, AuditionLegs::Stereo, false, "FX"},
+    {"phones.jack", AuditionBus::Phones, AuditionLegs::Stereo, false, "PHONES"},
+}};
+const OutputSocketMeta* findOutputSocket(const string& id) {
+    for (const auto& entry : outputSockets)
+        if (id == entry.id)
+            return &entry;
+    return nullptr;
+}
 } // namespace
 void Spec::validate() const {
     require(minAux >= 2 && maxAux <= 4 && aux >= minAux && aux <= maxAux, "Invalid aux count");
@@ -277,8 +306,14 @@ string readout(const Item& it, float v, const Spec& spec, const Values& state) {
     if (id.ends_with(".pan"))
         return std::abs(v - .5f) < .005f ? "CENTER"
                                          : unit(std::abs(v - .5f) * 200, v < .5f ? "L %.0f" : "R %.0f");
-    if (id.ends_with(".gain"))
-        return unit(50 * v, "%+.1f dB");
+    if (id.ends_with(".gain")) {
+        auto itMic = state.find(id.substr(0, id.find('.')) + ".mic");
+        bool mic = itMic == state.end() || itMic->second != 0.f;
+        float dbVal = preampGainDb(v, mic);
+        if (std::abs(dbVal) < .05f)
+            dbVal = 0.f;
+        return unit(dbVal, "%+.1f dB");
+    }
     if (id.ends_with(".freq"))
         return frequencyLabel(spec.frequency(v));
     if (it.isSend())
@@ -288,5 +323,61 @@ string readout(const Item& it, float v, const Spec& spec, const Values& state) {
     if (it.skin == "comp")
         return unit(v * 100, "%.0f%%");
     return v == 0 ? "-∞ dB" : unit(10 + 30 * std::log10(v), "%+.1f dB");
+}
+bool isOutputSocket(const string& id) {
+    return findOutputSocket(id) != nullptr;
+}
+bool isStereoOutputSocket(const string& id) {
+    const auto* m = findOutputSocket(id);
+    return m != nullptr && m->stereoPair;
+}
+bool socketMatchesAudition(const string& socketId, AuditionTarget target) {
+    if (target.bus == AuditionBus::None)
+        return false;
+    const auto* m = findOutputSocket(socketId);
+    if (!m || m->bus != target.bus)
+        return false;
+    return target.legs == AuditionLegs::Stereo || m->leg == target.legs;
+}
+AuditionTarget auditionFromSocket(const string& socketId, bool singleLeg) {
+    const auto* m = findOutputSocket(socketId);
+    if (!m)
+        return {AuditionBus::None, AuditionLegs::Stereo};
+    return {m->bus, (m->stereoPair && singleLeg) ? m->leg : AuditionLegs::Stereo};
+}
+AuditionTarget reconcileAudition(AuditionTarget target, const Spec& spec) {
+    auto hasGroup = [&](const char* g) {
+        return std::find(spec.groups.begin(), spec.groups.end(), g) != spec.groups.end();
+    };
+    switch (target.bus) {
+    case AuditionBus::None:
+        return {AuditionBus::None, AuditionLegs::Stereo};
+    case AuditionBus::Main:
+    case AuditionBus::Room:
+        return target;
+    case AuditionBus::Phones:
+    case AuditionBus::Fx:
+        return {target.bus, AuditionLegs::Stereo};
+    case AuditionBus::SubA:
+        return hasGroup("A") ? target : AuditionTarget{AuditionBus::Main, AuditionLegs::Stereo};
+    case AuditionBus::SubB:
+        return hasGroup("B") ? target : AuditionTarget{AuditionBus::Main, AuditionLegs::Stereo};
+    case AuditionBus::Aux1:
+    case AuditionBus::Aux2:
+    case AuditionBus::Aux3:
+    case AuditionBus::Aux4: {
+        int auxNum = target.bus == AuditionBus::Aux1 ? 1
+                   : target.bus == AuditionBus::Aux2 ? 2
+                   : target.bus == AuditionBus::Aux3 ? 3
+                                                     : 4;
+        return auxNum <= spec.aux ? AuditionTarget{target.bus, AuditionLegs::Stereo}
+                                  : AuditionTarget{AuditionBus::Main, AuditionLegs::Stereo};
+    }
+    }
+    return {AuditionBus::Main, AuditionLegs::Stereo};
+}
+string outputSocketLabel(const string& socketId) {
+    const auto* m = findOutputSocket(socketId);
+    return m ? string(m->label) : string{};
 }
 } // namespace lab

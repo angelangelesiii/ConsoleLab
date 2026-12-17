@@ -153,6 +153,7 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
     auto alpha = [](unsigned rgb, float a) {
         return (rgb & 0xffffffu) | (unsigned(clamp(a) * 255 + .5f) << 24);
     };
+    const float pulse = time < 0 ? .85f : .5f + .5f * std::sin(float(time) * 3.8f);
     const float z = cam.z, p = l.pitch;
     float left = cam.x - width / (2 * z), top = cam.y - height / (2 * z);
     float right = left + width / z, bottom = top + height / z;
@@ -181,8 +182,13 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
         float x, y;
         bool polarity;
     };
+    struct AuditionGlow {
+        float x, y;
+        bool xlr;
+    };
     constexpr unsigned buttonInk = 0xff100e0a;
     std::vector<ButtonMark> marksToPrint;
+    std::vector<AuditionGlow> auditionGlows;
     marksToPrint.reserve(l.strips.size() * 2);
     std::vector<Legend> letters;
     std::vector<Sprite> sprites;
@@ -275,9 +281,10 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
                 c.setColor(visage::Brush::vertical(visage::Color(0xffdae0e5), visage::Color(0xff555b61)));
                 c.circle(x, y, 2.5f * z);
             }
-        label(c, "OPTIONS", (l.w * .5f - 6 - left) * z, (opts.y + 10.6f - top) * z, 69 * z, 12 * z,
-              0xffe1e6ec);
-        float arrowX = (l.w * .5f + 30 - left) * z, arrowY = (opts.y + 11 - top) * z;
+        const float optsCenterX = opts.x + opts.w * .5f;
+        label(c, "OPTIONS", (optsCenterX - 6 - left) * z, (opts.y + 10.6f - top) * z, 69 * z,
+              12 * z, 0xffe1e6ec);
+        float arrowX = (optsCenterX + 30 - left) * z, arrowY = (opts.y + 11 - top) * z;
         c.setColor(0xffd3d8df);
         c.triangle(arrowX - 4 * z, arrowY + 2 * z, arrowX + 4 * z, arrowY + 2 * z, arrowX,
                    arrowY - 2 * z);
@@ -437,7 +444,15 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
             if (writing)
                 rect(a + 2, b + h - .95f, w - 4, .38f, t.fxAccent);
             string name = writing ? draft + "|" : (names.contains(it.id) ? names.at(it.id) : "");
-            ink(name, x, y, w - 5.f, std::min(h * .68f, 11.4f), 0xff222127);
+            if (auto nl = name.find('\n'); nl != string::npos) {
+                const string line1 = name.substr(0, nl);
+                const string line2 = name.substr(nl + 1);
+                const float fs = std::min(h * .41f, 7.6f);
+                ink(line1, x, y - h * .21f, w - 4.5f, fs, 0xff222127);
+                ink(line2, x, y + h * .22f, w - 4.5f, fs, 0xff222127);
+            } else {
+                ink(name, x, y, w - 5.f, std::min(h * .68f, 11.4f), 0xff222127);
+            }
             break;
         }
         case Part::Text:
@@ -490,6 +505,11 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
         }
         case Part::Socket:
             image(it.skin, x, y, 1);
+            if (workspace && socketMatchesAudition(it.id, audition)) {
+                const bool xlr = it.skin == "out";
+                halo(x, y, xlr ? 38.f : 26.f, alpha(0x38c8ff, .22f + .26f * pulse));
+                auditionGlows.push_back({x, y, xlr});
+            }
             break;
         case Part::Lamp:
             light(it.id, x, y, w);
@@ -513,7 +533,7 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
             }
             if (it.skin == "gain") {
                 low = "0";
-                high = "+50";
+                high = "+72";
             }
             if (it.skin == "comp") {
                 low = "0";
@@ -670,9 +690,10 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
                 for (int j = 0; j < int(meterDb.size()); ++j) {
                     const float yy = b + 13.8f + j * 5.58f;
                     if (sideIndex < 0)
-                        ink(num(meterDb[j]), x, yy, 12, 3.4f);
+                        ink(meterDb[j] > 0 ? "+" + num(meterDb[j]) : num(meterDb[j]), x, yy, 12,
+                            3.3f);
                     const float glow = intensity(id + num(j), j >= dark ? 1.f : 0.f);
-                    const bool red = meterDb[j] >= -2, amber = meterDb[j] >= -9;
+                    const bool red = meterDb[j] >= 15, amber = meterDb[j] >= 3;
                     if (glow < .999f)
                         sprite("meterOff", cx, yy, 1, 0, 0xffffffff);
                     if (glow > .001f) {
@@ -705,6 +726,15 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
         sprite(i.id, i.x, i.y, i.scale, i.frame, i.tint);
         if (i.id == "redLed")
             halo(i.x, i.y - .16f, 7.f * i.scale, alpha(0xffebbc, .86f * (i.tint >> 24) / 255));
+    }
+    for (const auto& g : auditionGlows) {
+        const float cx = (g.x - left) * z, cy = (g.y - top) * z;
+        const float outerD = (g.xlr ? 21.2f : 12.6f) * z;
+        const float innerD = (g.xlr ? 18.8f : 10.6f) * z;
+        c.setColor(alpha(0x38cbff, .22f + .26f * pulse));
+        c.ring(cx - outerD * .5f, cy - outerD * .5f, outerD, std::max(2.2f, (g.xlr ? 2.8f : 2.4f) * z));
+        c.setColor(alpha(0xa6f2ff, .55f + .42f * pulse));
+        c.ring(cx - innerD * .5f, cy - innerD * .5f, innerD, std::max(1.25f, (g.xlr ? .95f : .85f) * z));
     }
     // Match the label ink, stem width and moving face of neighboring switches.
     c.setColor(buttonInk);

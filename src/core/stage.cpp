@@ -15,7 +15,8 @@ static bool validInput(const Layout& l, const string& input) {
 }
 void PatchBay::reconcile(const SourceRegistry& registry, const Layout& l) {
     std::erase_if(cables, [&](const auto& pair) {
-        return !registry.sources.contains(pair.first) || !validInput(l, pair.second);
+        auto it = registry.sources.find(pair.first);
+        return it == registry.sources.end() || it->second.hidden || !validInput(l, pair.second);
     });
 }
 string inputLabel(const string& input) {
@@ -28,23 +29,25 @@ string inputLabel(const string& input) {
 }
 string mismatch(const Properties& p, const string& input) {
     bool mic = input.ends_with(".xlr");
+    if (p.requiresPhantom && !mic)
+        return "LINE supplies no phantom power. This source requires +48V.";
+    if (p.requiresPhantom && !p.balanced)
+        return "Unbalanced wiring cannot carry +48V phantom power.";
     if (p.signal == Signal::Microphone && !mic)
-        return p.condenser ? "LINE supplies no phantom power. This condenser will be silent."
-                           : "Mic level is low for LINE. Use the XLR preamp for more gain.";
+        return "Mic level is low for LINE. Use the XLR preamp for more gain.";
     if (p.signal == Signal::Line && mic)
         return "Line level can overload the mic preamp. Use LINE instead.";
     if (p.signal == Signal::Instrument)
         return "No high impedance input. An instrument may lose level and tone.";
     if ((p.connector == Connector::Xlr) != mic)
         return "Different connectors require an adapter. Check level and wiring.";
-    if (p.signal == Signal::Microphone && p.condenser && !p.balanced)
-        return "Unbalanced wiring cannot power this simulated condenser.";
     return {};
 }
 bool PatchBay::connect(const Cable& cable, const SourceRegistry& registry, const Layout& l,
                        bool confirmed) {
     auto [id, input] = cable;
-    if (!registry.sources.contains(id) || !validInput(l, input))
+    auto srcIt = registry.sources.find(id);
+    if (srcIt == registry.sources.end() || srcIt->second.hidden || !validInput(l, input))
         return false;
     auto prev = at(input);
     if (cables.contains(id) && cables.at(id) == input)
@@ -69,6 +72,10 @@ SourceLevels SourceRegistry::levels(const Session& s, double time) const {
     SourceLevels snapshot;
     for (auto& [id, source] : sources) {
         float a = 0;
+        if (source.hidden) {
+            snapshot.emplace(id, 0.f);
+            continue;
+        }
         if (id.live()) {
             float phase = float(time) * (2.4f + .17f * id.channel) + id.channel * 3.4f;
             a = .4f + .24f * std::sin(phase) + .12f * std::cos(phase * 3.7f);
@@ -80,6 +87,23 @@ SourceLevels SourceRegistry::levels(const Session& s, double time) const {
         snapshot.emplace(id, a);
     }
     return snapshot;
+}
+std::vector<SourceId> SourceRegistry::sourcesForTracks(const std::vector<TrackId>& trackIds) const {
+    std::set<TrackId> wanted(trackIds.begin(), trackIds.end());
+    std::vector<SourceId> out;
+    for (const auto& [id, source] : sources) {
+        (void)source;
+        if (!id.live() && wanted.contains(id.track))
+            out.push_back(id);
+    }
+    return out;
+}
+size_t SourceRegistry::hiddenCount() const {
+    size_t n = 0;
+    for (const auto& [_, s] : sources)
+        if (s.hidden)
+            ++n;
+    return n;
 }
 Icon Source::illustration() const {
     if (icon != Icon::Auto)
@@ -116,10 +140,10 @@ std::vector<Feed> PatchBay::feeds(const SourceRegistry& registry, const SourceLe
         bool mic = v.at(key + ".mic") != 0;
         auto sample = [&](SourceId id) {
             auto it = registry.sources.find(id);
-            if (it == registry.sources.end())
+            if (it == registry.sources.end() || it->second.hidden)
                 return 0.f;
             const auto& p = it->second.properties;
-            if (p.signal == Signal::Microphone && p.condenser &&
+            if (p.requiresPhantom &&
                 (!mic || !p.balanced || p.connector != Connector::Xlr || !v.at(key + ".phantom")))
                 return 0.f;
             auto level = levels.find(id);
@@ -147,7 +171,8 @@ bool SourceRegistry::sync(const Session& session, int live) {
         auto props = it == sources.end() ? (id.live() ? presets[0] : presets[2]) : it->second.properties;
         Icon icon = it == sources.end() ? Icon::Auto : it->second.icon;
         Icon suggested = it == sources.end() ? guessIcon(name) : it->second.suggested;
-        updated.emplace(id, Source{id, std::move(name), number, color, props, icon, suggested});
+        bool hidden = it == sources.end() ? false : it->second.hidden;
+        updated.emplace(id, Source{id, std::move(name), number, color, props, icon, suggested, hidden});
     };
     unsigned number = 0;
     for (auto& t : session.tracks) {
@@ -219,6 +244,248 @@ void setGroup(const Layout& board, Values& state, GroupSet group, bool unityLeve
                                                                            : 0.f;
     }
 }
+
+namespace {
+size_t utf8Len(const string& s) {
+    size_t count = 0;
+    for (unsigned char b : s)
+        if ((b & 0xc0u) != 0x80u)
+            ++count;
+    return count;
+}
+string utf8Truncate(const string& s, size_t maxChars) {
+    size_t count = 0;
+    size_t i = 0;
+    while (i < s.size()) {
+        if ((static_cast<unsigned char>(s[i]) & 0xc0u) != 0x80u) {
+            if (count == maxChars)
+                break;
+            ++count;
+        }
+        ++i;
+    }
+    return s.substr(0, i);
+}
+bool isAsciiVowel(char c) {
+    const char l = char(std::tolower(static_cast<unsigned char>(c)));
+    return l == 'a' || l == 'e' || l == 'i' || l == 'o' || l == 'u';
+}
+// FOH Sharpie abbreviation: keep leading character, digits, and consonant skeleton; drop interior vowels.
+string abbreviateWord(const string& word, size_t targetLen) {
+    if (utf8Len(word) <= targetLen)
+        return word;
+    // Strip interior vowels first while preserving first char and trailing digits.
+    string out;
+    out.reserve(word.size());
+    for (size_t i = 0; i < word.size(); ++i) {
+        const unsigned char ch = static_cast<unsigned char>(word[i]);
+        if (i == 0 || ch >= 0x80u || std::isdigit(ch) || !isAsciiVowel(word[i])) {
+            // Collapse doubled ASCII consonants if still too long.
+            if (!out.empty() && ch < 0x80u && std::isalpha(ch) &&
+                std::tolower(static_cast<unsigned char>(out.back())) == std::tolower(ch) &&
+                utf8Len(word) > targetLen + 1)
+                continue;
+            out.push_back(word[i]);
+        }
+    }
+    if (utf8Len(out) <= targetLen)
+        return out;
+    // Preserve trailing digits if present (e.g. "1", "2") when trimming further.
+    size_t digitStart = out.size();
+    while (digitStart > 0 && std::isdigit(static_cast<unsigned char>(out[digitStart - 1])))
+        --digitStart;
+    if (digitStart < out.size() && (out.size() - digitStart) < targetLen) {
+        const string digits = out.substr(digitStart);
+        return utf8Truncate(out.substr(0, digitStart), targetLen - digits.size()) + digits;
+    }
+    return utf8Truncate(out, targetLen);
+}
+std::vector<string> splitWords(const string& s) {
+    std::vector<string> words;
+    size_t i = 0;
+    while (i < s.size()) {
+        while (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r'))
+            ++i;
+        size_t j = i;
+        while (j < s.size() && s[j] != ' ' && s[j] != '\t' && s[j] != '\r')
+            ++j;
+        if (j > i)
+            words.push_back(s.substr(i, j - i));
+        i = j;
+    }
+    return words;
+}
+bool packIntoTwoLines(const std::vector<string>& words, size_t maxPerLine, string& outLine1,
+                      string& outLine2) {
+    if (words.empty())
+        return false;
+    // Try every split point [0..k) on line 1 and [k..n) on line 2, choosing the most balanced valid pair.
+    bool found = false;
+    size_t bestImbalance = ~size_t(0);
+    for (size_t k = 1; k < words.size(); ++k) {
+        string a, b;
+        for (size_t i = 0; i < k; ++i) {
+            if (!a.empty())
+                a += ' ';
+            a += words[i];
+        }
+        for (size_t i = k; i < words.size(); ++i) {
+            if (!b.empty())
+                b += ' ';
+            b += words[i];
+        }
+        const size_t la = utf8Len(a), lb = utf8Len(b);
+        if (la <= maxPerLine && lb <= maxPerLine) {
+            const size_t imb = la > lb ? la - lb : lb - la;
+            if (!found || imb < bestImbalance) {
+                found = true;
+                bestImbalance = imb;
+                outLine1 = std::move(a);
+                outLine2 = std::move(b);
+            }
+        }
+    }
+    return found;
+}
+} // namespace
+
+string formatScribbleStripName(const string& raw, size_t maxCharsPerLine, size_t maxLines) {
+    if (maxCharsPerLine == 0 || maxLines == 0)
+        return {};
+    // Respect explicit user newlines first.
+    if (auto nl = raw.find('\n'); nl != string::npos && maxLines >= 2) {
+        string l1 = formatScribbleStripName(raw.substr(0, nl), maxCharsPerLine, 1);
+        string l2 = formatScribbleStripName(raw.substr(nl + 1), maxCharsPerLine, 1);
+        if (l1.empty())
+            return l2;
+        if (l2.empty())
+            return l1;
+        return l1 + "\n" + l2;
+    }
+    auto words = splitWords(raw);
+    if (words.empty())
+        return {};
+
+    // Reconstruct normalized single line.
+    string single;
+    for (const auto& w : words) {
+        if (!single.empty())
+            single += ' ';
+        single += w;
+    }
+    if (utf8Len(single) <= maxCharsPerLine)
+        return single;
+
+    if (maxLines == 1) {
+        if (words.size() == 1)
+            return abbreviateWord(words[0], maxCharsPerLine);
+        // Abbreviate words progressively until joined fits on 1 line.
+        for (size_t target = maxCharsPerLine; target >= 3; --target) {
+            string cand;
+            for (const auto& w : words) {
+                if (!cand.empty())
+                    cand += ' ';
+                cand += abbreviateWord(w, target);
+            }
+            if (utf8Len(cand) <= maxCharsPerLine)
+                return cand;
+        }
+        return abbreviateWord(single, maxCharsPerLine);
+    }
+
+    // 2-line path: try clean word wrap first without modifying any words.
+    string l1, l2;
+    if (packIntoTwoLines(words, maxCharsPerLine, l1, l2))
+        return l1 + "\n" + l2;
+
+    if (words.size() == 1)
+        return abbreviateWord(words[0], maxCharsPerLine);
+
+    // Abbreviate long words step-by-step until balanced 2-line wrap fits.
+    std::vector<string> abbr = words;
+    for (auto& w : abbr)
+        if (utf8Len(w) > 5)
+            w = abbreviateWord(w, std::min(maxCharsPerLine, std::max<size_t>(4, utf8Len(w) - 2)));
+    if (packIntoTwoLines(abbr, maxCharsPerLine, l1, l2))
+        return l1 + "\n" + l2;
+
+    for (size_t target = maxCharsPerLine; target >= 3; --target) {
+        std::vector<string> shrunk;
+        shrunk.reserve(words.size());
+        for (const auto& w : words)
+            shrunk.push_back(abbreviateWord(w, target));
+        if (packIntoTwoLines(shrunk, maxCharsPerLine, l1, l2))
+            return l1 + "\n" + l2;
+    }
+
+    // Final guaranteed fit: split words halfway and abbreviate each half to maxCharsPerLine.
+    size_t mid = (words.size() + 1) / 2;
+    string a, b;
+    for (size_t i = 0; i < mid; ++i) {
+        if (!a.empty())
+            a += ' ';
+        a += words[i];
+    }
+    for (size_t i = mid; i < words.size(); ++i) {
+        if (!b.empty())
+            b += ' ';
+        b += words[i];
+    }
+    l1 = formatScribbleStripName(a, maxCharsPerLine, 1);
+    l2 = formatScribbleStripName(b, maxCharsPerLine, 1);
+    return l2.empty() ? l1 : (l1 + "\n" + l2);
+}
+
+string resolveStripInheritedName(const Strip& strip, const PatchBay& bay, const SourceRegistry& reg,
+                                 const Values& controls) {
+    auto itMic = controls.find(strip.id + ".mic");
+    const bool isMic = (itMic == controls.end()) ? !strip.stereo : (itMic->second != 0.f);
+    auto nameForSocket = [&](const string& socketId) -> std::pair<SourceId, string> {
+        const SourceId sid = bay.at(socketId);
+        if (!bay.cables.contains(sid))
+            return {{0, ~0u}, {}};
+        auto it = reg.sources.find(sid);
+        if (it == reg.sources.end() || it->second.hidden)
+            return {{0, ~0u}, {}};
+        return {sid, it->second.name};
+    };
+    auto resolveStereoLine = [&]() -> string {
+        auto [sidL, nameL] = nameForSocket(strip.id + ".line");
+        auto [sidR, nameR] = nameForSocket(strip.id + ".right");
+        if (nameL.empty() && nameR.empty())
+            return {};
+        if (nameR.empty())
+            return formatScribbleStripName(nameL);
+        if (nameL.empty())
+            return formatScribbleStripName(nameR);
+        // Merge matching stereo pair (e.g. "Keys L" + "Keys R" from same track -> "Keys").
+        if (!sidL.live() && sidL.track == sidR.track) {
+            if (nameL.size() > 2 && nameL.ends_with(" L") && nameR.size() > 2 && nameR.ends_with(" R") &&
+                nameL.substr(0, nameL.size() - 2) == nameR.substr(0, nameR.size() - 2)) {
+                return formatScribbleStripName(nameL.substr(0, nameL.size() - 2));
+            }
+        }
+        return formatScribbleStripName(nameL + "\n" + nameR);
+    };
+    if (!strip.stereo) {
+        auto [_, primary] = nameForSocket(strip.id + (isMic ? ".xlr" : ".line"));
+        if (!primary.empty())
+            return formatScribbleStripName(primary);
+        // Fallback to the other physical jack when only one input (e.g. TRS LINE) is patched.
+        auto [__, fallback] = nameForSocket(strip.id + (isMic ? ".line" : ".xlr"));
+        return fallback.empty() ? string{} : formatScribbleStripName(fallback);
+    }
+    if (isMic) {
+        auto [_, micName] = nameForSocket(strip.id + ".xlr");
+        if (!micName.empty())
+            return formatScribbleStripName(micName);
+        return resolveStereoLine();
+    }
+    if (string lineName = resolveStereoLine(); !lineName.empty())
+        return lineName;
+    auto [_, micFallback] = nameForSocket(strip.id + ".xlr");
+    return micFallback.empty() ? string{} : formatScribbleStripName(micFallback);
+}
 void WorkspaceLayout::init(float deskWidth) {
     columns = std::max(2, int(std::round(deskWidth / cellWidth)));
     float width = columns * cellWidth + 2 * margin;
@@ -243,7 +510,8 @@ void WorkspaceLayout::arrange(const SourceRegistry& registry, Arrangement order)
     automatic = order;
     std::vector<const Source*> sorted;
     for (auto& [_, s] : registry.sources)
-        sorted.push_back(&s);
+        if (!s.hidden)
+            sorted.push_back(&s);
     auto folded = [](string s) {
         for (auto& ch : s)
             ch = char(std::tolower(static_cast<unsigned char>(ch)));
@@ -313,14 +581,17 @@ void WorkspaceLayout::sync(const SourceRegistry& registry) {
         arrange(registry, *automatic);
         return;
     }
-    std::erase_if(positions, [&](const auto& pair) { return !registry.sources.contains(pair.first); });
+    std::erase_if(positions, [&](const auto& pair) {
+        auto it = registry.sources.find(pair.first);
+        return it == registry.sources.end() || it->second.hidden;
+    });
     if (positions.empty()) {
         arrange(registry, Arrangement::Type);
         return;
     }
     size_t i = 0;
-    for (auto& [id, _] : registry.sources) {
-        if (positions.contains(id))
+    for (auto& [id, src] : registry.sources) {
+        if (src.hidden || positions.contains(id))
             continue;
         Location p;
         do {

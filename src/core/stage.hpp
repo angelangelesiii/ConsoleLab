@@ -19,13 +19,14 @@ struct Properties {
     Connector connector = Connector::Trs;
     bool balanced = true, condenser = false;
     float dbu = 4;
+    bool requiresPhantom = false;
 };
 inline constexpr std::array<Properties, 5> presets{
-    {{Signal::Microphone, Connector::Xlr, true, false, -50},
-     {Signal::Microphone, Connector::Xlr, true, true, -36},
+    {{Signal::Microphone, Connector::Xlr, true, false, -50, false},
+     {Signal::Microphone, Connector::Xlr, true, true, -36, true},
      {},
-     {Signal::Line, Connector::Ts, false, false, -8},
-     {Signal::Instrument, Connector::Ts, false, false, -20}}};
+     {Signal::Line, Connector::Ts, false, false, -8, false},
+     {Signal::Instrument, Connector::Ts, false, false, -20, false}}};
 enum class Icon { Auto, Dynamic, Condenser, Ribbon, Electric, Bass, Acoustic, Drums, Keys };
 using SourceLevels = std::map<SourceId, float>;
 inline constexpr std::array sourceDb{-48, -24, -12, -6, 0};
@@ -36,6 +37,7 @@ struct Source {
     unsigned number = 0, color = 0;
     Properties properties;
     Icon icon = Icon::Auto, suggested = Icon::Auto;
+    bool hidden = false;
     Icon illustration() const;
 };
 struct SourceRegistry {
@@ -44,6 +46,8 @@ struct SourceRegistry {
     int liveCount = -1;
     bool sync(const Session&, int live);
     SourceLevels levels(const Session&, double time) const;
+    std::vector<SourceId> sourcesForTracks(const std::vector<TrackId>& trackIds) const;
+    size_t hiddenCount() const;
 };
 struct Cable {
     SourceId source;
@@ -75,15 +79,18 @@ enum class GroupSet {
     Pan,
     Eq,
     Listen,
+    InheritNames,
     Reset,
     Disconnect
 };
 void setGroup(const Layout&, Values&, GroupSet, bool unityLevel = false);
+string formatScribbleStripName(const string& raw, size_t maxCharsPerLine = 12, size_t maxLines = 2);
+string resolveStripInheritedName(const Strip&, const PatchBay&, const SourceRegistry&, const Values&);
 struct WorkspaceLayout {
     static constexpr float cellWidth = 90, cellHeight = 74, header = 26, margin = 9;
     static constexpr Location socketOffset{cellWidth * .5f + 5, 34};
     static Rect grabTab(float width) { return {width * .5f - 42, -28, 84, 18}; }
-    static Rect optionsTab(float width, float height) { return {width * .5f - 49, height + 11, 98, 22}; }
+    static Rect optionsTab(float width, float height) { return {width - 98, height + 11, 98, 22}; }
     Location desk{};
     Rect cloud{};
     std::map<SourceId, Location> positions;

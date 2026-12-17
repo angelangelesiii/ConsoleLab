@@ -13,7 +13,299 @@ constexpr std::array iconNames{"Automatic", "Dynamic",  "Condenser", "Ribbon", "
 Rect arrangeRect(Rect cloud) {
     return {cloud.x + cloud.w - 99, cloud.y + 3, 74, 19};
 }
+Rect hiddenRect(Rect cloud) {
+    return {cloud.x + cloud.w - 196, cloud.y + 3, 91, 19};
+}
+string outputPairLabel(const string& socketId) {
+    if (!isStereoOutputSocket(socketId))
+        return outputSocketLabel(socketId);
+    const auto dot = socketId.rfind('.');
+    if (dot == string::npos)
+        return outputSocketLabel(socketId);
+    const string stem = socketId.substr(0, dot);
+    const string left = outputSocketLabel(stem + ".l");
+    const string right = outputSocketLabel(stem + ".r");
+    if (left.ends_with(" L") && right.ends_with(" R")) {
+        const string lBase = left.substr(0, left.size() - 2);
+        const string rBase = right.substr(0, right.size() - 2);
+        if (lBase == rBase)
+            return lBase + " L/R";
+        size_t prefix = 0;
+        while (prefix < lBase.size() && prefix < rBase.size() && lBase[prefix] == rBase[prefix])
+            ++prefix;
+        return lBase + "-" + rBase.substr(prefix);
+    }
+    return left + " / " + right;
+}
 } // namespace
+string auditionLabel(AuditionTarget target, const Layout& board) {
+    if (target.bus == AuditionBus::None)
+        return "off";
+    for (const auto& item : board.items) {
+        if (item.type != Part::Socket || !socketMatchesAudition(item.id, target))
+            continue;
+        if (isStereoOutputSocket(item.id)) {
+            if (target.legs == AuditionLegs::Stereo)
+                return outputPairLabel(item.id);
+            return outputSocketLabel(item.id) + " (Mono)";
+        }
+        return outputSocketLabel(item.id);
+    }
+    return "off";
+}
+void Stage::openAuditionMenu(string socketId, visage::Point screenPos, AuditionTarget current) {
+    if (!isOutputSocket(socketId))
+        return;
+    auditionSocket = std::move(socketId);
+    auditionCurrent = current;
+    auditionCommand.reset();
+    menuPoint = screenPos;
+    mouse = screenPos;
+    popup = Popup::Audition;
+}
+const char* sourceIconAsset(Icon icon) {
+    const size_t idx = size_t(icon);
+    return idx < icons.size() ? icons[idx] : "";
+}
+void applySourceProperty(SourceRegistry& registry, const std::vector<SourceId>& targets,
+                         Stage::Field field, int value) {
+    for (SourceId id : targets) {
+        auto found = registry.sources.find(id);
+        if (found == registry.sources.end())
+            continue;
+        auto& prop = found->second.properties;
+        switch (field) {
+        case Stage::Field::IconChoice:
+            found->second.icon = Icon(value);
+            break;
+        case Stage::Field::Preset:
+            if (value >= 0 && size_t(value) < presets.size())
+                prop = presets.at(size_t(value));
+            break;
+        case Stage::Field::Signal:
+            prop.signal = Signal(value);
+            break;
+        case Stage::Field::Link:
+            prop.balanced = value == 0;
+            if (prop.connector != Connector::Xlr)
+                prop.connector = prop.balanced ? Connector::Trs : Connector::Ts;
+            break;
+        case Stage::Field::Connector:
+            prop.connector = Connector(value);
+            prop.balanced = prop.connector != Connector::Ts;
+            break;
+        case Stage::Field::Mic:
+            prop.condenser = value != 0;
+            prop.requiresPhantom = prop.condenser;
+            break;
+        case Stage::Field::Phantom:
+            prop.requiresPhantom = value != 0;
+            break;
+        case Stage::Field::Step:
+            prop.dbu = std::clamp(prop.dbu + float(value), -80.f, 24.f);
+            break;
+        default:
+            break;
+        }
+    }
+}
+void applySourceLevel(SourceRegistry& registry, const std::vector<SourceId>& targets, float dbu) {
+    const float clamped = std::clamp(std::round(dbu), -80.f, 24.f);
+    for (SourceId id : targets) {
+        if (auto found = registry.sources.find(id); found != registry.sources.end())
+            found->second.properties.dbu = clamped;
+    }
+}
+void drawSourcePropertiesPopup(Canvas& c, Paint& paint, const SourceRegistry& registry,
+                               const std::vector<SourceId>& targets, bool iconsMode,
+                               visage::Point menuPoint, visage::Point mouse, float width, float height,
+                               Rect& outMenu, Rect& outLevel, std::vector<Stage::Control>& outControls,
+                               bool allowHide) {
+    outControls.clear();
+    std::vector<const Source*> resolved;
+    resolved.reserve(targets.size());
+    for (SourceId id : targets) {
+        if (auto it = registry.sources.find(id); it != registry.sources.end())
+            resolved.push_back(&it->second);
+    }
+    if (resolved.empty()) {
+        outMenu = {};
+        outLevel = {};
+        return;
+    }
+    const Source& primary = *resolved.front();
+    const bool batch = resolved.size() > 1;
+    std::vector<const Source*> playbackTargets;
+    for (const Source* s : resolved)
+        if (!s->id.live())
+            playbackTargets.push_back(s);
+    const bool hasPlayback = !playbackTargets.empty();
+    auto allSame = [&](auto getter) {
+        const auto firstVal = getter(*resolved.front());
+        for (size_t i = 1; i < resolved.size(); ++i)
+            if (getter(*resolved[i]) != firstVal)
+                return false;
+        return true;
+    };
+    const float w = 366.f;
+    const float footerStart = hasPlayback ? 454.f : 410.f;
+    const float h = iconsMode ? 394.f : (allowHide ? footerStart + 46.f : footerStart + 24.f);
+    float menuAnchor = menuPoint.x;
+    menuAnchor += menuAnchor + w + 84 < width ? 76.f : -w - 76.f;
+    const float x = std::clamp(menuAnchor, 8.f, std::max(8.f, width - w - 8.f));
+    const float y = std::clamp(menuPoint.y, 40.f, std::max(40.f, height - h - 8.f));
+    outMenu = {x, y, w, h};
+    auto fill = [&](Rect box, unsigned col, float radius = 0) {
+        c.setColor(col);
+        c.roundedRectangle(box.x, box.y, box.w, box.h, radius);
+    };
+    auto label = [&](const string& text, float dx, float dy, float span, float size, unsigned color,
+                     bool left = false) {
+        paint.label(c, text, x + dx, y + dy, span, size, color, false, left);
+    };
+    auto button = [&](Stage::Field field, int value, string text, float dx, float dy, float span,
+                      bool on = false, bool warn = false) {
+        Rect r{x + dx, y + dy, span, 28};
+        outControls.push_back({r, field, value});
+        fill({r.x, r.y + 1, r.w, r.h}, 0x6cffffff, 4);
+        fill(r, 0xff0b0c0f, 4);
+        c.setColor(visage::Brush::vertical(
+            visage::Color(on ? 0xff7395ad : warn ? 0xff5a3330 : 0xff56585b),
+            visage::Color(on ? 0xffb9dbf7 : warn ? 0xff3b201e : 0xff303135)));
+        c.roundedRectangle(r.x + 1, r.y + (on ? 3 : 1), r.w - 2, r.h - 4, 3);
+        c.setColor(on ? 0x57000000 : warn ? 0x66ff9988 : 0x36ffffff);
+        c.roundedRectangleBorder(r.x + 2, r.y + (on ? 3 : 1), r.w - 4, r.h - 5, 3, 1);
+        if (r.contains(mouse.x, mouse.y))
+            fill({r.x + 1, r.y + 2, r.w - 2, r.h - 4}, 0x1affffff, 3);
+        label(text, dx + span / 2, dy + (on ? 15 : 13), span - 6, span < 90 ? 13.f : 14.f,
+              on ? 0xff061627 : warn ? 0xffffc0b5 : white);
+    };
+    for (int i = 1; i <= 8; ++i)
+        fill({x - i, y + 4 - i, w + 2 * i, h + 2 * i}, 0x11000000, 8.f + i);
+    c.setColor(visage::Brush::vertical(visage::Color(0xff303236), visage::Color(0xff1c1e21)));
+    c.roundedRectangle(outMenu.x, outMenu.y, outMenu.w, outMenu.h, 8);
+    c.setColor(0xff62666b);
+    c.roundedRectangleBorder(x, y, w, h, 8, 1);
+    if (iconsMode) {
+        const bool sameIcon = allSame([](const Source& s) { return s.icon; });
+        label(batch ? ("Source icon (" + std::to_string(resolved.size()) + ")") : "Source icon",
+              116, 29, 196, 20, white, true);
+        button(Stage::Field::IconChoice, 0, "Automatic", 218, 15, 102,
+               sameIcon && primary.icon == Icon::Auto);
+        button(Stage::Field::Close, 0, "×", 325, 15, 28);
+        fill({x + 14, y + 58, w - 28, 1}, 0x32ffffff);
+        for (int i = 1; i < int(icons.size()); ++i) {
+            float xx = 13 + 86.f * ((i - 1) % 4), yy = 76 + 132.f * ((i - 1) / 4);
+            Rect r{x + xx, y + yy, 81, 121};
+            bool chosen = sameIcon && int(primary.icon) == i;
+            outControls.push_back({r, Stage::Field::IconChoice, i});
+            fill(r, chosen ? 0xff405972 : r.contains(mouse.x, mouse.y) ? 0xff40464e : 0xff1b1e22, 6);
+            c.setColor(chosen ? 0xff9ad6ff : 0x30ffffff);
+            c.roundedRectangleBorder(r.x, r.y, r.w, r.h, 6, 1);
+            paint.sprite(c, icons[i], r.x + 40.5f, r.y + 48, 1.58f);
+            label(iconNames[i], xx + 40.5f, yy + 100, 72, 14, white);
+        }
+        label("Icons only change how a source looks.", 183, 362, 320, 14, muted);
+        return;
+    }
+    const auto& p = primary.properties;
+    const bool sameSignal = allSame([](const Source& s) { return s.properties.signal; });
+    const bool sameConn = allSame([](const Source& s) { return s.properties.connector; });
+    const bool sameBal = allSame([](const Source& s) { return s.properties.balanced; });
+    const bool sameCond = allSame([](const Source& s) { return s.properties.condenser; });
+    const bool samePhantom = allSame([](const Source& s) { return s.properties.requiresPhantom; });
+    const bool sameDbu = allSame([](const Source& s) { return int(std::round(s.properties.dbu)); });
+    const bool anyMic = std::any_of(resolved.begin(), resolved.end(), [](const Source* s) {
+        return s->properties.signal == Signal::Microphone;
+    });
+    const char* asset = p.connector == Connector::Xlr  ? "sourceXlr"
+                        : p.connector == Connector::Ts ? "sourceTS"
+                                                       : "sourceTRS";
+    paint.sprite(c, asset, x + 36, y + 31, 1.15f);
+    label(batch ? (std::to_string(resolved.size()) + " sources") : primary.name, 148, 22, 164, 19,
+          white, true);
+    label(batch ? "BATCH EDIT · ALL SELECTED"
+                : (primary.id.live() ? "SIMULATED LIVE INPUT" : "PLAYBACK SOURCE"),
+          148, 42, 164, 11.5f, batch ? 0xff94d8ff : muted, true);
+    button(Stage::Field::Pick, 0, "Icon…", 244, 12, 70);
+    button(Stage::Field::Close, 0, "×", 322, 12, 30);
+    auto caption = [&](string str, float dy) { label(str, 181, dy, 330, 13, muted, true); };
+    caption("Preset", 67);
+    const char* names[] = {"Dynamic mic", "Condenser mic", "Instrument", "Balanced line",
+                           "Unbalanced line"};
+    constexpr int profile[] = {0, 1, 4, 2, 3};
+    for (int i = 0; i < 3; ++i)
+        button(Stage::Field::Preset, profile[i], names[i], 15 + 113.f * i, 80, 109);
+    for (int i = 3; i < 5; ++i)
+        button(Stage::Field::Preset, profile[i], names[i], 15 + 170.f * (i - 3), 113, 165);
+    caption("Signal type", 159);
+    for (int i = 0; i < 4; ++i)
+        button(Stage::Field::Signal, i, std::array{"Mic", "Line", "Instrument", "Custom"}[i],
+               15 + 85.f * i, 172, 81, sameSignal && i == int(p.signal));
+    caption("Output connector", 217);
+    for (int i = 0; i < 3; ++i)
+        button(Stage::Field::Connector, i, std::array{"XLR male", "1/4\" TRS", "1/4\" TS"}[i],
+               15 + 113.f * i, 229, 109, sameConn && i == int(p.connector));
+    for (int i = 0; i < 2; ++i)
+        button(Stage::Field::Link, i, i ? "Unbalanced" : "Balanced", 15 + 85.f * i, 265, 81,
+               sameBal && p.balanced == (i == 0));
+    if (anyMic)
+        for (int i = 0; i < 2; ++i)
+            button(Stage::Field::Mic, i, i ? "Condenser" : "Dynamic", 185 + 85.f * i, 265, 81,
+                   sameSignal && sameCond && p.condenser == (i == 1));
+    label("+48V phantom power", 98, 320, 164, 13, muted, true);
+    for (int i = 0; i < 2; ++i)
+        button(Stage::Field::Phantom, i, i ? "Required" : "Off", 185 + 85.f * i, 306, 81,
+               samePhantom && p.requiresPhantom == (i == 1));
+    char levelText[32];
+    if (sameDbu)
+        std::snprintf(levelText, sizeof(levelText), "%+.0f dBu", double(p.dbu));
+    else
+        std::snprintf(levelText, sizeof(levelText), "Mixed");
+    caption("Nominal output", 356);
+    label(levelText, 302, 356, 90, 17, sameDbu ? 0xffa6daff : 0xffffcf86);
+    button(Stage::Field::Step, -1, "−", 15, 373, 32);
+    button(Stage::Field::Step, 1, "+", 319, 373, 32);
+    outLevel = {x + 62, y + 373, 242, 28};
+    outControls.push_back({outLevel, Stage::Field::Level, 0});
+    fill({outLevel.x, y + 385, outLevel.w, 5}, 0xff0b0d0e, 2);
+    float tip = outLevel.x + outLevel.w * (p.dbu + 80) / 104;
+    for (int i = 0; i <= 13; ++i)
+        fill({outLevel.x + i * outLevel.w / 13, y + 379, 1, 3}, muted);
+    fill({tip - 7, y + 377, 14, 22}, 0xff101114, 2);
+    c.setColor(visage::Brush::vertical(visage::Color(0xffe8e8e8), visage::Color(0xff909090)));
+    c.roundedRectangle(tip - 6, y + 378, 12, 19, 2);
+    fill({tip - 1, y + 379, 2, 16}, 0xff242427);
+    if (hasPlayback) {
+        caption("Track color", 415);
+        const unsigned curCol = playbackTargets.front()->color;
+        const bool sameColor = std::all_of(playbackTargets.begin(), playbackTargets.end(),
+                                           [&](const Source* s) { return s->color == curCol; });
+        for (int j = 0; j < int(trackColors); ++j) {
+            Rect sw{x + 15.f + j * 21.f, y + 427.f, 19.f, 19.f};
+            c.setColor(visage::Brush::vertical(visage::Color(light[j]), visage::Color(deep[j])));
+            c.roundedRectangle(sw.x, sw.y, sw.w, sw.h, 3.f);
+            if (sw.contains(mouse.x, mouse.y) || (sameColor && int(curCol) == j)) {
+                c.setColor(white);
+                c.roundedRectangleBorder(sw.x, sw.y, sw.w, sw.h, 3.f, 1.4f);
+            }
+            if (sameColor && int(curCol) == j) {
+                c.setColor(white);
+                c.circle(sw.x + 6.5f, sw.y + 6.5f, 6.f);
+            }
+            outControls.push_back({sw, Stage::Field::ColorChoice, j});
+        }
+    }
+    if (allowHide) {
+        fill({x + 14, y + footerStart, w - 28, 1}, 0x2cffffff);
+        button(Stage::Field::HideSource, 0,
+               batch ? ("Hide & disable " + std::to_string(resolved.size()) + " sources")
+                     : "Hide & disable source",
+               15, footerStart + 9.f, w - 30, false, true);
+    } else {
+        label("Controls input level and +48V gating", 183, footerStart + 10.f, 312, 12, muted);
+    }
+}
 bool Stage::sync(const Session& s, const Layout& board) {
     if (!registry.sync(s, live))
         return false;
@@ -21,11 +313,12 @@ bool Stage::sync(const Session& s, const Layout& board) {
     std::erase_if(brightness, [&](const auto& pair) { return !registry.sources.contains(pair.first); });
     bay.reconcile(registry, board);
     std::erase_if(selection, [&](SourceId id) { return !registry.sources.contains(id); });
+    std::erase_if(propertyTargets, [&](SourceId id) { return !registry.sources.contains(id); });
     if (held)
         finish(false, board);
     if (drag == Drag::Source || drag == Drag::Marquee)
         drag = Drag::None;
-    if (!registry.sources.contains(active) &&
+    if ((propertyTargets.empty() && !registry.sources.contains(active)) &&
         (popup == Popup::Properties || popup == Popup::Icons || drag == Drag::Source))
         dismiss();
     return true;
@@ -58,6 +351,19 @@ bool Stage::down(const visage::MouseEvent& e, Location p, const Layout& board, f
                 dismiss();
                 return true;
             }
+            if (control.field == Field::AuditionChoice) {
+                const auto base = auditionFromSocket(auditionSocket, false);
+                if (v == 0)
+                    auditionCommand = base;
+                else if (v == 1)
+                    auditionCommand = AuditionTarget{base.bus, AuditionLegs::LeftOnly};
+                else if (v == 2)
+                    auditionCommand = AuditionTarget{base.bus, AuditionLegs::RightOnly};
+                else
+                    auditionCommand = AuditionTarget{AuditionBus::None, AuditionLegs::Stereo};
+                dismiss();
+                return true;
+            }
             if (control.field == Field::Order) {
                 layout.arrange(registry, Arrangement(v));
                 dismiss();
@@ -67,47 +373,73 @@ bool Stage::down(const visage::MouseEvent& e, Location p, const Layout& board, f
                 dismiss();
                 return true;
             }
-            auto found = registry.sources.find(active);
-            if (found == registry.sources.end()) {
+            if (control.field == Field::ShowSource) {
+                if (v >= 0 && size_t(v) < hiddenList.size()) {
+                    const SourceId sid = hiddenList[size_t(v)];
+                    if (auto it = registry.sources.find(sid); it != registry.sources.end()) {
+                        it->second.hidden = false;
+                        feedback = "Restored " + it->second.name;
+                    }
+                    layout.sync(registry);
+                    hiddenChanged = true;
+                    if (registry.hiddenCount() == 0)
+                        dismiss();
+                }
+                return true;
+            }
+            if (control.field == Field::ShowAll) {
+                for (auto& [_, src] : registry.sources)
+                    src.hidden = false;
+                layout.sync(registry);
+                hiddenChanged = true;
+                feedback = "Restored all hidden sources";
                 dismiss();
                 return true;
             }
-            auto& prop = found->second.properties;
-            switch (control.field) {
-            case Field::Pick:
+            if (propertyTargets.empty() && registry.sources.contains(active))
+                propertyTargets = {active};
+            if (propertyTargets.empty()) {
+                dismiss();
+                return true;
+            }
+            if (control.field == Field::Pick) {
                 popup = Popup::Icons;
-                break;
-            case Field::IconChoice:
-                found->second.icon = Icon(v);
+            } else if (control.field == Field::IconChoice) {
+                applySourceProperty(registry, propertyTargets, control.field, v);
                 popup = Popup::Properties;
-                break;
-            case Field::Preset:
-                prop = presets.at(v);
-                break;
-            case Field::Signal:
-                prop.signal = Signal(v);
-                break;
-            case Field::Link:
-                prop.balanced = v == 0;
-                if (prop.connector != Connector::Xlr)
-                    prop.connector = prop.balanced ? Connector::Trs : Connector::Ts;
-                break;
-            case Field::Connector:
-                prop.connector = Connector(v);
-                prop.balanced = prop.connector != Connector::Ts;
-                break;
-            case Field::Mic:
-                prop.condenser = v != 0;
-                break;
-            case Field::Step:
-                prop.dbu = std::clamp(prop.dbu + v, -80.f, 24.f);
-                break;
-            case Field::Level:
+            } else if (control.field == Field::ColorChoice) {
+                colorCommand = std::pair{propertyTargets, unsigned(v)};
+                for (SourceId sid : propertyTargets) {
+                    if (!sid.live()) {
+                        for (auto& [k, src] : registry.sources)
+                            if (k.track == sid.track)
+                                src.color = unsigned(v) % trackColors;
+                    }
+                }
+            } else if (control.field == Field::HideSource) {
+                int countHidden = 0;
+                string lastName;
+                for (SourceId sid : propertyTargets) {
+                    if (auto it = registry.sources.find(sid); it != registry.sources.end()) {
+                        it->second.hidden = true;
+                        lastName = it->second.name;
+                        ++countHidden;
+                    }
+                    selection.erase(sid);
+                }
+                bay.reconcile(registry, board);
+                layout.sync(registry);
+                hiddenChanged = true;
+                if (countHidden > 0)
+                    feedback = countHidden == 1
+                                   ? ("Hidden & disabled " + lastName)
+                                   : ("Hidden & disabled " + std::to_string(countHidden) + " sources");
+                dismiss();
+            } else if (control.field == Field::Level) {
                 drag = Drag::Level;
                 move(p, mouse.x);
-                break;
-            default:
-                break;
+            } else {
+                applySourceProperty(registry, propertyTargets, control.field, v);
             }
             return true;
         }
@@ -155,6 +487,9 @@ bool Stage::down(const visage::MouseEvent& e, Location p, const Layout& board, f
         } else if (arrangeRect(r).contains(p.x, p.y)) {
             menuPoint = mouse;
             popup = Popup::Arrange;
+        } else if (registry.hiddenCount() > 0 && hiddenRect(r).contains(p.x, p.y)) {
+            menuPoint = mouse;
+            popup = Popup::Hidden;
         } else if (p.y < r.y + WorkspaceLayout::header) {
             drag = Drag::Cloud;
             grip = {p.x - r.x, p.y - r.y};
@@ -167,6 +502,16 @@ bool Stage::down(const visage::MouseEvent& e, Location p, const Layout& board, f
                     continue;
                 active = i->first;
                 if (e.shouldTriggerPopup()) {
+                    propertyTargets.clear();
+                    if (selection.contains(active) && selection.size() > 1) {
+                        for (SourceId sid : selection)
+                            if (registry.sources.contains(sid))
+                                propertyTargets.push_back(sid);
+                    } else {
+                        selection.clear();
+                        selection.insert(active);
+                        propertyTargets.push_back(active);
+                    }
                     menuPoint = mouse;
                     popup = Popup::Properties;
                     return true;
@@ -249,8 +594,12 @@ bool Stage::move(Location p, float sx, float zoom) {
         break;
     }
     case Drag::Level:
-        if (auto i = registry.sources.find(active); i != registry.sources.end())
-            i->second.properties.dbu = std::round(-80 + 104 * clamp((sx - level.x) / level.w));
+        if (!propertyTargets.empty())
+            applySourceLevel(registry, propertyTargets,
+                             -80.f + 104.f * clamp((sx - level.x) / std::max(1.f, level.w)));
+        else if (auto i = registry.sources.find(active); i != registry.sources.end())
+            i->second.properties.dbu =
+                std::round(-80 + 104 * clamp((sx - level.x) / std::max(1.f, level.w)));
         break;
     default:
         return false;
@@ -295,11 +644,28 @@ void Stage::draw(Canvas& c, Paint& paint, const Camera& cam, float width, float 
         for (int j = 0; j < 2; ++j)
             circle(13 + 4.f * j, 9 + 4.f * i, 1.8f, muted);
     label("SOURCE CLOUD", 80, 12.5f, 111, 13, white, true);
-    unsigned playback = unsigned(registry.sources.size()) - live;
-    if (r.w >= 437)
-        label(std::to_string(playback) + " playback     /     " + std::to_string(live) +
+    size_t visiblePlayback = 0, visibleLive = 0, hiddenN = 0;
+    for (const auto& [_, src] : registry.sources) {
+        if (src.hidden)
+            ++hiddenN;
+        else if (src.id.live())
+            ++visibleLive;
+        else
+            ++visiblePlayback;
+    }
+    if (r.w >= (hiddenN > 0 ? 520.f : 437.f))
+        label(std::to_string(visiblePlayback) + " playback     /     " + std::to_string(visibleLive) +
                   " simulated live",
               239, 12.5f, 179, 11, muted, true);
+    if (hiddenN > 0) {
+        auto hr = hiddenRect(r);
+        bool hOver = Rect{x(hr.x - r.x), y(3), hr.w * z, hr.h * z}.contains(mouse.x, mouse.y) ||
+                     popup == Popup::Hidden;
+        fill(r.w - 196, 3, 91, 19, hOver ? 0x55ffb85c : 0x2cffa94d, 4);
+        c.setColor(hOver ? 0xffffcb7c : 0x88ffb85c);
+        c.roundedRectangleBorder(x(r.w - 196), y(3), 91 * z, 19 * z, 4 * z, 1.f * z);
+        label("Hidden (" + std::to_string(hiddenN) + ")", r.w - 150.5f, 12.5f, 84, 11.5f, 0xffffd89c);
+    }
     auto order = arrangeRect(r);
     bool over = Rect{x(order.x - r.x), y(3), order.w * z, order.h * z}.contains(mouse.x, mouse.y);
     fill(r.w - 99, 3, 74, 19, over ? 0x44ffffff : 0x18ffffff, 4);
@@ -311,6 +677,8 @@ void Stage::draw(Canvas& c, Paint& paint, const Camera& cam, float width, float 
             circle(r.w - 16 + 4.f * j, 9 + 4.f * i, 1.8f, muted);
     if (registry.sources.empty())
         label("Drop WAV files here or add simulated inputs in F2", r.w / 2, 54, r.w - 50, 14, muted);
+    else if (layout.positions.empty())
+        label("All sources hidden — open Hidden to restore them", r.w / 2, 54, r.w - 50, 14, muted);
     auto source = [&](const Source& s, Location pos) {
         float cx = pos.x + WorkspaceLayout::socketOffset.x, cy = pos.y + WorkspaceLayout::socketOffset.y;
         if (x(pos.x) > width || x(pos.x + cw) < 0 || y(pos.y) > height || y(pos.y + ch) < 34)
@@ -379,9 +747,10 @@ void Stage::draw(Canvas& c, Paint& paint, const Camera& cam, float width, float 
         }
     };
     for (auto& [id, s] : registry.sources)
-        if (drag != Drag::Source || id != active)
+        if (!s.hidden && layout.positions.contains(id) && (drag != Drag::Source || id != active))
             source(s, layout.positions.at(id));
-    if (drag == Drag::Source && registry.sources.contains(active))
+    if (drag == Drag::Source && registry.sources.contains(active) &&
+        !registry.sources.at(active).hidden && layout.positions.contains(active))
         source(registry.sources.at(active), layout.positions.at(active));
     if (drag == Drag::Marquee) {
         fill(marquee.x - r.x, marquee.y - r.y, marquee.w, marquee.h, 0x3978bfff);
@@ -429,17 +798,96 @@ void Stage::drawMenu(Canvas& c, Paint& paint, float width, float height) {
         }
         return;
     }
-    bool order = popup == Popup::Arrange;
-    float w = order ? 181.f : 366.f, h = order ? 115.f : 394.f;
+    if (popup == Popup::Properties || popup == Popup::Icons) {
+        std::vector<SourceId> targets = propertyTargets;
+        if (targets.empty() && registry.sources.contains(active))
+            targets.push_back(active);
+        drawSourcePropertiesPopup(c, paint, registry, targets, popup == Popup::Icons, menuPoint,
+                                  mouse, width, height, menu, level, controls, true);
+        return;
+    }
+    const bool hiddenDrawer = popup == Popup::Hidden;
+    if (hiddenDrawer) {
+        hiddenList.clear();
+        for (const auto& [id, src] : registry.sources)
+            if (src.hidden)
+                hiddenList.push_back(id);
+        if (hiddenList.empty()) {
+            dismiss();
+            return;
+        }
+        const int visibleRows = std::min(int(hiddenList.size()), 9);
+        const float dw = 304.f;
+        const float dh = 52.f + float(visibleRows) * 34.f + 44.f;
+        const float dx = std::clamp(menuPoint.x - dw * 0.5f, 8.f, std::max(8.f, width - dw - 8.f));
+        const float dy = std::clamp(menuPoint.y + 12.f, 40.f, std::max(40.f, height - dh - 8.f));
+        menu = {dx, dy, dw, dh};
+        auto fill = [&](Rect box, unsigned col, float radius = 0) {
+            c.setColor(col);
+            c.roundedRectangle(box.x, box.y, box.w, box.h, radius);
+        };
+        for (int i = 1; i <= 8; ++i)
+            fill({dx - i, dy + 4 - i, dw + 2 * i, dh + 2 * i}, 0x11000000, 8.f + i);
+        c.setColor(visage::Brush::vertical(visage::Color(0xff303236), visage::Color(0xff1c1e21)));
+        c.roundedRectangle(dx, dy, dw, dh, 8);
+        c.setColor(0xff62666b);
+        c.roundedRectangleBorder(dx, dy, dw, dh, 8, 1);
+        paint.label(c, "HIDDEN SOURCES (" + std::to_string(hiddenList.size()) + ")",
+                    dx + 122.f, dy + 22.f, 210.f, 13.f, 0xffffd89c, false, true);
+        Rect closeR{dx + dw - 34.f, dy + 9.f, 24.f, 24.f};
+        controls.push_back({closeR, Field::Close, 0});
+        fill(closeR, closeR.contains(mouse.x, mouse.y) ? 0xff494e56 : 0xff2b2e33, 4);
+        paint.label(c, "×", closeR.x + 12.f, closeR.y + 12.f, 20.f, 15.f, white);
+        fill({dx + 12.f, dy + 42.f, dw - 24.f, 1.f}, 0x34ffffff);
+        for (int k = 0; k < visibleRows; ++k) {
+            const auto& src = registry.sources.at(hiddenList[size_t(k)]);
+            const float ry = dy + 48.f + float(k) * 34.f;
+            Rect row{dx + 10.f, ry, dw - 20.f, 30.f};
+            if (row.contains(mouse.x, mouse.y))
+                fill(row, 0x22ffffff, 4);
+            const unsigned swatch = src.id.live() ? 0xffc44743 : light[src.color % trackColors];
+            fill({row.x + 6.f, row.y + 8.f, 12.f, 14.f}, swatch, 3.f);
+            paint.label(c, src.name, row.x + 26.f + 68.f, row.y + 15.f, 136.f, 14.f, white, false,
+                        true);
+            paint.label(c, src.id.live() ? "LIVE" : "TRACK", row.x + 186.f, row.y + 15.f, 44.f,
+                        10.5f, muted);
+            Rect showBtn{row.x + row.w - 60.f, row.y + 3.f, 56.f, 24.f};
+            controls.push_back({showBtn, Field::ShowSource, k});
+            const bool hov = showBtn.contains(mouse.x, mouse.y);
+            fill(showBtn, hov ? 0xff366789 : 0xff27475e, 4.f);
+            c.setColor(hov ? 0xff8ad8ff : 0xff4d88ad);
+            c.roundedRectangleBorder(showBtn.x, showBtn.y, showBtn.w, showBtn.h, 4.f, 1.f);
+            paint.label(c, "Show", showBtn.x + showBtn.w * .5f, showBtn.y + 12.f, showBtn.w - 6.f,
+                        12.5f, 0xffe4f5ff);
+        }
+        const float footY = dy + 52.f + float(visibleRows) * 34.f;
+        fill({dx + 12.f, footY, dw - 24.f, 1.f}, 0x34ffffff);
+        Rect allBtn{dx + 12.f, footY + 8.f, dw - 24.f, 28.f};
+        controls.push_back({allBtn, Field::ShowAll, 0});
+        const bool allHov = allBtn.contains(mouse.x, mouse.y);
+        c.setColor(visage::Brush::vertical(visage::Color(allHov ? 0xff3c7ea6 : 0xff2b5e7f),
+                                           visage::Color(allHov ? 0xff255473 : 0xff1c3f57)));
+        c.roundedRectangle(allBtn.x, allBtn.y, allBtn.w, allBtn.h, 4.f);
+        c.setColor(0xff76c8f2);
+        c.roundedRectangleBorder(allBtn.x, allBtn.y, allBtn.w, allBtn.h, 4.f, 1.f);
+        paint.label(c, "Show all (" + std::to_string(hiddenList.size()) + ")",
+                    allBtn.x + allBtn.w * .5f, allBtn.y + 14.f, allBtn.w - 10.f, 13.5f, white);
+        return;
+    }
+    const bool order = popup == Popup::Arrange;
+    const bool auditionPopup = popup == Popup::Audition;
+    const bool stereoAudition = auditionPopup && isStereoOutputSocket(auditionSocket);
+    float w = order ? 181.f : auditionPopup ? 280.f : 366.f;
+    float h = order ? 115.f : auditionPopup ? (stereoAudition ? 192.f : 130.f) : 305.f;
     const bool desk = popup == Popup::Console || popup == Popup::Set;
     if (desk) {
         w = popup == Popup::Set ? 334.f : 252.f;
-        h = popup == Popup::Set ? 344.f : 273.f;
+        h = popup == Popup::Set ? 344.f : 305.f;
     }
-    // Open beside the source, leaving the connector visible as its properties change.
+    // Open beside the source or output jack, leaving the connector visible as its properties change.
     float menuAnchor = menuPoint.x;
     if (desk)
-        menuAnchor -= w / 2;
+        menuAnchor = menuPoint.x - w + 49.f;
     else if (!order)
         menuAnchor += menuAnchor + w + 84 < width ? 76 : -w - 76;
     float x = std::clamp(menuAnchor, 8.f, std::max(8.f, width - w - 8));
@@ -491,9 +939,10 @@ void Stage::drawMenu(Canvas& c, Paint& paint, float width, float height) {
             entry(Field::Group, 2 * int(GroupSet::Pan), "Center pan and balance", 78);
             entry(Field::Group, 2 * int(GroupSet::Eq), "Flatten channel EQ and GEQ", 110);
             entry(Field::Group, 2 * int(GroupSet::Listen), "Clear PFL and AFL", 142);
-            fill({x + 14, y + 182, w - 28, 1}, 0x34ffffff);
-            entry(Field::Group, 2 * int(GroupSet::Reset), "Reset board…", 191, true);
-            entry(Field::Group, 2 * int(GroupSet::Disconnect), "Clear all connections…", 223, true);
+            entry(Field::Group, 2 * int(GroupSet::InheritNames), "Inherit source names", 174);
+            fill({x + 14, y + 214, w - 28, 1}, 0x34ffffff);
+            entry(Field::Group, 2 * int(GroupSet::Reset), "Reset board…", 223, true);
+            entry(Field::Group, 2 * int(GroupSet::Disconnect), "Clear all connections…", 255, true);
         } else {
             entry(Field::Set, 0, "‹    Set levels", 7);
             label("UNITY", 215, 53, 62, 12, muted);
@@ -511,24 +960,45 @@ void Stage::drawMenu(Canvas& c, Paint& paint, float width, float height) {
         }
         return;
     }
-    if (popup == Popup::Icons) {
-        auto& source = registry.sources.at(active);
-        label("Source icon", 116, 29, 196, 21, white, true);
-        button(Field::IconChoice, 0, "Automatic", 218, 15, 102, source.icon == Icon::Auto);
-        button(Field::Close, 0, "×", 325, 15, 28);
-        fill({x + 14, y + 58, w - 28, 1}, 0x32ffffff);
-        for (int i = 1; i < int(icons.size()); ++i) {
-            float xx = 13 + 86.f * ((i - 1) % 4), yy = 76 + 132.f * ((i - 1) / 4);
-            Rect r{x + xx, y + yy, 81, 121};
-            bool chosen = int(source.icon) == i;
-            controls.push_back({r, Field::IconChoice, i});
-            fill(r, chosen ? 0xff405972 : r.contains(mouse.x, mouse.y) ? 0xff40464e : 0xff1b1e22, 6);
-            c.setColor(chosen ? 0xff9ad6ff : 0x30ffffff);
-            c.roundedRectangleBorder(r.x, r.y, r.w, r.h, 6, 1);
-            paint.sprite(c, icons[i], r.x + 40.5f, r.y + 48, 1.58f);
-            label(iconNames[i], xx + 40.5f, yy + 100, 72, 14, white);
+    if (auditionPopup) {
+        const auto base = auditionFromSocket(auditionSocket, false);
+        label("OUTPUT AUDITION", w / 2, 21, w - 42, 13, muted, true);
+        fill({x + 14, y + 40, w - 28, 1}, 0x34ffffff);
+        auto entry = [&](int value, const string& text, float py, bool activeChoice,
+                         bool stopItem = false) {
+            Rect r{x + 8, y + py, w - 16, 31};
+            controls.push_back({r, Field::AuditionChoice, value});
+            if (activeChoice)
+                fill(r, 0xff283b4a, 4);
+            if (r.contains(mouse.x, mouse.y))
+                fill(r, activeChoice ? 0xff324a5c : 0xff444a51, 4);
+            if (activeChoice) {
+                c.setColor(0xff8ae8ff);
+                c.circle(r.x + 8, r.y + 11.5f, 7);
+            }
+            label(text, w / 2 + 10, py + 15, w - 48, 15,
+                  activeChoice ? 0xffb8f2ff : stopItem ? 0xffffb075 : white, true);
+        };
+        if (stereoAudition) {
+            const auto dot = auditionSocket.rfind('.');
+            const string stem = dot == string::npos ? auditionSocket : auditionSocket.substr(0, dot);
+            const string pair = outputPairLabel(auditionSocket);
+            const string leftName = outputSocketLabel(stem + ".l");
+            const string rightName = outputSocketLabel(stem + ".r");
+            entry(0, "Audition " + pair + " (Stereo)", 46,
+                  auditionCurrent == AuditionTarget{base.bus, AuditionLegs::Stereo});
+            entry(1, "Audition " + leftName + " (Mono)", 77,
+                  auditionCurrent == AuditionTarget{base.bus, AuditionLegs::LeftOnly});
+            entry(2, "Audition " + rightName + " (Mono)", 108,
+                  auditionCurrent == AuditionTarget{base.bus, AuditionLegs::RightOnly});
+            fill({x + 14, y + 145, w - 28, 1}, 0x34ffffff);
+            entry(3, "Stop auditioning", 152, auditionCurrent.bus == AuditionBus::None, true);
+        } else {
+            entry(0, "Audition " + outputSocketLabel(auditionSocket), 46,
+                  auditionCurrent.bus == base.bus);
+            fill({x + 14, y + 83, w - 28, 1}, 0x34ffffff);
+            entry(3, "Stop auditioning", 90, auditionCurrent.bus == AuditionBus::None, true);
         }
-        label("Icons only change how a source looks.", 183, 362, 320, 14, muted);
         return;
     }
     if (order) {
@@ -537,56 +1007,5 @@ void Stage::drawMenu(Canvas& c, Paint& paint, float width, float height) {
                    w - 20);
         return;
     }
-    auto& s = registry.sources.at(active);
-    auto& p = s.properties;
-    const char* asset = p.connector == Connector::Xlr  ? "sourceXlr"
-                        : p.connector == Connector::Ts ? "sourceTS"
-                                                       : "sourceTRS";
-    paint.sprite(c, asset, x + 36, y + 31, 1.15f);
-    label(s.name, 148, 22, 164, 19, white, true);
-    label(s.id.live() ? "SIMULATED LIVE INPUT" : "PLAYBACK SOURCE", 148, 42, 164, 12, muted, true);
-    button(Field::Pick, 0, "Icon…", 244, 12, 70);
-    button(Field::Close, 0, "×", 322, 12, 30);
-    auto caption = [&](string str, float dy) { label(str, 181, dy, 330, 13, muted, true); };
-    caption("Preset", 67);
-    const char* names[] = {"Dynamic mic", "Condenser mic", "Instrument", "Balanced line",
-                           "Unbalanced line"};
-    constexpr int profile[] = {0, 1, 4, 2, 3};
-    for (int i = 0; i < 3; ++i)
-        button(Field::Preset, profile[i], names[i], 15 + 113.f * i, 80, 109);
-    for (int i = 3; i < 5; ++i)
-        button(Field::Preset, profile[i], names[i], 15 + 170.f * (i - 3), 113, 165);
-    caption("Signal type", 159);
-    for (int i = 0; i < 4; ++i)
-        button(Field::Signal, i, std::array{"Mic", "Line", "Instrument", "Custom"}[i], 15 + 85.f * i, 172,
-               81, i == int(p.signal));
-    caption("Output connector", 217);
-    for (int i = 0; i < 3; ++i)
-        button(Field::Connector, i, std::array{"XLR male", "1/4\" TRS", "1/4\" TS"}[i], 15 + 113.f * i,
-               229, 109, i == int(p.connector));
-    for (int i = 0; i < 2; ++i)
-        button(Field::Link, i, i ? "Unbalanced" : "Balanced", 15 + 85.f * i, 265, 81,
-               p.balanced == (i == 0));
-    if (p.signal == Signal::Microphone)
-        for (int i = 0; i < 2; ++i)
-            button(Field::Mic, i, i ? "Condenser" : "Dynamic", 185 + 85.f * i, 265, 81,
-                   p.condenser == (i == 1));
-    char levelText[30];
-    std::snprintf(levelText, sizeof(levelText), "%+.0f dBu", double(p.dbu));
-    caption("Nominal output", 316);
-    label(levelText, 302, 316, 90, 17, 0xffa6daff);
-    button(Field::Step, -1, "−", 15, 333, 32);
-    button(Field::Step, 1, "+", 319, 333, 32);
-    level = {x + 62, y + 333, 242, 28};
-    controls.push_back({level, Field::Level, 0});
-    fill({level.x, y + 345, level.w, 5}, 0xff0b0d0e, 2);
-    float tip = level.x + level.w * (p.dbu + 80) / 104;
-    for (int i = 0; i <= 13; ++i)
-        fill({level.x + i * level.w / 13, y + 339, 1, 3}, muted);
-    fill({tip - 7, y + 337, 14, 22}, 0xff101114, 2);
-    c.setColor(visage::Brush::vertical(visage::Color(0xffe8e8e8), visage::Color(0xff909090)));
-    c.roundedRectangle(tip - 6, y + 338, 12, 19, 2);
-    fill({tip - 1, y + 339, 2, 16}, 0xff242427);
-    label("Illustrative settings only", 183, 377, 312, 12, muted);
 }
 } // namespace lab::ui

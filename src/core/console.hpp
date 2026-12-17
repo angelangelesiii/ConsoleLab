@@ -109,7 +109,15 @@ Snapshot simulate(const Spec&, const Layout&, const Values&, double time, const 
 // Frame 32 is noon. The clockwise half of the rotary sheet contains 31 steps.
 inline constexpr float sendUnity = .5f + 16.f / 62.f;
 float sendGain(float position);
-inline constexpr std::array<int, 12> meterDb{0, -2, -4, -6, -9, -12, -18, -24, -30, -36, -48, -60};
+inline constexpr float micGainMaxDb = 72.f;
+inline constexpr float lineGainOffsetDb = -20.f;
+inline constexpr float lineGainUnityPos = -lineGainOffsetDb / micGainMaxDb;
+inline constexpr float vuReferenceDbfs = -18.f;
+inline float preampGainDb(float normPos, bool isMic) noexcept {
+    const float v = std::clamp(normPos, 0.f, 1.f);
+    return isMic ? (micGainMaxDb * v) : (micGainMaxDb * v + lineGainOffsetDb);
+}
+inline constexpr std::array<int, 12> meterDb{15, 10, 6, 3, 0, -3, -6, -12, -18, -24, -36, -48};
 int meterSegments(float level);
 inline constexpr float faderCapWidth = 12.f;
 inline constexpr char boardName[] = "ConsoleLab AM2442";
@@ -143,4 +151,17 @@ struct Camera {
     void frame(Rect r, float width, float height);
     void zoom(float dx, float dy, float factor);
 };
+enum class AuditionBus { None, Main, Room, Phones, SubA, SubB, Aux1, Aux2, Aux3, Aux4, Fx };
+enum class AuditionLegs { Stereo, LeftOnly, RightOnly };
+struct AuditionTarget {
+    AuditionBus bus = AuditionBus::Main;
+    AuditionLegs legs = AuditionLegs::Stereo;
+    bool operator==(const AuditionTarget&) const = default;
+};
+bool isOutputSocket(const string& id);
+bool isStereoOutputSocket(const string& id);
+bool socketMatchesAudition(const string& socketId, AuditionTarget target);
+AuditionTarget auditionFromSocket(const string& socketId, bool singleLeg);
+AuditionTarget reconcileAudition(AuditionTarget target, const Spec& spec);
+string outputSocketLabel(const string& socketId);
 } // namespace lab

@@ -1,6 +1,6 @@
 # AM2442 application architecture
 
-The root CMake project builds a C++20 console core and the optional Visage desktop application. The current teaching model runs without an audio device, audio callback or DSP graph. The real-time rules in [AGENTS.md](../AGENTS.md) apply to any future audio work.
+The root CMake project builds a C++20 console core (`console_core`), a lock-free real-time DSP engine (`console_dsp`), a `miniaudio` + optional Windows Steinberg GPLv3 ASIO audio I/O & multitrack decoder library (`console_audio`), and the optional Visage desktop application (`ConsoleLab`). All real-time rules in [AGENTS.md](../AGENTS.md) are enforced on the audio callback thread and verified by headless zero-allocation tests (`tests/audio_engine.cpp`). OS-specific COM STA initialization (`ComStaGuard`), native OS file pickers, and Windows ASIO COM/registry access live strictly under `src/platform/<os>/`. The deterministic silent envelope simulator (`src/core/simulation.cpp`) remains intact for the Night Session demo and headless hardware capture modes (`--capture`, `--verify`, `--workspace-shots`).
 
 ## Workspace and timeline
 
@@ -28,9 +28,9 @@ For example, changing an AUX tap involves the send definition, the generated PRE
 
 ## Build and reload boundaries
 
-- [CMakeLists.txt](../CMakeLists.txt) pins JSON 3.12.0 and Visage `c4b9f297693f1241c12312f4d3121c1c4b4017c5`. Keep the local sprite integration reproducible from a clean build. Never maintain changes solely in a downloaded dependency folder.
+- [CMakeLists.txt](../CMakeLists.txt) pins JSON 3.12.0, `miniaudio` 0.11.26 (`MIT-0`, including bundled `dr_wav`/`dr_flac`/`dr_mp3` decoders and resampler), Steinberg GPLv3 ASIO SDK headers (`496a0765`, Windows `CONSOLE_ASIO=ON`), and Visage `c4b9f297693f1241c12312f4d3121c1c4b4017c5` (with reproducible patches `tools/sprite.patch`, `tools/order.patch`, and `tools/dragdrop.patch`). Keep local patches reproducible from a clean build. Never maintain changes solely in a downloaded dependency folder.
 - Save the JSON or a referenced PNG to trigger validation after the edit settles. Preserve the camera, names and surviving parameters on successful reload. Keep the last working kit and show a diagnostic on failure. Verify both paths. Restart for changed fonts, logos and compiled code.
-- Keep logic and geometry testable with `CONSOLE_UI=OFF`. [Desk checks](../tests/desk.cpp) exercise the model and layout. [Artwork checks](../tests/artwork.cmake) validate manifest fields and export headers. Only the native checks exercise texture decoding, input and GPU presentation.
+- Keep core, DSP, and audio logic testable with `CONSOLE_UI=OFF`. [Desk checks](../tests/desk.cpp) exercise the model and layout; [Audio engine checks](../tests/audio_engine.cpp) verify zero-alloc DSP, routing truth tables, true analog `0 VU = -18 dBFS` calibration, generalized `+48V`, brickwall limiting, decoding/resampling, and mock-backend orchestration; [Artwork checks](../tests/artwork.cmake) validate manifest fields and export headers. Only the native checks exercise texture decoding, input and GPU presentation.
 
 See [Studio](STUDIO.md) for reproducible commands and [rendering](GUI_PROTOTYPE_PIPELINE.md) for the asset boundary. [Earlier proposals](history/ARCHITECTURE.md) are archived.
 
@@ -48,9 +48,10 @@ No device or audio callback is opened.
 ## Source activity and identity
 
 The session produces a normalized envelope per source channel. Capture it once per
-simulation step in a SourceLevels snapshot, after track mute, solo and gain but before
-patches, nominal dBu, phantom, MIC/LINE and input trim. Both the five-lens activity
-meters and the patch bay read that same snapshot. Live activity is deterministic
-and independent of transport. The illustrated icon is presentation metadata on
-the stable source ID. It has no electrical effect. The demo Keys track uses two
-deterministic envelopes under one track ID. Both follow one clip timeline.
+simulation step in a SourceLevels snapshot, after track ON state and gain (and non-destructive
+clip `sourceOffset` trimming) but before patches, nominal dBu, phantom, MIC/LINE and input trim.
+Both the five-lens activity meters and the patch bay read that same snapshot. Live activity is
+deterministic and independent of transport. Track reordering mutates only track list order while
+preserving stable `TrackId`s, Source Cloud properties, and patched cables. The illustrated icon
+is presentation metadata on the stable source ID. It has no electrical effect. The demo Keys
+track uses two deterministic envelopes under one track ID. Both follow one clip timeline.
