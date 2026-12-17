@@ -29,7 +29,7 @@ add_library(console_core src/core/console.cpp src/core/layout.cpp src/core/simul
 target_include_directories(console_core PUBLIC src)
 target_link_libraries(console_core PUBLIC nlohmann_json::nlohmann_json)
 strict(console_core)
-add_library(console_dsp STATIC src/dsp/limiter.cpp)
+add_library(console_dsp STATIC src/dsp/limiter.cpp src/dsp/console_graph.cpp src/dsp/console_engine.cpp)
 target_link_libraries(console_dsp PUBLIC console_core)
 strict(console_dsp)
 if(BUILD_TESTING)

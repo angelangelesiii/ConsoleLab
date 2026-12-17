@@ -1,0 +1,1188 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "dsp/console_engine.hpp"
+#include <algorithm>
+#include <cmath>
+
+namespace lab::dsp {
+namespace {
+
+constexpr float kHalfPi = 1.57079632679489661923f;
+
+inline uint32_t packAudition(AuditionTarget t) noexcept {
+    return static_cast<uint32_t>(t.bus) | (static_cast<uint32_t>(t.legs) << 16);
+}
+
+inline AuditionTarget unpackAudition(uint32_t v) noexcept {
+    return AuditionTarget{static_cast<AuditionBus>(v & 0xffffu),
+                          static_cast<AuditionLegs>((v >> 16) & 0xffffu)};
+}
+
+inline float faderTaper(float v) noexcept {
+    const float c = std::clamp(v, 0.0f, 1.0f);
+    return (c <= 0.0f) ? 0.0f : std::pow(10.0f, lab::db(c) / 20.0f);
+}
+
+inline float sendTaper(float v) noexcept {
+    const float c = std::clamp(v, 0.0f, 1.0f);
+    return (c <= 0.0f) ? 0.0f : lab::sendGain(c);
+}
+
+inline float monTaper(float v) noexcept {
+    const float c = std::clamp(v, 0.0f, 1.0f);
+    return 3.162278f * c * std::sqrt(c);
+}
+
+inline float paramAt(ConsoleGraph& g, int idx, float fallback, size_t skipCount) noexcept {
+    if (idx < 0 || static_cast<size_t>(idx) >= g.paramSmoothers.size()) {
+        return fallback;
+    }
+    auto& p = g.paramSmoothers[static_cast<size_t>(idx)];
+    if (p.current() == p.target()) {
+        p.skip(skipCount);
+        return p.target();
+    }
+    return p.next();
+}
+
+inline bool paramSettled(const ConsoleGraph& g, int idx) noexcept {
+    if (idx < 0 || static_cast<size_t>(idx) >= g.paramSmoothers.size()) {
+        return true;
+    }
+    const auto& p = g.paramSmoothers[static_cast<size_t>(idx)];
+    return p.current() == p.target();
+}
+
+inline float paramNext(ConsoleGraph& g, int idx, float fallback) noexcept {
+    if (idx < 0 || static_cast<size_t>(idx) >= g.paramSmoothers.size()) {
+        return fallback;
+    }
+    return g.paramSmoothers[static_cast<size_t>(idx)].next();
+}
+
+inline float paramSettledVal(ConsoleGraph& g, int idx, float fallback, size_t n) noexcept {
+    if (idx < 0 || static_cast<size_t>(idx) >= g.paramSmoothers.size()) {
+        return fallback;
+    }
+    auto& p = g.paramSmoothers[static_cast<size_t>(idx)];
+    p.skip(n);
+    return p.target();
+}
+
+void readTrackSegment(const AudioTrackRef& track, unsigned channel, int64_t frameStart, float* dst,
+                      size_t count, float* clipTemp) noexcept {
+    std::fill_n(dst, count, 0.0f);
+    if (!track.active || track.linearGain == 0.0f || count == 0 || channel >= track.channels) {
+        return;
+    }
+    const int64_t segEnd = frameStart + static_cast<int64_t>(count);
+    for (const auto& clip : track.clips) {
+        if (!clip.reader || clip.lengthFrames <= 0 || channel >= clip.reader->channels()) {
+            continue;
+        }
+        const int64_t clipEnd = clip.startFrame + clip.lengthFrames;
+        const int64_t ovStart = std::max(frameStart, clip.startFrame);
+        const int64_t ovEnd = std::min(segEnd, clipEnd);
+        if (ovStart >= ovEnd) {
+            continue;
+        }
+        const size_t dstOff = static_cast<size_t>(ovStart - frameStart);
+        const size_t ovCount = static_cast<size_t>(ovEnd - ovStart);
+        const int64_t localFrame = ovStart - clip.startFrame;
+        const size_t got = clip.reader->read(channel, localFrame, clipTemp, ovCount);
+        const size_t valid = std::min(got, ovCount);
+        for (size_t i = 0; i < valid; ++i) {
+            dst[dstOff + i] += clipTemp[i] * track.linearGain;
+        }
+    }
+}
+
+void selectAuditionSample(AuditionTarget target, const ConsoleGraph& g, size_t k, float& outL,
+                          float& outR) noexcept {
+    auto legSelect = [&](float l, float r) noexcept {
+        switch (target.legs) {
+        case AuditionLegs::Stereo:
+            outL = l;
+            outR = r;
+            break;
+        case AuditionLegs::LeftOnly:
+            outL = l;
+            outR = l;
+            break;
+        case AuditionLegs::RightOnly:
+            outL = r;
+            outR = r;
+            break;
+        }
+    };
+
+    switch (target.bus) {
+    case AuditionBus::None:
+        outL = 0.0f;
+        outR = 0.0f;
+        break;
+    case AuditionBus::Main:
+        legSelect(g.mainOutL[k], g.mainOutR[k]);
+        break;
+    case AuditionBus::Room:
+        legSelect(g.roomL[k], g.roomR[k]);
+        break;
+    case AuditionBus::Phones:
+        outL = g.phonesL[k];
+        outR = g.phonesR[k];
+        break;
+    case AuditionBus::SubA:
+        if (!g.subs.empty()) {
+            legSelect(g.subOutL[0][k], g.subOutR[0][k]);
+        } else {
+            outL = 0.0f;
+            outR = 0.0f;
+        }
+        break;
+    case AuditionBus::SubB:
+        if (g.subs.size() > 1) {
+            legSelect(g.subOutL[1][k], g.subOutR[1][k]);
+        } else {
+            outL = 0.0f;
+            outR = 0.0f;
+        }
+        break;
+    case AuditionBus::Aux1:
+    case AuditionBus::Aux2:
+    case AuditionBus::Aux3:
+    case AuditionBus::Aux4: {
+        const size_t auxIdx =
+            (target.bus == AuditionBus::Aux1)   ? 0
+            : (target.bus == AuditionBus::Aux2) ? 1
+            : (target.bus == AuditionBus::Aux3) ? 2
+                                                : 3;
+        if (auxIdx < g.auxes.size()) {
+            outL = g.auxOut[auxIdx][k];
+            outR = g.auxOut[auxIdx][k];
+        } else {
+            outL = 0.0f;
+            outR = 0.0f;
+        }
+        break;
+    }
+    case AuditionBus::Fx:
+        outL = g.fxOut[k];
+        outR = g.fxOut[k];
+        break;
+    }
+}
+
+} // namespace
+
+ConsoleEngine::ConsoleEngine() {
+    outputGain_.reset(1.0f);
+    playGain_.reset(0.0f);
+    auditionFade_.reset(1.0f);
+    publishedAudition_.store(packAudition(currentAudition_), std::memory_order_relaxed);
+}
+
+ConsoleEngine::~ConsoleEngine() = default;
+
+void ConsoleEngine::prepare(std::shared_ptr<ConsoleGraph> graph, double sampleRate,
+                            size_t maxBlockSize) {
+    sampleRate_ = std::max(1000.0, sampleRate);
+    maxBlockSize_ = std::max<size_t>(1, maxBlockSize);
+    fadeSamples_ =
+        static_cast<size_t>(std::max<long long>(1, std::llround(sampleRate_ * 0.005)));
+
+    graphSlot_.reset(graph);
+    uiGraphGen_.store(graphSlot_.currentGen(), std::memory_order_release);
+    hasPendingParam_ = false;
+    pendingParam_ = {};
+
+    limiter_.prepare(sampleRate_, maxBlockSize_);
+    outputGain_.reset(requestedOutputLinear_.load(std::memory_order_relaxed));
+
+    playheadFrame_ = 0;
+    playingActive_ = false;
+    requestedPlaying_ = false;
+    looping_ = false;
+    loopIn_ = 0;
+    loopOut_ = 0;
+    pendingStopSeek_ = false;
+    pendingStopFrame_ = 0;
+    xfadeOldFrame_ = 0;
+    xfadeTotal_ = 0;
+    xfadeRemaining_ = 0;
+    playGain_.reset(0.0f);
+    auditionPrimed_ = false;
+
+    if (graph) {
+        currentAudition_ = reconcileAudition(currentAudition_, graph->spec);
+        prevAudition_ = currentAudition_;
+        auditionFade_.reset(1.0f);
+        publishedAudition_.store(packAudition(currentAudition_), std::memory_order_release);
+    }
+}
+
+void ConsoleEngine::swapGraph(std::shared_ptr<ConsoleGraph> nextGraph) {
+    if (!nextGraph) {
+        return;
+    }
+    const uint64_t newGen = graphSlot_.publish(std::move(nextGraph));
+    uiGraphGen_.store(newGen, std::memory_order_release);
+}
+
+void ConsoleEngine::setSessionSnapshot(std::shared_ptr<const AudioSessionSnapshot> snap) {
+    sessionSlot_.publish(std::move(snap));
+}
+
+void ConsoleEngine::setPatchSnapshot(std::shared_ptr<const PatchSnapshot> snap) {
+    patchSlot_.publish(std::move(snap));
+}
+
+void ConsoleEngine::setParam(uint32_t paramIndex, float value) noexcept {
+    paramQueue_.push(ParamCmd{uiGraphGen_.load(std::memory_order_acquire), paramIndex, value});
+}
+
+void ConsoleEngine::setAudition(AuditionTarget target) noexcept {
+    auditionQueue_.push(target);
+}
+
+AuditionTarget ConsoleEngine::audition() const noexcept {
+    return unpackAudition(publishedAudition_.load(std::memory_order_acquire));
+}
+
+void ConsoleEngine::setOutputGainDb(float db) noexcept {
+    float linear = 0.0f;
+    if (std::isfinite(db) && db > -96.0f) {
+        const float clamped = std::min(db, 18.0f);
+        linear = std::pow(10.0f, clamped / 20.0f);
+    }
+    requestedOutputLinear_.store(linear, std::memory_order_relaxed);
+}
+
+void ConsoleEngine::setLimiterEnabled(bool on) noexcept {
+    limiter_.setEnabled(on);
+}
+
+void ConsoleEngine::clearClip() noexcept {
+    outputClipLatched_.store(false, std::memory_order_relaxed);
+}
+
+void ConsoleEngine::setTransport(bool playing, int64_t seekFrame, bool doSeek, bool looping,
+                                 int64_t loopIn, int64_t loopOut) noexcept {
+    transportQueue_.push(TransportCmd{playing, seekFrame, doSeek, looping, loopIn, loopOut});
+}
+
+void ConsoleEngine::reclaimRetired() {
+    graphSlot_.reclaim();
+    sessionSlot_.reclaim();
+    patchSlot_.reclaim();
+}
+
+TelemetryFrame ConsoleEngine::readTelemetry() const noexcept {
+    std::lock_guard<std::mutex> lock(telemetryReadMutex_);
+    const uint8_t cur = telemetryState_.load(std::memory_order_acquire);
+    if ((cur & 0x04u) != 0u) {
+        const uint8_t prev = telemetryState_.exchange(telemetryReadIdx_, std::memory_order_acq_rel);
+        telemetryReadIdx_ = prev & 0x03u;
+    }
+    TelemetryFrame copy = telemetryBuffers_[telemetryReadIdx_];
+    copy.outputClipped = outputClipLatched_.load(std::memory_order_relaxed);
+    return copy;
+}
+
+void ConsoleEngine::publishTelemetry(const TelemetryFrame& frame) noexcept {
+    telemetryBuffers_[telemetryWriteIdx_] = frame;
+    const uint8_t prev =
+        telemetryState_.exchange(static_cast<uint8_t>(telemetryWriteIdx_ | 0x04u),
+                                 std::memory_order_acq_rel);
+    telemetryWriteIdx_ = prev & 0x03u;
+}
+
+void ConsoleEngine::drainCommands(ConsoleGraph* graph, uint64_t activeGraphGen,
+                                  const AudioSessionSnapshot* session) noexcept {
+    // 1. Drain parameter updates tagged with graph generation.
+    if (graph != nullptr) {
+        bool blockedFutureParam = false;
+        if (hasPendingParam_) {
+            if (pendingParam_.graphGen > activeGraphGen) {
+                blockedFutureParam = true;
+            } else {
+                if (pendingParam_.graphGen == activeGraphGen) {
+                    graph->applyParam(pendingParam_.index, pendingParam_.value, sampleRate_);
+                }
+                hasPendingParam_ = false;
+            }
+        }
+        if (!blockedFutureParam) {
+            ParamCmd cmd{};
+            while (paramQueue_.pop(cmd)) {
+                if (cmd.graphGen < activeGraphGen) {
+                    continue;
+                }
+                if (cmd.graphGen > activeGraphGen) {
+                    pendingParam_ = cmd;
+                    hasPendingParam_ = true;
+                    break;
+                }
+                graph->applyParam(cmd.index, cmd.value, sampleRate_);
+            }
+        }
+    }
+
+    // 2. Drain audition target updates and reconcile against active topology.
+    {
+        AuditionTarget nextTarget = currentAudition_;
+        bool hadUpdate = false;
+        AuditionTarget item{};
+        while (auditionQueue_.pop(item)) {
+            nextTarget = item;
+            hadUpdate = true;
+        }
+        if (graph != nullptr) {
+            nextTarget = reconcileAudition(nextTarget, graph->spec);
+        }
+        if (!auditionPrimed_) {
+            prevAudition_ = nextTarget;
+            currentAudition_ = nextTarget;
+            auditionFade_.reset(1.0f);
+            auditionPrimed_ = true;
+        } else if (hadUpdate || nextTarget != currentAudition_) {
+            if (nextTarget != currentAudition_) {
+                prevAudition_ = currentAudition_;
+                currentAudition_ = nextTarget;
+                auditionFade_.reset(0.0f);
+                auditionFade_.setTarget(1.0f, sampleRate_, 5.0f);
+            }
+        }
+        publishedAudition_.store(packAudition(currentAudition_), std::memory_order_release);
+    }
+
+    // 3. Drain transport commands.
+    auto clampFrame = [session](int64_t f) noexcept {
+        f = std::max<int64_t>(0, f);
+        if (session != nullptr && session->durationFrames > 0) {
+            f = std::min(f, session->durationFrames);
+        }
+        return f;
+    };
+
+    TransportCmd tcmd{};
+    while (transportQueue_.pop(tcmd)) {
+        looping_ = tcmd.looping;
+        loopIn_ = std::max<int64_t>(0, tcmd.loopIn);
+        loopOut_ = std::max(loopIn_, tcmd.loopOut);
+        const bool validLoop = looping_ && (loopOut_ > loopIn_);
+
+        if (tcmd.playing) {
+            if (!requestedPlaying_) {
+                if (tcmd.doSeek) {
+                    playheadFrame_ = clampFrame(tcmd.seekFrame);
+                } else if (validLoop &&
+                           (playheadFrame_ >= loopOut_ || playheadFrame_ < loopIn_)) {
+                    playheadFrame_ = loopIn_;
+                } else if (session != nullptr && session->durationFrames > 0 &&
+                           playheadFrame_ >= session->durationFrames) {
+                    playheadFrame_ = 0;
+                }
+                xfadeRemaining_ = 0;
+                pendingStopSeek_ = false;
+                if (!playingActive_) {
+                    playGain_.reset(0.0f);
+                }
+                playGain_.setTarget(1.0f, sampleRate_, 5.0f);
+                playingActive_ = true;
+                requestedPlaying_ = true;
+            } else {
+                if (tcmd.doSeek) {
+                    const int64_t target = clampFrame(tcmd.seekFrame);
+                    if (target != playheadFrame_) {
+                        xfadeOldFrame_ = playheadFrame_;
+                        xfadeTotal_ = fadeSamples_;
+                        xfadeRemaining_ = fadeSamples_;
+                        playheadFrame_ = target;
+                    }
+                }
+                playGain_.setTarget(1.0f, sampleRate_, 5.0f);
+                playingActive_ = true;
+            }
+        } else {
+            if (requestedPlaying_ || playingActive_) {
+                playGain_.setTarget(0.0f, sampleRate_, 5.0f);
+                if (tcmd.doSeek) {
+                    pendingStopSeek_ = true;
+                    pendingStopFrame_ = clampFrame(tcmd.seekFrame);
+                }
+            } else if (tcmd.doSeek) {
+                playheadFrame_ = clampFrame(tcmd.seekFrame);
+                xfadeRemaining_ = 0;
+            }
+            requestedPlaying_ = false;
+        }
+    }
+
+    // 4. Sync final output gain target.
+    const float outLin = requestedOutputLinear_.load(std::memory_order_relaxed);
+    if (outputGain_.target() != outLin) {
+        outputGain_.setTarget(outLin, sampleRate_, 10.0f);
+    }
+}
+
+void ConsoleEngine::readTracksSubBlock(const AudioSessionSnapshot* session, size_t n,
+                                       TelemetryFrame& telemetry) noexcept {
+    if (session == nullptr) {
+        activeTrackChanCount_ = 0;
+        telemetry.sourceCount = 0;
+        return;
+    }
+
+    size_t flatCount = 0;
+    size_t srcIdx = 0;
+    const size_t trackCount = session->tracks.size();
+    for (size_t t = 0; t < trackCount; ++t) {
+        const auto& tr = session->tracks[t];
+        if (t < maxTrackChannels) {
+            trackChanOffsets_[t] = static_cast<uint16_t>(flatCount);
+        }
+        for (unsigned c = 0; c < tr.channels; ++c) {
+            if (srcIdx < TelemetryFrame::maxSources) {
+                telemetry.sourceIds[srcIdx] = SourceId{tr.id, c};
+                ++srcIdx;
+            }
+            if (flatCount < maxTrackChannels) {
+                std::fill_n(trackScratch_[flatCount].data(), n, 0.0f);
+                ++flatCount;
+            }
+        }
+    }
+    activeTrackChanCount_ = flatCount;
+    telemetry.sourceCount = srcIdx;
+
+    if (!playingActive_) {
+        return;
+    }
+
+    size_t pos = 0;
+    while (pos < n) {
+        if (!playingActive_) {
+            break;
+        }
+        if (playGain_.target() == 0.0f && !playGain_.active() && playGain_.current() == 0.0f) {
+            playingActive_ = false;
+            if (pendingStopSeek_) {
+                playheadFrame_ = pendingStopFrame_;
+                pendingStopSeek_ = false;
+            }
+            break;
+        }
+
+        const bool validLoop = looping_ && (loopOut_ > loopIn_);
+        if (validLoop && playheadFrame_ >= loopOut_) {
+            const int64_t loopLen = loopOut_ - loopIn_;
+            const size_t fadeLen = std::min(
+                fadeSamples_, static_cast<size_t>(std::max<int64_t>(0, loopLen / 2)));
+            if (fadeLen > 0) {
+                xfadeOldFrame_ = playheadFrame_;
+                xfadeTotal_ = fadeLen;
+                xfadeRemaining_ = fadeLen;
+            }
+            playheadFrame_ = loopIn_;
+        } else if (!validLoop && session->durationFrames > 0 &&
+                   playheadFrame_ >= session->durationFrames) {
+            playingActive_ = false;
+            requestedPlaying_ = false;
+            playheadFrame_ = session->durationFrames;
+            break;
+        }
+
+        size_t segLen = n - pos;
+        if (validLoop) {
+            segLen = std::min<size_t>(segLen, static_cast<size_t>(loopOut_ - playheadFrame_));
+        } else if (session->durationFrames > 0) {
+            segLen = std::min<size_t>(
+                segLen, static_cast<size_t>(session->durationFrames - playheadFrame_));
+        }
+        if (xfadeRemaining_ > 0) {
+            segLen = std::min(segLen, xfadeRemaining_);
+        }
+        if (segLen == 0) {
+            break;
+        }
+
+        size_t effectiveSeg = segLen;
+        if (playGain_.active()) {
+            for (size_t k = 0; k < segLen; ++k) {
+                playGainTemp_[k] = playGain_.next();
+                if (playGain_.target() == 0.0f && playGain_.current() == 0.0f) {
+                    effectiveSeg = k + 1;
+                    break;
+                }
+            }
+        } else {
+            std::fill_n(playGainTemp_.data(), segLen, playGain_.current());
+        }
+        segLen = effectiveSeg;
+
+        for (size_t t = 0; t < trackCount; ++t) {
+            const auto& tr = session->tracks[t];
+            if (!tr.active || tr.linearGain == 0.0f || t >= maxTrackChannels) {
+                continue;
+            }
+            const size_t baseChan = trackChanOffsets_[t];
+            for (unsigned c = 0; c < tr.channels; ++c) {
+                const size_t flatIdx = baseChan + c;
+                if (flatIdx >= maxTrackChannels) {
+                    break;
+                }
+                float* dst = trackScratch_[flatIdx].data() + pos;
+                readTrackSegment(tr, c, playheadFrame_, dst, segLen, clipTemp_.data());
+                if (xfadeRemaining_ > 0) {
+                    readTrackSegment(tr, c, xfadeOldFrame_, xfadeTemp_.data(), segLen,
+                                     clipTemp_.data());
+                    for (size_t k = 0; k < segLen; ++k) {
+                        const float alpha =
+                            static_cast<float>(xfadeTotal_ - (xfadeRemaining_ - k)) /
+                            static_cast<float>(xfadeTotal_);
+                        dst[k] = xfadeTemp_[k] * (1.0f - alpha) + dst[k] * alpha;
+                    }
+                }
+                float chanPeak = (flatIdx < TelemetryFrame::maxSources)
+                                     ? telemetry.sourcePeaks[flatIdx]
+                                     : 0.0f;
+                for (size_t k = 0; k < segLen; ++k) {
+                    const float s = dst[k] * playGainTemp_[k];
+                    dst[k] = s;
+                    chanPeak = std::max(chanPeak, std::abs(s));
+                }
+                if (flatIdx < TelemetryFrame::maxSources) {
+                    telemetry.sourcePeaks[flatIdx] = chanPeak;
+                }
+            }
+        }
+
+        playheadFrame_ += static_cast<int64_t>(segLen);
+        if (xfadeRemaining_ > 0) {
+            xfadeOldFrame_ += static_cast<int64_t>(segLen);
+            xfadeRemaining_ -= segLen;
+        }
+        pos += segLen;
+
+        if (playGain_.target() == 0.0f && playGain_.current() == 0.0f) {
+            playingActive_ = false;
+            if (pendingStopSeek_) {
+                playheadFrame_ = pendingStopFrame_;
+                pendingStopSeek_ = false;
+            }
+            break;
+        }
+
+        if (validLoop && playheadFrame_ >= loopOut_) {
+            const int64_t loopLen = loopOut_ - loopIn_;
+            const size_t fadeLen = std::min(
+                fadeSamples_, static_cast<size_t>(std::max<int64_t>(0, loopLen / 2)));
+            if (fadeLen > 0) {
+                xfadeOldFrame_ = playheadFrame_;
+                xfadeTotal_ = fadeLen;
+                xfadeRemaining_ = fadeLen;
+            }
+            playheadFrame_ = loopIn_;
+        } else if (!validLoop && session->durationFrames > 0 &&
+                   playheadFrame_ >= session->durationFrames) {
+            playingActive_ = false;
+            requestedPlaying_ = false;
+            playheadFrame_ = session->durationFrames;
+            break;
+        }
+    }
+}
+
+void ConsoleEngine::processSubBlock(ConsoleGraph& g, const AudioSessionSnapshot* session,
+                                    const PatchSnapshot* patch, float* outL, float* outR, size_t n,
+                                    TelemetryFrame& telemetry) noexcept {
+    readTracksSubBlock(session, n, telemetry);
+
+    const size_t auxCount = std::min(g.auxes.size(), ConsoleGraph::maxAux);
+    const size_t groupCount = std::min(g.subs.size(), ConsoleGraph::maxGroups);
+    const size_t stripCount = g.strips.size();
+
+    telemetry.stripCount = std::min(stripCount, TelemetryFrame::maxStrips);
+    telemetry.auxCount = std::min(auxCount, TelemetryFrame::maxAux);
+    telemetry.groupCount = std::min(groupCount, TelemetryFrame::maxGroups);
+
+    for (size_t a = 0; a < auxCount; ++a) {
+        std::fill_n(g.auxBus[a].data(), n, 0.0f);
+    }
+    for (size_t grp = 0; grp < groupCount; ++grp) {
+        std::fill_n(g.subBusL[grp].data(), n, 0.0f);
+        std::fill_n(g.subBusR[grp].data(), n, 0.0f);
+    }
+    std::fill_n(g.fxBus.data(), n, 0.0f);
+    std::fill_n(g.mainBusL.data(), n, 0.0f);
+    std::fill_n(g.mainBusR.data(), n, 0.0f);
+    std::fill_n(g.pflBusL.data(), n, 0.0f);
+    std::fill_n(g.pflBusR.data(), n, 0.0f);
+    std::fill_n(g.aflBusL.data(), n, 0.0f);
+    std::fill_n(g.aflBusR.data(), n, 0.0f);
+
+    auto resolveFeedPtr = [&](const ResolvedFeed& feed) noexcept -> const float* {
+        if (!feed.connected || session == nullptr || feed.trackIndex < 0 ||
+            static_cast<size_t>(feed.trackIndex) >= session->tracks.size()) {
+            return nullptr;
+        }
+        const auto& tr = session->tracks[static_cast<size_t>(feed.trackIndex)];
+        if (!tr.active || feed.channel >= tr.channels ||
+            static_cast<size_t>(feed.trackIndex) >= maxTrackChannels) {
+            return nullptr;
+        }
+        const size_t flatIdx =
+            static_cast<size_t>(trackChanOffsets_[static_cast<size_t>(feed.trackIndex)]) +
+            feed.channel;
+        return (flatIdx < activeTrackChanCount_ && flatIdx < maxTrackChannels)
+                   ? trackScratch_[flatIdx].data()
+                   : nullptr;
+    };
+
+    // 1. Channel strips.
+    for (size_t i = 0; i < stripCount; ++i) {
+        const auto& si = g.strips[i];
+        auto& st = g.stripStates[i];
+        const StripPatch* sp =
+            (patch != nullptr && i < patch->strips.size()) ? &patch->strips[i] : nullptr;
+
+        const ResolvedFeed xlrFeed = sp ? sp->xlr : ResolvedFeed{};
+        const ResolvedFeed lineFeed = sp ? sp->line : ResolvedFeed{};
+        const ResolvedFeed rightFeed = sp ? sp->right : ResolvedFeed{};
+
+        const float* xlrPtr = resolveFeedPtr(xlrFeed);
+        const float* linePtr = resolveFeedPtr(lineFeed);
+        const float* rightPtr = resolveFeedPtr(rightFeed);
+        const bool rightConnected = si.stereo && rightFeed.connected;
+
+        bool stripSettled = paramSettled(g, si.gain) && paramSettled(g, si.level) &&
+                            paramSettled(g, si.pan) && paramSettled(g, si.fx) &&
+                            !st.micMix.active() && !st.padGain.active() &&
+                            !st.phantomMix.active() && !st.polaritySign.active() &&
+                            !st.muteGain.active() && !st.mainAssign.active() && !st.pflGain.active();
+        if (stripSettled) {
+            for (size_t grp = 0; grp < groupCount; ++grp) {
+                if (st.subAssign[grp].active()) {
+                    stripSettled = false;
+                    break;
+                }
+            }
+        }
+        if (stripSettled) {
+            for (size_t a = 0; a < auxCount; ++a) {
+                if (!paramSettled(g, si.aux[a]) || st.auxPreMix[a].active()) {
+                    stripSettled = false;
+                    break;
+                }
+            }
+        }
+
+        if (stripSettled) {
+            const float gainPos = paramSettledVal(g, si.gain, 0.4f, n);
+            const float levelPos = paramSettledVal(g, si.level, 0.0f, n);
+            const float panPos = paramSettledVal(g, si.pan, 0.5f, n);
+            const float fxPos = paramSettledVal(g, si.fx, 0.0f, n);
+            std::array<float, ConsoleGraph::maxAux> auxGainVal{};
+            for (size_t a = 0; a < auxCount; ++a) {
+                auxGainVal[a] = sendTaper(paramSettledVal(g, si.aux[a], 0.0f, n));
+            }
+            const bool isMic = (st.micMix.current() != 0.0f);
+            const float padLin = st.padGain.current();
+            const float phantomLin = st.phantomMix.current();
+            const float pol = st.polaritySign.current();
+            const float muteLin = st.muteGain.current();
+            const float mainAss = st.mainAssign.current();
+            const float pflLin = st.pflGain.current();
+
+            // Check whether strip input is completely silent in settled state.
+            bool hasAudio = false;
+            if (isMic) {
+                const bool phantomOk =
+                    !xlrFeed.requiresPhantom || (xlrFeed.balancedXlr && phantomLin != 0.0f);
+                hasAudio = (xlrPtr != nullptr) && phantomOk;
+            } else {
+                const bool lineOk = (linePtr != nullptr) && !lineFeed.requiresPhantom;
+                const bool rightOk =
+                    rightConnected && (rightPtr != nullptr) && !rightFeed.requiresPhantom;
+                hasAudio = lineOk || rightOk;
+            }
+
+            if (!hasAudio) {
+                continue;
+            }
+
+            const float faderLin = muteLin * faderTaper(levelPos);
+            const float fxGain = sendTaper(fxPos);
+            const bool stereoLine = si.stereo && !isMic;
+            const float panL = stereoLine ? std::clamp(2.0f - 2.0f * panPos, 0.0f, 1.0f)
+                                          : std::cos(panPos * kHalfPi);
+            const float panR =
+                stereoLine ? std::clamp(2.0f * panPos, 0.0f, 1.0f) : std::sin(panPos * kHalfPi);
+
+            const float xlrScale =
+                xlrFeed.sourceScale * std::pow(10.0f, (gainPos * 50.0f) / 20.0f) * padLin *
+                ((xlrFeed.requiresPhantom && (!xlrFeed.balancedXlr || phantomLin == 0.0f)) ? 0.0f
+                                                                                            : 1.0f);
+            const float lineGainDb = gainPos * 50.0f - 20.0f;
+            const float lineGainMul = std::pow(10.0f, lineGainDb / 20.0f) * padLin;
+            const float lineScale =
+                lineFeed.requiresPhantom ? 0.0f : (lineFeed.sourceScale * lineGainMul);
+            const float rightScale =
+                rightConnected
+                    ? (rightFeed.requiresPhantom ? 0.0f : (rightFeed.sourceScale * lineGainMul))
+                    : lineScale;
+
+            float sigPeak = (i < TelemetryFrame::maxStrips) ? telemetry.stripSig[i] : 0.0f;
+            for (size_t k = 0; k < n; ++k) {
+                float preL = 0.0f;
+                float preR = 0.0f;
+                if (isMic) {
+                    const float s = softClipAnalog(xlrPtr[k] * xlrScale);
+                    preL = s;
+                    preR = s;
+                } else {
+                    const float inL = (linePtr != nullptr) ? linePtr[k] * lineScale : 0.0f;
+                    preL = softClipAnalog(inL);
+                    if (rightConnected) {
+                        const float inR = (rightPtr != nullptr) ? rightPtr[k] * rightScale : 0.0f;
+                        preR = softClipAnalog(inR);
+                    } else {
+                        preR = preL;
+                    }
+                }
+
+                sigPeak = std::max(sigPeak, std::max(std::abs(preL), std::abs(preR)));
+
+                // Deferred HPF / Comp / 3-band EQ pass-through.
+                preL *= pol;
+                preR *= pol;
+
+                if (pflLin > 0.0f) {
+                    g.pflBusL[k] += preL * pflLin;
+                    g.pflBusR[k] += preR * pflLin;
+                }
+
+                const float postL = preL * faderLin;
+                const float postR = preR * faderLin;
+                const float preMono = 0.5f * (preL + preR);
+                const float postMono = 0.5f * (postL + postR);
+
+                for (size_t a = 0; a < auxCount; ++a) {
+                    const float send = auxGainVal[a];
+                    if (send > 0.0f) {
+                        const bool isPre = si.auxFixedPre[a] || (st.auxPreMix[a].current() != 0.0f);
+                        g.auxBus[a][k] += (isPre ? preMono : postMono) * send;
+                    }
+                }
+
+                if (fxGain > 0.0f) {
+                    g.fxBus[k] += postMono * fxGain;
+                }
+
+                const float mixL = stereoLine ? (postL * panL) : (postMono * panL);
+                const float mixR = stereoLine ? (postR * panR) : (postMono * panR);
+
+                if (mainAss > 0.0f) {
+                    g.mainBusL[k] += mixL * mainAss;
+                    g.mainBusR[k] += mixR * mainAss;
+                }
+                for (size_t grp = 0; grp < groupCount; ++grp) {
+                    const float subAss = st.subAssign[grp].current();
+                    if (subAss > 0.0f) {
+                        g.subBusL[grp][k] += mixL * subAss;
+                        g.subBusR[grp][k] += mixR * subAss;
+                    }
+                }
+            }
+            if (i < TelemetryFrame::maxStrips) {
+                telemetry.stripSig[i] = sigPeak;
+            }
+        } else {
+            // Sample-accurate ramping path.
+            float sigPeak = (i < TelemetryFrame::maxStrips) ? telemetry.stripSig[i] : 0.0f;
+            for (size_t k = 0; k < n; ++k) {
+                const float gainPos = paramNext(g, si.gain, 0.4f);
+                const float levelPos = paramNext(g, si.level, 0.0f);
+                const float panPos = paramNext(g, si.pan, 0.5f);
+                const float fxPos = paramNext(g, si.fx, 0.0f);
+
+                const float micMix = st.micMix.next();
+                const float padLin = st.padGain.next();
+                const float phantomLin = st.phantomMix.next();
+                const float pol = st.polaritySign.next();
+                const float muteLin = st.muteGain.next();
+                const float mainAss = st.mainAssign.next();
+                const float pflLin = st.pflGain.next();
+
+                float preL = 0.0f;
+                float preR = 0.0f;
+                if (micMix > 0.0f) {
+                    float m = 0.0f;
+                    if (xlrPtr != nullptr) {
+                        const float phantomGate =
+                            xlrFeed.requiresPhantom
+                                ? (xlrFeed.balancedXlr ? phantomLin : 0.0f)
+                                : 1.0f;
+                        const float xlrScale =
+                            xlrFeed.sourceScale * std::pow(10.0f, (gainPos * 50.0f) / 20.0f) *
+                            padLin * phantomGate;
+                        m = softClipAnalog(xlrPtr[k] * xlrScale);
+                    }
+                    preL += micMix * m;
+                    preR += micMix * m;
+                }
+                if (micMix < 1.0f) {
+                    const float lineGainMul =
+                        std::pow(10.0f, (gainPos * 50.0f - 20.0f) / 20.0f) * padLin;
+                    const float lineScale =
+                        lineFeed.requiresPhantom ? 0.0f : (lineFeed.sourceScale * lineGainMul);
+                    const float inL = (linePtr != nullptr) ? linePtr[k] * lineScale : 0.0f;
+                    const float lPre = softClipAnalog(inL);
+                    float rPre = lPre;
+                    if (rightConnected) {
+                        const float rightScale =
+                            rightFeed.requiresPhantom ? 0.0f : (rightFeed.sourceScale * lineGainMul);
+                        const float inR = (rightPtr != nullptr) ? rightPtr[k] * rightScale : 0.0f;
+                        rPre = softClipAnalog(inR);
+                    }
+                    const float lineWeight = 1.0f - micMix;
+                    preL += lineWeight * lPre;
+                    preR += lineWeight * rPre;
+                }
+
+                sigPeak = std::max(sigPeak, std::max(std::abs(preL), std::abs(preR)));
+
+                preL *= pol;
+                preR *= pol;
+
+                if (pflLin > 0.0f) {
+                    g.pflBusL[k] += preL * pflLin;
+                    g.pflBusR[k] += preR * pflLin;
+                }
+
+                const float faderLin = muteLin * faderTaper(levelPos);
+                const float postL = preL * faderLin;
+                const float postR = preR * faderLin;
+                const float preMono = 0.5f * (preL + preR);
+                const float postMono = 0.5f * (postL + postR);
+
+                for (size_t a = 0; a < auxCount; ++a) {
+                    const float send = sendTaper(paramNext(g, si.aux[a], 0.0f));
+                    const float preMix = si.auxFixedPre[a] ? 1.0f : st.auxPreMix[a].next();
+                    const float tap = preMono * preMix + postMono * (1.0f - preMix);
+                    g.auxBus[a][k] += tap * send;
+                }
+
+                g.fxBus[k] += postMono * sendTaper(fxPos);
+
+                float mixL = 0.0f;
+                float mixR = 0.0f;
+                if (si.stereo) {
+                    const float balL = postL * std::clamp(2.0f - 2.0f * panPos, 0.0f, 1.0f);
+                    const float balR = postR * std::clamp(2.0f * panPos, 0.0f, 1.0f);
+                    if (micMix == 0.0f) {
+                        mixL = balL;
+                        mixR = balR;
+                    } else {
+                        const float panL = postMono * std::cos(panPos * kHalfPi);
+                        const float panR = postMono * std::sin(panPos * kHalfPi);
+                        mixL = balL + micMix * (panL - balL);
+                        mixR = balR + micMix * (panR - balR);
+                    }
+                } else {
+                    mixL = postMono * std::cos(panPos * kHalfPi);
+                    mixR = postMono * std::sin(panPos * kHalfPi);
+                }
+
+                g.mainBusL[k] += mixL * mainAss;
+                g.mainBusR[k] += mixR * mainAss;
+                for (size_t grp = 0; grp < groupCount; ++grp) {
+                    const float subAss = st.subAssign[grp].next();
+                    g.subBusL[grp][k] += mixL * subAss;
+                    g.subBusR[grp][k] += mixR * subAss;
+                }
+            }
+            if (i < TelemetryFrame::maxStrips) {
+                telemetry.stripSig[i] = sigPeak;
+            }
+        }
+    }
+
+    // 2. FX Master & Dry FX Return (never feeds back into fxBus).
+    {
+        const auto& fxr = g.fxReturn;
+        auto& st = g.fxReturnState;
+        float fxPeak = telemetry.fxSig;
+        float retPeakL = telemetry.returnL;
+        float retPeakR = telemetry.returnR;
+
+        for (size_t k = 0; k < n; ++k) {
+            const float fxGain =
+                st.fxMuteGain.next() * sendTaper(paramAt(g, fxr.fxLevel, sendUnity, 0));
+            const float fxS = g.fxBus[k] * fxGain;
+            g.fxOut[k] = fxS;
+            fxPeak = std::max(fxPeak, std::abs(fxS));
+
+            const float fxAfl = st.fxAflGain.next();
+            if (fxAfl > 0.0f) {
+                g.aflBusL[k] += fxS * fxAfl;
+                g.aflBusR[k] += fxS * fxAfl;
+            }
+
+            const float retGain =
+                st.retMuteGain.next() * faderTaper(paramAt(g, fxr.retLevel, unity, 0));
+            const float rL = fxS * retGain;
+            const float rR = fxS * retGain;
+            g.retL[k] = rL;
+            g.retR[k] = rR;
+            retPeakL = std::max(retPeakL, std::abs(rL));
+            retPeakR = std::max(retPeakR, std::abs(rR));
+
+            const float retAfl = st.retAflGain.next();
+            if (retAfl > 0.0f) {
+                g.aflBusL[k] += rL * retAfl;
+                g.aflBusR[k] += rR * retAfl;
+            }
+
+            const float retMain = st.retMainAssign.next();
+            if (retMain > 0.0f) {
+                g.mainBusL[k] += rL * retMain;
+                g.mainBusR[k] += rR * retMain;
+            }
+            for (size_t grp = 0; grp < groupCount; ++grp) {
+                const float retSub = st.retSubAssign[grp].next();
+                if (retSub > 0.0f) {
+                    g.subBusL[grp][k] += rL * retSub;
+                    g.subBusR[grp][k] += rR * retSub;
+                }
+            }
+            const float retMono = 0.5f * (rL + rR);
+            for (size_t a = 0; a < auxCount; ++a) {
+                const float send = sendTaper(paramAt(g, fxr.retAux[a], 0.0f, 0));
+                g.auxBus[a][k] += retMono * send;
+            }
+        }
+        telemetry.fxSig = fxPeak;
+        telemetry.returnL = retPeakL;
+        telemetry.returnR = retPeakR;
+    }
+
+    // 3. Split Stereo Subgroups.
+    for (size_t grp = 0; grp < groupCount; ++grp) {
+        const auto& sbi = g.subs[grp];
+        auto& st = g.subStates[grp];
+        float peakL = telemetry.subL[grp];
+        float peakR = telemetry.subR[grp];
+
+        for (size_t k = 0; k < n; ++k) {
+            const float muteLin = st.muteGain.next();
+            const float lGain = muteLin * faderTaper(paramAt(g, sbi.leftLevel, unity, 0));
+            const float rGain = muteLin * faderTaper(paramAt(g, sbi.rightLevel, unity, 0));
+            const float sL = g.subBusL[grp][k] * lGain;
+            const float sR = g.subBusR[grp][k] * rGain;
+            g.subOutL[grp][k] = sL;
+            g.subOutR[grp][k] = sR;
+            peakL = std::max(peakL, std::abs(sL));
+            peakR = std::max(peakR, std::abs(sR));
+
+            const float subAfl = st.aflGain.next();
+            if (subAfl > 0.0f) {
+                g.aflBusL[k] += sL * subAfl;
+                g.aflBusR[k] += sR * subAfl;
+            }
+            const float subMain = st.mainAssign.next();
+            if (subMain > 0.0f) {
+                g.mainBusL[k] += sL * subMain;
+                g.mainBusR[k] += sR * subMain;
+            }
+        }
+        telemetry.subL[grp] = peakL;
+        telemetry.subR[grp] = peakR;
+    }
+
+    // 4. AUX Masters (GEQ pass-through).
+    for (size_t a = 0; a < auxCount; ++a) {
+        const auto& ai = g.auxes[a];
+        auto& st = g.auxStates[a];
+        float peak = telemetry.auxSig[a];
+        for (size_t k = 0; k < n; ++k) {
+            const float auxGain =
+                st.muteGain.next() * sendTaper(paramAt(g, ai.level, sendUnity, 0));
+            const float val = g.auxBus[a][k] * auxGain;
+            g.auxOut[a][k] = val;
+            peak = std::max(peak, std::abs(val));
+
+            const float afl = st.aflGain.next();
+            if (afl > 0.0f) {
+                g.aflBusL[k] += val * afl;
+                g.aflBusR[k] += val * afl;
+            }
+        }
+        telemetry.auxSig[a] = peak;
+    }
+
+    // 5. MAIN L/R Master, Monitor Matrix (PFL > AFL > MAIN), Room & Phones, and Audition Mux.
+    {
+        const auto& m = g.master;
+        auto& st = g.masterState;
+        float mainPkL = telemetry.mainL;
+        float mainPkR = telemetry.mainR;
+        float monPkL = telemetry.monitorL;
+        float monPkR = telemetry.monitorR;
+        float roomPkL = telemetry.roomL;
+        float roomPkR = telemetry.roomR;
+        float phonesPkL = telemetry.phonesL;
+        float phonesPkR = telemetry.phonesR;
+
+        for (size_t k = 0; k < n; ++k) {
+            const float mainGain =
+                st.mainMuteGain.next() * faderTaper(paramAt(g, m.mainLevel, unity, 0));
+            const float mL = g.mainBusL[k] * mainGain;
+            const float mR = g.mainBusR[k] * mainGain;
+            g.mainOutL[k] = mL;
+            g.mainOutR[k] = mR;
+            mainPkL = std::max(mainPkL, std::abs(mL));
+            mainPkR = std::max(mainPkR, std::abs(mR));
+
+            const float mainAfl = st.mainAflGain.next();
+            if (mainAfl > 0.0f) {
+                g.aflBusL[k] += mL * mainAfl;
+                g.aflBusR[k] += mR * mainAfl;
+            }
+
+            const float aflMix = st.aflMonitorMix.next();
+            const float pflMix = st.pflMonitorMix.next();
+            const float underL = mL + aflMix * (g.aflBusL[k] - mL);
+            const float underR = mR + aflMix * (g.aflBusR[k] - mR);
+            const float monL = underL + pflMix * (g.pflBusL[k] - underL);
+            const float monR = underR + pflMix * (g.pflBusR[k] - underR);
+            g.monL[k] = monL;
+            g.monR[k] = monR;
+            monPkL = std::max(monPkL, std::abs(monL));
+            monPkR = std::max(monPkR, std::abs(monR));
+
+            const float monMid = 0.5f * (monL + monR);
+            const float rMono = st.roomMonoMix.next();
+            const float rGain = monTaper(paramAt(g, m.room, 0.48f, 0)) *
+                                st.roomDimGain.next() * st.roomMuteGain.next();
+            const float rL = (monL + rMono * (monMid - monL)) * rGain;
+            const float rR = (monR + rMono * (monMid - monR)) * rGain;
+            g.roomL[k] = rL;
+            g.roomR[k] = rR;
+            roomPkL = std::max(roomPkL, std::abs(rL));
+            roomPkR = std::max(roomPkR, std::abs(rR));
+
+            const float pMono = st.phonesMonoMix.next();
+            const float pGain = monTaper(paramAt(g, m.phones, 0.4f, 0));
+            const float pL = (monL + pMono * (monMid - monL)) * pGain;
+            const float pR = (monR + pMono * (monMid - monR)) * pGain;
+            g.phonesL[k] = pL;
+            g.phonesR[k] = pR;
+            phonesPkL = std::max(phonesPkL, std::abs(pL));
+            phonesPkR = std::max(phonesPkR, std::abs(pR));
+
+            float audL = 0.0f;
+            float audR = 0.0f;
+            selectAuditionSample(currentAudition_, g, k, audL, audR);
+            if (auditionFade_.active()) {
+                float prevL = 0.0f;
+                float prevR = 0.0f;
+                selectAuditionSample(prevAudition_, g, k, prevL, prevR);
+                const float t = auditionFade_.next();
+                audL = prevL + t * (audL - prevL);
+                audR = prevR + t * (audR - prevR);
+            }
+
+            const float trim = (outputGain_.current() == outputGain_.target())
+                                   ? (outputGain_.skip(1), outputGain_.target())
+                                   : outputGain_.next();
+            outL[k] = audL * trim;
+            outR[k] = audR * trim;
+        }
+
+        telemetry.mainL = mainPkL;
+        telemetry.mainR = mainPkR;
+        telemetry.monitorL = monPkL;
+        telemetry.monitorR = monPkR;
+        telemetry.roomL = roomPkL;
+        telemetry.roomR = roomPkR;
+        telemetry.phonesL = phonesPkL;
+        telemetry.phonesR = phonesPkR;
+    }
+
+    // 6. Safety Brickwall Limiter (-0.5 dBFS) + Honest Clip Latch + Sanitize/Clamp.
+    if (limiter_.process(outL, outR, n)) {
+        telemetry.limitingActive = true;
+    }
+
+    float peakL = telemetry.outPeakL;
+    float peakR = telemetry.outPeakR;
+    bool clipped = false;
+    for (size_t k = 0; k < n; ++k) {
+        float l = sanitizeSample(outL[k]);
+        float r = sanitizeSample(outR[k]);
+        if (std::abs(l) >= 1.0f || std::abs(r) >= 1.0f) {
+            clipped = true;
+        }
+        l = std::clamp(l, -1.0f, 1.0f);
+        r = std::clamp(r, -1.0f, 1.0f);
+        outL[k] = l;
+        outR[k] = r;
+        peakL = std::max(peakL, std::abs(l));
+        peakR = std::max(peakR, std::abs(r));
+    }
+    if (clipped) {
+        outputClipLatched_.store(true, std::memory_order_relaxed);
+    }
+    telemetry.outPeakL = peakL;
+    telemetry.outPeakR = peakR;
+}
+
+void ConsoleEngine::process(float* outL, float* outR, size_t frames) noexcept {
+    if (outL == nullptr || outR == nullptr || frames == 0) {
+        return;
+    }
+
+    DenormalGuard denormalGuard;
+
+    const auto* graphEntry = graphSlot_.acquireForAudio();
+    const auto* sessionEntry = sessionSlot_.acquireForAudio();
+    const auto* patchEntry = patchSlot_.acquireForAudio();
+
+    ConsoleGraph* graph = graphEntry ? graphEntry->raw : nullptr;
+    const uint64_t activeGraphGen = graphEntry ? graphEntry->gen : 0;
+    const AudioSessionSnapshot* session = sessionEntry ? sessionEntry->raw : nullptr;
+    const PatchSnapshot* patch = patchEntry ? patchEntry->raw : nullptr;
+
+    drainCommands(graph, activeGraphGen, session);
+
+    if (graph == nullptr) {
+        std::fill_n(outL, frames, 0.0f);
+        std::fill_n(outR, frames, 0.0f);
+        graphSlot_.releaseFromAudio(graphEntry);
+        sessionSlot_.releaseFromAudio(sessionEntry);
+        patchSlot_.releaseFromAudio(patchEntry);
+        return;
+    }
+
+    TelemetryFrame telemetry{};
+    size_t offset = 0;
+    while (offset < frames) {
+        const size_t chunk = std::min<size_t>(ConsoleGraph::subBlockSize, frames - offset);
+        processSubBlock(*graph, session, patch, outL + offset, outR + offset, chunk, telemetry);
+        offset += chunk;
+    }
+
+    telemetry.pflActive = graph->anyPflActive || (graph->masterState.pflMonitorMix.current() > 0.0f);
+    telemetry.aflActive = graph->anyAflActive || (graph->masterState.aflMonitorMix.current() > 0.0f);
+    telemetry.outputClipped = outputClipLatched_.load(std::memory_order_relaxed);
+    telemetry.playheadFrame = playheadFrame_;
+    telemetry.playing = playingActive_;
+
+    publishTelemetry(telemetry);
+
+    graphSlot_.releaseFromAudio(graphEntry);
+    sessionSlot_.releaseFromAudio(sessionEntry);
+    patchSlot_.releaseFromAudio(patchEntry);
+}
+
+} // namespace lab::dsp

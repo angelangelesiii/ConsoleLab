@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <new>
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include "core/console.hpp"
+#include "core/stage.hpp"
+#include "dsp/console_engine.hpp"
+#include "dsp/console_graph.hpp"
 #include "dsp/limiter.hpp"
 #include "dsp/rt_primitives.hpp"
 
@@ -497,16 +503,983 @@ void testBrickwallLimiter() {
         check(noAlloc96.allocations() == 0, "Zero allocations at 96 kHz");
     }
 }
+
+class SineReader final : public lab::dsp::TrackReader {
+  public:
+    SineReader(double sampleRate, int64_t frames, unsigned chans, double freqL, float ampL,
+               double freqR = 0.0, float ampR = 0.0f)
+        : sr_(sampleRate), frames_(frames), chans_(chans), freqL_(freqL), ampL_(ampL),
+          freqR_(freqR == 0.0 ? freqL : freqR), ampR_(ampR) {}
+
+    size_t read(unsigned channel, int64_t frame, float* dst, size_t count) const noexcept override {
+        if (dst == nullptr || count == 0 || channel >= chans_ || frame >= frames_) {
+            return 0;
+        }
+        constexpr double twoPi = 6.28318530717958647692;
+        const double freq = (channel == 0) ? freqL_ : freqR_;
+        const float amp = (channel == 0) ? ampL_ : ampR_;
+        size_t written = 0;
+        for (size_t i = 0; i < count; ++i) {
+            const int64_t f = frame + static_cast<int64_t>(i);
+            if (f < 0) {
+                dst[i] = 0.0f;
+            } else if (f >= frames_) {
+                break;
+            } else {
+                dst[i] = (freq == 0.0)
+                             ? amp
+                             : amp * static_cast<float>(std::sin(twoPi * freq * static_cast<double>(f) / sr_));
+                ++written;
+            }
+        }
+        return written;
+    }
+
+    int64_t totalFrames() const noexcept override { return frames_; }
+    unsigned channels() const noexcept override { return chans_; }
+
+  private:
+    double sr_ = 48000.0;
+    int64_t frames_ = 0;
+    unsigned chans_ = 1;
+    double freqL_ = 1000.0;
+    float ampL_ = 0.0f;
+    double freqR_ = 1000.0;
+    float ampR_ = 0.0f;
+};
+
+float peakAbs(const std::vector<float>& buf) {
+    float p = 0.0f;
+    for (float x : buf) {
+        p = std::max(p, std::abs(x));
+    }
+    return p;
+}
+
+float dbuScale(float dbu) {
+    return std::pow(10.0f, (dbu - 4.0f) / 20.0f);
+}
+
+lab::Values quietDeskDefaults(const lab::Layout& board) {
+    auto v = board.defaults(true);
+    for (const auto& strip : board.strips) {
+        v[strip.id + ".main"] = 0.0f;
+        v[strip.id + ".level"] = lab::unity;
+        v[strip.id + ".gain"] = 0.40f;
+        v[strip.id + ".mic"] = strip.stereo ? 0.0f : 1.0f;
+    }
+    v["main.level"] = lab::unity;
+    v["main.mute"] = 0.0f;
+    v["return.main"] = 1.0f;
+    v["return.level"] = lab::unity;
+    v["fx.level"] = lab::sendUnity;
+    return v;
+}
+
+void setParamById(lab::dsp::ConsoleEngine& engine, const lab::dsp::ConsoleGraph& graph,
+                  const std::string& id, float val) {
+    const int idx = graph.findParam(id);
+    check(idx >= 0, ("Missing param id: " + id).c_str());
+    engine.setParam(static_cast<uint32_t>(idx), val);
+}
+
+void pumpBlocks(lab::dsp::ConsoleEngine& engine, std::vector<float>& outL, std::vector<float>& outR,
+                int blocks) {
+    for (int b = 0; b < blocks; ++b) {
+        engine.process(outL.data(), outR.data(), outL.size());
+    }
+}
+
+void testZeroAllocProcess(const lab::Kit& kit) {
+    constexpr double sr = 48000.0;
+    constexpr size_t block = 256;
+    const auto board = lab::compose(kit.spec, kit.theme);
+    auto v = quietDeskDefaults(board);
+    v["ch1.mic"] = 0.0f;
+    v["ch1.gain"] = 0.40f;
+    v["ch1.pan"] = 0.5f;
+    v["ch1.main"] = 1.0f;
+
+    auto graph = lab::dsp::compileGraph(kit.spec, board, v, sr, block);
+    lab::dsp::ConsoleEngine engine;
+    engine.prepare(graph, sr, block);
+
+    auto reader = std::make_shared<SineReader>(sr, 48000, 1, 1000.0, 0.12589254f);
+    auto session = std::make_shared<lab::dsp::AudioSessionSnapshot>();
+    session->sampleRate = sr;
+    session->durationFrames = 48000;
+    session->tracks.push_back(
+        lab::dsp::AudioTrackRef{1, 1.0f, true, 1, {lab::dsp::AudioClipRef{0, 48000, reader}}});
+
+    auto patch = std::make_shared<lab::dsp::PatchSnapshot>();
+    patch->strips.resize(board.strips.size());
+    patch->strips[0].line = {0, 0, dbuScale(4.0f), false, true, true};
+
+    engine.setSessionSnapshot(session);
+    engine.setPatchSnapshot(patch);
+    engine.setTransport(true, 0, true, true, 100, 600);
+
+    std::vector<float> outL(block, 0.0f), outR(block, 0.0f);
+    const int gainIdx = graph->findParam("ch1.gain");
+    const int panIdx = graph->findParam("ch1.pan");
+    check(gainIdx >= 0 && panIdx >= 0, "Missing ch1 params");
+
+    {
+        ScopedNoAlloc noAlloc;
+        for (int b = 0; b < 20; ++b) {
+            engine.setParam(static_cast<uint32_t>(gainIdx), 0.40f + 0.005f * static_cast<float>(b % 4));
+            engine.setParam(static_cast<uint32_t>(panIdx), (b % 2 == 0) ? 0.25f : 0.75f);
+            if (b == 5) {
+                engine.setAudition({lab::AuditionBus::Main, lab::AuditionLegs::LeftOnly});
+            } else if (b == 10) {
+                engine.setAudition({lab::AuditionBus::Main, lab::AuditionLegs::Stereo});
+            } else if (b == 14) {
+                engine.setTransport(true, 150, true, true, 100, 600);
+            }
+            engine.process(outL.data(), outR.data(), block);
+            (void)engine.readTelemetry();
+        }
+        check(noAlloc.allocations() == 0, "Zero allocations allowed in ConsoleEngine::process and RT controls");
+    }
+    check(peakAbs(outL) > 0.01f && peakAbs(outR) > 0.01f, "Zero-alloc playback must produce audio");
+    engine.reclaimRetired();
+}
+
+void testAnalogGainStagingAndPhantom(const lab::Kit& kit) {
+    constexpr double sr = 48000.0;
+    constexpr size_t block = 256;
+    constexpr float minus18Dbfs = 0.12589254f;
+    const auto board = lab::compose(kit.spec, kit.theme);
+
+    auto runCase = [&](const lab::Values& v, const lab::dsp::ResolvedFeed& xlr,
+                       const lab::dsp::ResolvedFeed& line, float amp) {
+        auto graph = lab::dsp::compileGraph(kit.spec, board, v, sr, block);
+        lab::dsp::ConsoleEngine engine;
+        engine.prepare(graph, sr, block);
+        engine.setLimiterEnabled(false);
+
+        auto reader = std::make_shared<SineReader>(sr, 48000, 1, 1000.0, amp);
+        auto session = std::make_shared<lab::dsp::AudioSessionSnapshot>();
+        session->sampleRate = sr;
+        session->durationFrames = 48000;
+        session->tracks.push_back(
+            lab::dsp::AudioTrackRef{1, 1.0f, true, 1, {lab::dsp::AudioClipRef{0, 48000, reader}}});
+
+        auto patch = std::make_shared<lab::dsp::PatchSnapshot>();
+        patch->strips.resize(board.strips.size());
+        patch->strips[0].xlr = xlr;
+        patch->strips[0].line = line;
+
+        engine.setSessionSnapshot(session);
+        engine.setPatchSnapshot(patch);
+        engine.setTransport(true, 0, true, false, 0, 0);
+
+        std::vector<float> outL(block), outR(block);
+        pumpBlocks(engine, outL, outR, 4); // settle 5 ms fade-in + 2 ms limiter latency
+        const auto tel = engine.readTelemetry();
+        return std::tuple{peakAbs(outL), peakAbs(outR), tel};
+    };
+
+    // 1. +4 dBu into LINE at gain=0.40 (0 dB), pan=0 -> exact 1.0x (-18 dBFS in -> -18 dBFS out).
+    {
+        auto v = quietDeskDefaults(board);
+        v["ch1.mic"] = 0.0f;
+        v["ch1.gain"] = 0.40f;
+        v["ch1.pan"] = 0.0f;
+        v["ch1.main"] = 1.0f;
+        auto [pkL, pkR, tel] = runCase(v, {}, {0, 0, dbuScale(4.0f), false, false, true}, minus18Dbfs);
+        check(std::abs(pkL - minus18Dbfs) < 1e-3f && pkR < 1e-6f && tel.stripSig[0] < 0.2f,
+              "+4 dBu LINE at 0.40 gain must yield exact 1.0x unity");
+    }
+
+    // 2. +4 dBu into LINE at gain=0.0 (-20 dB) -> 0.1x.
+    {
+        auto v = quietDeskDefaults(board);
+        v["ch1.mic"] = 0.0f;
+        v["ch1.gain"] = 0.0f;
+        v["ch1.pan"] = 0.0f;
+        v["ch1.main"] = 1.0f;
+        auto res = runCase(v, {}, {0, 0, dbuScale(4.0f), false, false, true}, minus18Dbfs);
+        check(std::abs(std::get<0>(res) - 0.1f * minus18Dbfs) < 1e-4f,
+              "+4 dBu LINE at 0.0 gain must attenuate by -20 dB (0.1x)");
+    }
+
+    // 3. -36 dBu Condenser (requiresPhantom) into MIC: silent when phantom=0; 1.0x unity when phantom=1 & gain=0.80 (+40 dB).
+    {
+        auto v = quietDeskDefaults(board);
+        v["ch1.mic"] = 1.0f;
+        v["ch1.gain"] = 0.80f;
+        v["ch1.pan"] = 0.0f;
+        v["ch1.main"] = 1.0f;
+        v["ch1.phantom"] = 0.0f;
+        const lab::dsp::ResolvedFeed condenser{0, 0, dbuScale(-36.0f), true, true, true};
+        auto [pkOff, pkOffR, telOff] = runCase(v, condenser, {}, minus18Dbfs);
+        check(pkOff == 0.0f && pkOffR == 0.0f && telOff.stripSig[0] == 0.0f,
+              "Condenser mic must output exact 0.0f when +48V is off");
+
+        v["ch1.phantom"] = 1.0f;
+        auto resOn = runCase(v, condenser, {}, minus18Dbfs);
+        check(std::abs(std::get<0>(resOn) - minus18Dbfs) < 1e-3f,
+              "-36 dBu condenser at +40 dB MIC gain with +48V on must reach unity");
+    }
+
+    // 4. Non-mic Active DI (requiresPhantom=true) requires ALL FOUR: .xlr, mic==1, balancedXlr==true, phantom==1.
+    {
+        auto v = quietDeskDefaults(board);
+        v["ch1.gain"] = 0.40f;
+        v["ch1.pan"] = 0.0f;
+        v["ch1.main"] = 1.0f;
+
+        const lab::dsp::ResolvedFeed diBalanced{0, 0, dbuScale(-20.0f), true, true, true};
+        const lab::dsp::ResolvedFeed diUnbalanced{0, 0, dbuScale(-20.0f), true, false, true};
+
+        v["ch1.mic"] = 1.0f;
+        v["ch1.phantom"] = 0.0f;
+        check(std::get<0>(runCase(v, diBalanced, {}, minus18Dbfs)) == 0.0f, "Active DI silent when +48V off");
+
+        v["ch1.phantom"] = 1.0f;
+        check(std::get<0>(runCase(v, diUnbalanced, {}, minus18Dbfs)) == 0.0f,
+              "Active DI silent when unbalanced");
+
+        v["ch1.mic"] = 0.0f;
+        check(std::get<0>(runCase(v, diBalanced, diBalanced, minus18Dbfs)) == 0.0f,
+              "Active DI silent on LINE / mic==0");
+
+        v["ch1.mic"] = 1.0f;
+        check(std::get<0>(runCase(v, diBalanced, {}, minus18Dbfs)) > 0.01f,
+              "Active DI passes audio when patched to balanced XLR with MIC & +48V on");
+    }
+
+    // 5. -50 dBu Dynamic Mic into LINE at max gain (1.0 -> +30 dB) is -24 dB below unity; into MIC at 1.0 (+50 dB) is -4 dB below unity.
+    {
+        auto v = quietDeskDefaults(board);
+        v["ch1.gain"] = 1.0f;
+        v["ch1.pan"] = 0.0f;
+        v["ch1.main"] = 1.0f;
+        const lab::dsp::ResolvedFeed dyn{0, 0, dbuScale(-50.0f), false, true, true};
+
+        v["ch1.mic"] = 0.0f;
+        const float pkLine = std::get<0>(runCase(v, {}, dyn, minus18Dbfs));
+        const float expectedLine = minus18Dbfs * std::pow(10.0f, -24.0f / 20.0f);
+        check(std::abs(pkLine - expectedLine) < 1e-4f,
+              "-50 dBu dynamic mic at max LINE gain must be -24 dB below unity");
+
+        v["ch1.mic"] = 1.0f;
+        const float pkMic = std::get<0>(runCase(v, dyn, {}, minus18Dbfs));
+        const float expectedMic = minus18Dbfs * std::pow(10.0f, -4.0f / 20.0f);
+        check(std::abs(pkMic - expectedMic) < 1e-3f,
+              "-50 dBu dynamic mic at max MIC gain (+50 dB) must be -4 dB below unity");
+    }
+
+    // 6. +4 dBu into MIC at gain=0.40 (+20 dB) on -18 dBFS stem soft-saturates < 1.0f and lights stripSig >= 0.71f; PAD restores -18 dBFS.
+    {
+        auto v = quietDeskDefaults(board);
+        v["ch1.mic"] = 1.0f;
+        v["ch1.gain"] = 0.40f;
+        v["ch1.pan"] = 0.0f;
+        v["ch1.main"] = 1.0f;
+        v["ch1.pad"] = 0.0f;
+        const lab::dsp::ResolvedFeed lineInMic{0, 0, dbuScale(4.0f), false, true, true};
+
+        const auto resHot = runCase(v, lineInMic, {}, minus18Dbfs);
+        check(std::get<0>(resHot) > 0.85f && std::get<0>(resHot) < 1.0f &&
+                  std::get<2>(resHot).stripSig[0] >= 0.71f,
+              "Overdriven +4 dBu in MIC must soft-saturate below 1.0f and trigger SIG >= 0.71f");
+
+        v["ch1.pad"] = 1.0f;
+        const auto resPad = runCase(v, lineInMic, {}, minus18Dbfs);
+        check(std::abs(std::get<0>(resPad) - minus18Dbfs) < 1e-3f &&
+                  std::get<2>(resPad).stripSig[0] < 0.2f,
+              "Engaging -20 dB PAD must restore clean -18 dBFS level");
+    }
+}
+
+void testFullRoutingTruthTable(const lab::Kit& kit) {
+    constexpr double sr = 48000.0;
+    constexpr size_t block = 256;
+    const auto board = lab::compose(kit.spec, kit.theme);
+    std::vector<float> outL(block), outR(block);
+
+    auto r1 = std::make_shared<SineReader>(sr, 48000, 1, 1000.0, 0.2f);
+    auto r2 = std::make_shared<SineReader>(sr, 48000, 1, 1000.0, 0.2f);
+    auto rSilent = std::make_shared<SineReader>(sr, 48000, 1, 1000.0, 0.0f);
+    auto session = std::make_shared<lab::dsp::AudioSessionSnapshot>();
+    session->sampleRate = sr;
+    session->durationFrames = 48000;
+    session->tracks.push_back({1, 1.0f, true, 1, {{0, 48000, r1}}});
+    session->tracks.push_back({2, 1.0f, true, 1, {{0, 48000, r2}}});
+    session->tracks.push_back({3, 1.0f, true, 1, {{0, 48000, rSilent}}});
+
+    // 1. Pre/Post AUX sends under channel mute & fader 0.
+    {
+        auto v = quietDeskDefaults(board);
+        v["ch1.mic"] = 0.0f;
+        v["ch1.gain"] = 0.40f;
+        v["ch1.pan"] = 0.0f;
+        v["ch1.main"] = 1.0f;
+        v["ch1.subA"] = 1.0f;
+        v["ch1.aux1"] = lab::sendUnity; // switchable -> starts POST
+        v["ch1.aux1.pre"] = 0.0f;
+        v["ch1.aux3"] = lab::sendUnity; // fixed PRE
+        v["ch1.fx"] = lab::sendUnity;
+        v["ch1.pfl"] = 1.0f;
+        v["ch1.mute"] = 1.0f;
+        v["ch1.level"] = 0.0f;
+
+        auto graph = lab::dsp::compileGraph(kit.spec, board, v, sr, block);
+        lab::dsp::ConsoleEngine engine;
+        engine.prepare(graph, sr, block);
+        auto patch = std::make_shared<lab::dsp::PatchSnapshot>();
+        patch->strips.resize(board.strips.size());
+        patch->strips[0].line = {0, 0, 1.0f, false, false, true};
+        engine.setSessionSnapshot(session);
+        engine.setPatchSnapshot(patch);
+        engine.setTransport(true, 0, true, false, 0, 0);
+
+        pumpBlocks(engine, outL, outR, 4);
+        const auto tel = engine.readTelemetry();
+        check(tel.auxSig[2] > 0.1f && tel.pflActive && tel.monitorL > 0.1f,
+              "PRE aux and PFL must stay live when channel is muted and fader is 0");
+        check(tel.auxSig[0] < 1e-6f && tel.fxSig < 1e-6f && tel.mainL < 1e-6f && tel.subL[0] < 1e-6f,
+              "POST aux, FX, MAIN, and SUB must fall silent when channel is muted / fader is 0");
+    }
+
+    // 2. Polarity flip cancellation across MAIN, SUB 1-2, AUX 3, and FX.
+    {
+        auto v = quietDeskDefaults(board);
+        for (auto ch : {"ch1", "ch2"}) {
+            v[std::string(ch) + ".mic"] = 0.0f;
+            v[std::string(ch) + ".gain"] = 0.40f;
+            v[std::string(ch) + ".pan"] = 0.0f;
+            v[std::string(ch) + ".main"] = 1.0f;
+            v[std::string(ch) + ".subA"] = 1.0f;
+            v[std::string(ch) + ".aux3"] = lab::sendUnity;
+            v[std::string(ch) + ".fx"] = lab::sendUnity;
+        }
+        v["ch2.polarity"] = 1.0f;
+
+        auto graph = lab::dsp::compileGraph(kit.spec, board, v, sr, block);
+        lab::dsp::ConsoleEngine engine;
+        engine.prepare(graph, sr, block);
+        auto patch = std::make_shared<lab::dsp::PatchSnapshot>();
+        patch->strips.resize(board.strips.size());
+        patch->strips[0].line = {0, 0, 1.0f, false, false, true};
+        patch->strips[1].line = {1, 0, 1.0f, false, false, true};
+        engine.setSessionSnapshot(session);
+        engine.setPatchSnapshot(patch);
+        engine.setTransport(true, 0, true, false, 0, 0);
+
+        pumpBlocks(engine, outL, outR, 4);
+        const auto tel = engine.readTelemetry();
+        check(tel.mainL < 1e-4f && tel.subL[0] < 1e-4f && tel.auxSig[2] < 1e-4f && tel.fxSig < 1e-4f,
+              "Polarity flip on identical channel must cancel across MAIN, SUB, AUX, and FX");
+    }
+
+    // 3. Stereo strip ch17/18 in LINE mode: L normalizes to R; silent R plug breaks normalization.
+    {
+        size_t stereoIdx = 0;
+        while (stereoIdx < board.strips.size() && !board.strips[stereoIdx].stereo) {
+            ++stereoIdx;
+        }
+        check(stereoIdx < board.strips.size(), "Expected stereo strip");
+        const std::string sid = board.strips[stereoIdx].id;
+
+        auto v = quietDeskDefaults(board);
+        v[sid + ".mic"] = 0.0f;
+        v[sid + ".gain"] = 0.40f;
+        v[sid + ".pan"] = 0.5f;
+        v[sid + ".main"] = 1.0f;
+
+        auto graph = lab::dsp::compileGraph(kit.spec, board, v, sr, block);
+        lab::dsp::ConsoleEngine engine;
+        engine.prepare(graph, sr, block);
+
+        auto patchNorm = std::make_shared<lab::dsp::PatchSnapshot>();
+        patchNorm->strips.resize(board.strips.size());
+        patchNorm->strips[stereoIdx].line = {0, 0, 1.0f, false, false, true};
+
+        engine.setSessionSnapshot(session);
+        engine.setPatchSnapshot(patchNorm);
+        engine.setTransport(true, 0, true, false, 0, 0);
+        pumpBlocks(engine, outL, outR, 4);
+        check(peakAbs(outL) > 0.1f && std::abs(peakAbs(outL) - peakAbs(outR)) < 1e-5f,
+              "Stereo LINE left must normalize to right when right socket is unpatched");
+
+        auto patchBroken = std::make_shared<lab::dsp::PatchSnapshot>(*patchNorm);
+        patchBroken->strips[stereoIdx].right = {2, 0, 1.0f, false, false, true};
+        engine.setPatchSnapshot(patchBroken);
+        pumpBlocks(engine, outL, outR, 4);
+        check(peakAbs(outL) > 0.1f && peakAbs(outR) < 1e-6f,
+              "Silent right plug must break stereo L-to-R normalization");
+    }
+
+    // 4. Split stereo subA independent left/right faders, mute, MAIN assign, and subA.afl when subA.main==0.
+    {
+        auto v = quietDeskDefaults(board);
+        v["ch1.mic"] = 0.0f;
+        v["ch1.gain"] = 0.40f;
+        v["ch1.pan"] = 0.5f;
+        v["ch1.main"] = 0.0f;
+        v["ch1.subA"] = 1.0f;
+        v["subA.main"] = 0.0f;
+        v["subA.afl"] = 1.0f;
+        v["subA.left.level"] = lab::unity;
+        v["subA.right.level"] = 0.0f;
+
+        auto graph = lab::dsp::compileGraph(kit.spec, board, v, sr, block);
+        lab::dsp::ConsoleEngine engine;
+        engine.prepare(graph, sr, block);
+        auto patch = std::make_shared<lab::dsp::PatchSnapshot>();
+        patch->strips.resize(board.strips.size());
+        patch->strips[0].line = {0, 0, 1.0f, false, false, true};
+        engine.setSessionSnapshot(session);
+        engine.setPatchSnapshot(patch);
+        engine.setTransport(true, 0, true, false, 0, 0);
+
+        pumpBlocks(engine, outL, outR, 4);
+        auto tel = engine.readTelemetry();
+        check(tel.subL[0] > 0.1f && tel.subR[0] < 1e-6f && tel.mainL < 1e-6f &&
+                  tel.aflActive && tel.monitorL > 0.1f && tel.monitorR < 1e-6f,
+              "SubA split L/R faders and AFL must operate even with subA.main == 0");
+
+        setParamById(engine, *graph, "subA.right.level", lab::unity);
+        setParamById(engine, *graph, "subA.main", 1.0f);
+        pumpBlocks(engine, outL, outR, 20);
+        tel = engine.readTelemetry();
+        check(tel.subR[0] > 0.1f && tel.mainR > 0.1f, "SubA main assign must feed MAIN L/R");
+
+        setParamById(engine, *graph, "subA.mute", 1.0f);
+        pumpBlocks(engine, outL, outR, 2);
+        tel = engine.readTelemetry();
+        check(tel.subL[0] < 1e-6f && tel.subR[0] < 1e-6f && tel.mainL < 1e-6f,
+              "SubA mute must silence both sub legs and MAIN contribution");
+    }
+
+    // 5. Dry FX path (ch1.fx -> fx.level -> return.level -> return.main / return.subA / return.aux3) with zero feedback.
+    {
+        auto v = quietDeskDefaults(board);
+        v["ch1.mic"] = 0.0f;
+        v["ch1.gain"] = 0.40f;
+        v["ch1.fx"] = lab::sendUnity;
+        v["fx.level"] = lab::sendUnity;
+        v["return.level"] = lab::unity;
+        v["return.main"] = 1.0f;
+        v["return.subA"] = 1.0f;
+        v["return.aux3"] = lab::sendUnity;
+        v["subA.left.level"] = 0.0f; // verify return enters BEFORE sub fader/mute
+        v["subA.right.level"] = lab::unity;
+        v["subA.main"] = 0.0f;
+
+        auto graph = lab::dsp::compileGraph(kit.spec, board, v, sr, block);
+        lab::dsp::ConsoleEngine engine;
+        engine.prepare(graph, sr, block);
+        auto patch = std::make_shared<lab::dsp::PatchSnapshot>();
+        patch->strips.resize(board.strips.size());
+        patch->strips[0].line = {0, 0, 1.0f, false, false, true};
+        engine.setSessionSnapshot(session);
+        engine.setPatchSnapshot(patch);
+        engine.setTransport(true, 0, true, false, 0, 0);
+
+        pumpBlocks(engine, outL, outR, 4);
+        const auto tel = engine.readTelemetry();
+        check(std::abs(tel.fxSig - 0.2f) < 1e-3f && std::abs(tel.returnL - 0.2f) < 1e-3f &&
+                  std::abs(tel.mainL - 0.2f) < 1e-3f && tel.subL[0] < 1e-6f &&
+                  std::abs(tel.subR[0] - 0.2f) < 1e-3f && std::abs(tel.auxSig[2] - 0.2f) < 1e-3f,
+              "Dry FX send->return path must feed main/sub/aux accurately without feedback");
+    }
+
+    // 6. PFL > AFL > MAIN priority, MAIN untouched, and room/phones local controls.
+    {
+        auto v = quietDeskDefaults(board);
+        v["ch1.mic"] = 0.0f;
+        v["ch1.gain"] = 0.40f;
+        v["ch1.pan"] = 0.0f;
+        v["ch1.main"] = 1.0f; // MAIN L = 0.2, MAIN R = 0
+        v["ch2.mic"] = 0.0f;
+        v["ch2.gain"] = 0.40f;
+        v["ch2.pan"] = 1.0f;
+        v["ch2.aux2"] = lab::sendUnity;
+        v["ch2.aux2.pre"] = 1.0f;
+        v["room"] = 0.46415888f; // ~1.0x monitorGain
+        v["phones"] = 0.46415888f;
+
+        auto graph = lab::dsp::compileGraph(kit.spec, board, v, sr, block);
+        lab::dsp::ConsoleEngine engine;
+        engine.prepare(graph, sr, block);
+        auto patch = std::make_shared<lab::dsp::PatchSnapshot>();
+        patch->strips.resize(board.strips.size());
+        patch->strips[0].line = {0, 0, 1.0f, false, false, true};
+        patch->strips[1].line = {1, 0, 1.0f, false, false, true};
+        engine.setSessionSnapshot(session);
+        engine.setPatchSnapshot(patch);
+        engine.setTransport(true, 0, true, false, 0, 0);
+
+        pumpBlocks(engine, outL, outR, 4);
+        auto tel = engine.readTelemetry();
+        check(!tel.pflActive && !tel.aflActive && tel.monitorL > 0.15f && tel.monitorR < 1e-5f,
+              "Monitor must follow MAIN when no PFL/AFL is active");
+
+        setParamById(engine, *graph, "aux2.afl", 1.0f);
+        pumpBlocks(engine, outL, outR, 2);
+        tel = engine.readTelemetry();
+        check(!tel.pflActive && tel.aflActive && tel.monitorL > 0.15f && tel.monitorR > 0.15f &&
+                  tel.mainL > 0.15f && tel.mainR < 1e-5f,
+              "AFL must override monitor without altering MAIN L/R");
+
+        setParamById(engine, *graph, "ch1.pfl", 1.0f);
+        pumpBlocks(engine, outL, outR, 2);
+        tel = engine.readTelemetry();
+        check(tel.pflActive && tel.monitorL > 0.15f && tel.monitorR > 0.15f && tel.mainR < 1e-5f,
+              "PFL must take priority over AFL while keeping MAIN untouched");
+
+        // Room/phones local controls: ch1 PFL is centered mono (L==R), switch back to MAIN (L=0.2, R=0) to test mono!
+        setParamById(engine, *graph, "ch1.pfl", 0.0f);
+        setParamById(engine, *graph, "aux2.afl", 0.0f);
+        setParamById(engine, *graph, "room.mono", 1.0f);
+        pumpBlocks(engine, outL, outR, 2);
+        tel = engine.readTelemetry();
+        check(std::abs(tel.roomL - 0.1f) < 1e-3f && std::abs(tel.roomR - 0.1f) < 1e-3f &&
+                  tel.phonesL > 0.18f && tel.phonesR < 1e-5f,
+              "room.mono must sum room L/R only without affecting phones");
+
+        setParamById(engine, *graph, "room.dim", 1.0f);
+        pumpBlocks(engine, outL, outR, 2);
+        tel = engine.readTelemetry();
+        check(std::abs(tel.roomL - 0.01f) < 1e-4f && tel.phonesL > 0.18f,
+              "room.dim must attenuate room by -20 dB only");
+
+        setParamById(engine, *graph, "room.mute", 1.0f);
+        pumpBlocks(engine, outL, outR, 2);
+        tel = engine.readTelemetry();
+        check(tel.roomL < 1e-6f && tel.roomR < 1e-6f && tel.phonesL > 0.18f,
+              "room.mute must silence room only");
+
+        setParamById(engine, *graph, "phones.mono", 1.0f);
+        pumpBlocks(engine, outL, outR, 2);
+        tel = engine.readTelemetry();
+        check(std::abs(tel.phonesL - 0.1f) < 1e-3f && std::abs(tel.phonesR - 0.1f) < 1e-3f,
+              "phones.mono must sum phones L/R independently");
+    }
+}
+
+void testOutputAuditioningAndLimiterClipping(const lab::Kit& kit) {
+    constexpr double sr = 48000.0;
+    constexpr size_t block = 256;
+    const auto board = lab::compose(kit.spec, kit.theme);
+    std::vector<float> outL(block), outR(block);
+
+    auto rL = std::make_shared<SineReader>(sr, 48000, 1, 1000.0, 0.25f);
+    auto rR = std::make_shared<SineReader>(sr, 48000, 1, 500.0, 0.125f);
+    auto rHot = std::make_shared<SineReader>(sr, 48000, 1, 440.0, 2.0f); // +6 dBFS
+    auto rMinus18 = std::make_shared<SineReader>(sr, 48000, 1, 1000.0, 0.12589254f);
+    auto session = std::make_shared<lab::dsp::AudioSessionSnapshot>();
+    session->sampleRate = sr;
+    session->durationFrames = 48000;
+    session->tracks.push_back({1, 1.0f, true, 1, {{0, 48000, rL}}});
+    session->tracks.push_back({2, 1.0f, true, 1, {{0, 48000, rR}}});
+    session->tracks.push_back({3, 1.0f, true, 1, {{0, 48000, rHot}}});
+    session->tracks.push_back({4, 1.0f, true, 1, {{0, 48000, rMinus18}}});
+
+    // 1. Auditioning matrix checks.
+    {
+        auto v = quietDeskDefaults(board);
+        v["ch1.mic"] = 0.0f;
+        v["ch1.gain"] = 0.40f;
+        v["ch1.pan"] = 0.0f;
+        v["ch1.main"] = 1.0f;
+        v["ch1.aux1"] = lab::sendUnity;
+        v["ch1.aux1.pre"] = 1.0f;
+        v["ch2.mic"] = 0.0f;
+        v["ch2.gain"] = 0.40f;
+        v["ch2.pan"] = 1.0f;
+        v["ch2.main"] = 1.0f;
+        v["ch2.subA"] = 1.0f;
+        v["subA.main"] = 0.0f;
+        v["ch2.pfl"] = 1.0f;
+        v["room"] = 0.46415888f;
+        v["phones"] = 0.46415888f;
+        v["phones.mono"] = 1.0f;
+
+        auto graph = lab::dsp::compileGraph(kit.spec, board, v, sr, block);
+        lab::dsp::ConsoleEngine engine;
+        engine.prepare(graph, sr, block);
+        auto patch = std::make_shared<lab::dsp::PatchSnapshot>();
+        patch->strips.resize(board.strips.size());
+        patch->strips[0].line = {0, 0, 1.0f, false, false, true};
+        patch->strips[1].line = {1, 0, 1.0f, false, false, true};
+        engine.setSessionSnapshot(session);
+        engine.setPatchSnapshot(patch);
+        engine.setTransport(true, 0, true, false, 0, 0);
+
+        engine.setAudition({lab::AuditionBus::Main, lab::AuditionLegs::Stereo});
+        pumpBlocks(engine, outL, outR, 4);
+        check(std::abs(peakAbs(outL) - 0.25f) < 1e-3f && std::abs(peakAbs(outR) - 0.125f) < 1e-3f,
+              "Audition Main/Stereo must carry independent L and R");
+
+        engine.setAudition({lab::AuditionBus::Main, lab::AuditionLegs::LeftOnly});
+        pumpBlocks(engine, outL, outR, 3);
+        check(std::abs(peakAbs(outL) - 0.25f) < 1e-3f && outL == outR,
+              "Audition Main/LeftOnly must be dual-mono L==R");
+
+        engine.setAudition({lab::AuditionBus::SubA, lab::AuditionLegs::RightOnly});
+        pumpBlocks(engine, outL, outR, 3);
+        check(std::abs(peakAbs(outL) - 0.125f) < 1e-3f && outL == outR,
+              "Audition SubA/RightOnly must be dual-mono");
+
+        engine.setAudition({lab::AuditionBus::Aux1, lab::AuditionLegs::Stereo});
+        pumpBlocks(engine, outL, outR, 3);
+        check(std::abs(peakAbs(outL) - 0.25f) < 1e-3f && outL == outR,
+              "Audition Aux1/Stereo must be dual-mono");
+
+        engine.setAudition({lab::AuditionBus::Room, lab::AuditionLegs::Stereo});
+        pumpBlocks(engine, outL, outR, 3);
+        check(std::abs(peakAbs(outL) - 0.125f) < 1e-3f && std::abs(peakAbs(outR) - 0.125f) < 1e-3f,
+              "Audition Room/Stereo must hear active PFL (ch2)");
+
+        engine.setAudition({lab::AuditionBus::Phones, lab::AuditionLegs::Stereo});
+        pumpBlocks(engine, outL, outR, 3);
+        check(std::abs(peakAbs(outL) - 0.125f) < 1e-3f && outL == outR,
+              "Audition Phones/Stereo must hear PFL + phones.mono");
+
+        engine.setAudition({lab::AuditionBus::None, lab::AuditionLegs::Stereo});
+        pumpBlocks(engine, outL, outR, 3);
+        check(peakAbs(outL) < 1e-6f && peakAbs(outR) < 1e-6f,
+              "Audition None must output exact silence");
+    }
+
+    // 2. Limiter ON vs OFF + honest clipping + clearClip + output gain +18 dB.
+    {
+        auto v = quietDeskDefaults(board);
+        v["ch1.mic"] = 0.0f;
+        v["ch1.gain"] = 0.40f;
+        v["ch1.pan"] = 0.0f;
+        v["ch1.main"] = 1.0f;
+        v["ch2.mic"] = 0.0f;
+        v["ch2.gain"] = 0.40f;
+        v["ch2.pan"] = 0.0f;
+        v["ch2.main"] = 1.0f;
+
+        auto graph = lab::dsp::compileGraph(kit.spec, board, v, sr, block);
+        lab::dsp::ConsoleEngine engine;
+        engine.prepare(graph, sr, block);
+        // Bypass preamp soft-clip by feeding two 0.99f (-0.1 dBFS -> sum = +6 dBFS) channels through main!
+        auto r099 = std::make_shared<SineReader>(sr, 48000, 1, 440.0, 0.99f);
+        auto hotSess = std::make_shared<lab::dsp::AudioSessionSnapshot>();
+        hotSess->sampleRate = sr;
+        hotSess->durationFrames = 48000;
+        hotSess->tracks.push_back({1, 1.0f, true, 1, {{0, 48000, r099}}});
+        hotSess->tracks.push_back({2, 1.0f, true, 1, {{0, 48000, r099}}});
+        auto patch = std::make_shared<lab::dsp::PatchSnapshot>();
+        patch->strips.resize(board.strips.size());
+        patch->strips[0].line = {0, 0, 1.0f, false, false, true};
+        patch->strips[1].line = {1, 0, 1.0f, false, false, true};
+        // Note: 0.99f -> softClipAnalog(0.99f) = 0.946f per channel, sum = 1.892f (+5.5 dBFS).
+        engine.setSessionSnapshot(hotSess);
+        engine.setPatchSnapshot(patch);
+        engine.setLimiterEnabled(true);
+        engine.setTransport(true, 0, true, false, 0, 0);
+
+        pumpBlocks(engine, outL, outR, 4);
+        auto tel = engine.readTelemetry();
+        check(peakAbs(outL) <= 0.945f && tel.limitingActive && !tel.outputClipped,
+              "Limiter ON must hold +5.5 dBFS sum <= -0.5 dBFS with limitingActive and outputClipped == false");
+
+        engine.setLimiterEnabled(false);
+        pumpBlocks(engine, outL, outR, 4);
+        tel = engine.readTelemetry();
+        check(peakAbs(outL) == 1.0f && !tel.limitingActive && tel.outputClipped,
+              "Limiter OFF must clamp at 1.0f, set limitingActive=false, and latch outputClipped=true");
+
+        // Silence inputs and clear clip latch.
+        setParamById(engine, *graph, "main.mute", 1.0f);
+        pumpBlocks(engine, outL, outR, 2);
+        engine.clearClip();
+        check(!engine.readTelemetry().outputClipped, "clearClip() must reset outputClipped");
+
+        // +18 dB transport output gain boosts -18 dBFS stem cleanly to ~0 dBFS.
+        setParamById(engine, *graph, "main.mute", 0.0f);
+        setParamById(engine, *graph, "ch2.main", 0.0f);
+        auto patch18 = std::make_shared<lab::dsp::PatchSnapshot>();
+        patch18->strips.resize(board.strips.size());
+        patch18->strips[0].line = {0, 0, 1.0f, false, false, true};
+        auto sess18 = std::make_shared<lab::dsp::AudioSessionSnapshot>();
+        sess18->sampleRate = sr;
+        sess18->durationFrames = 48000;
+        sess18->tracks.push_back({4, 1.0f, true, 1, {{0, 48000, rMinus18}}});
+        engine.setSessionSnapshot(sess18);
+        engine.setPatchSnapshot(patch18);
+        engine.setOutputGainDb(18.0f);
+        pumpBlocks(engine, outL, outR, 12); // settle 10 ms outputGain smoother
+        check(std::abs(peakAbs(outL) - 1.0f) < 0.02f,
+              "Transport output gain +18 dB must boost -18 dBFS stem to ~0 dBFS");
+    }
+}
+
+void testDezipperingAndLoopWrapSmoothness(const lab::Kit& kit) {
+    constexpr double sr = 48000.0;
+    constexpr size_t block = 256;
+    const auto board = lab::compose(kit.spec, kit.theme);
+    std::vector<float> outL(block), outR(block);
+
+    auto measureMaxStep = [](const std::vector<float>& buf, float& prevTail) {
+        float maxStep = 0.0f;
+        for (float s : buf) {
+            maxStep = std::max(maxStep, std::abs(s - prevTail));
+            prevTail = s;
+        }
+        return maxStep;
+    };
+
+    // 1. Mid-sine mute toggle & rapid fader jump 0 -> 1.
+    {
+        auto v = quietDeskDefaults(board);
+        v["ch1.mic"] = 0.0f;
+        v["ch1.gain"] = 0.40f;
+        v["ch1.pan"] = 0.0f;
+        v["ch1.main"] = 1.0f;
+
+        auto reader = std::make_shared<SineReader>(sr, 48000, 1, 440.0, 0.25f);
+        auto session = std::make_shared<lab::dsp::AudioSessionSnapshot>();
+        session->sampleRate = sr;
+        session->durationFrames = 48000;
+        session->tracks.push_back({1, 1.0f, true, 1, {{0, 48000, reader}}});
+        auto patch = std::make_shared<lab::dsp::PatchSnapshot>();
+        patch->strips.resize(board.strips.size());
+        patch->strips[0].line = {0, 0, 1.0f, false, false, true};
+
+        auto graph = lab::dsp::compileGraph(kit.spec, board, v, sr, block);
+        lab::dsp::ConsoleEngine engine;
+        engine.prepare(graph, sr, block);
+        engine.setLimiterEnabled(false);
+        engine.setSessionSnapshot(session);
+        engine.setPatchSnapshot(patch);
+        engine.setTransport(true, 0, true, false, 0, 0);
+
+        pumpBlocks(engine, outL, outR, 4);
+        float prev = outL.back();
+        float maxMuteStep = 0.0f;
+        setParamById(engine, *graph, "ch1.mute", 1.0f);
+        for (int b = 0; b < 4; ++b) {
+            engine.process(outL.data(), outR.data(), block);
+            maxMuteStep = std::max(maxMuteStep, measureMaxStep(outL, prev));
+        }
+        check(maxMuteStep < 0.05f && peakAbs(outL) < 1e-6f,
+              "Mid-sine mute toggle must fade smoothly without click");
+
+        setParamById(engine, *graph, "ch1.level", 0.0f);
+        pumpBlocks(engine, outL, outR, 12);
+        setParamById(engine, *graph, "ch1.mute", 0.0f);
+        pumpBlocks(engine, outL, outR, 2);
+
+        prev = outL.back();
+        float maxFaderStep = 0.0f;
+        setParamById(engine, *graph, "ch1.level", 1.0f);
+        for (int b = 0; b < 12; ++b) {
+            engine.process(outL.data(), outR.data(), block);
+            maxFaderStep = std::max(maxFaderStep, measureMaxStep(outL, prev));
+        }
+        check(maxFaderStep < 0.10f && peakAbs(outL) > 0.7f,
+              "Rapid fader jump 0 -> 1 must de-zipper smoothly");
+    }
+
+    // 2. Tight loop wrap on clip with start > 0 and deliberate ~180 deg phase boundary.
+    {
+        auto v = quietDeskDefaults(board);
+        v["ch1.mic"] = 0.0f;
+        v["ch1.gain"] = 0.40f;
+        v["ch1.pan"] = 0.0f;
+        v["ch1.main"] = 1.0f;
+
+        // 440 Hz @ 48 kHz -> period ~109.09 samples; loop length 1036 samples (~9.5 cycles) creates ~180 deg jump!
+        auto reader = std::make_shared<SineReader>(sr, 10000, 1, 440.0, 0.25f);
+        auto session = std::make_shared<lab::dsp::AudioSessionSnapshot>();
+        session->sampleRate = sr;
+        session->durationFrames = 12000;
+        session->tracks.push_back({1, 1.0f, true, 1, {{1000, 10000, reader}}});
+        auto patch = std::make_shared<lab::dsp::PatchSnapshot>();
+        patch->strips.resize(board.strips.size());
+        patch->strips[0].line = {0, 0, 1.0f, false, false, true};
+
+        auto graph = lab::dsp::compileGraph(kit.spec, board, v, sr, block);
+        lab::dsp::ConsoleEngine engine;
+        engine.prepare(graph, sr, block);
+        engine.setLimiterEnabled(false);
+        engine.setSessionSnapshot(session);
+        engine.setPatchSnapshot(patch);
+        engine.setTransport(true, 1500, true, true, 1500, 2536);
+
+        pumpBlocks(engine, outL, outR, 2);
+        float prev = outL.back();
+        float maxLoopStep = 0.0f;
+        for (int b = 0; b < 12; ++b) {
+            engine.process(outL.data(), outR.data(), block);
+            maxLoopStep = std::max(maxLoopStep, measureMaxStep(outL, prev));
+        }
+        check(maxLoopStep < 0.05f, "Loop wrap crossfade must prevent step click across phase jump");
+    }
+}
+
+void testTopologyHotSwapAnd32ChPerf(const lab::Kit& kit) {
+    constexpr double sr = 48000.0;
+    constexpr size_t block = 256;
+
+    lab::Spec spec32 = kit.spec;
+    spec32.inputs = 32;
+    spec32.counts = {32, 0}; // 32 mono strips
+    spec32.aux = 4;
+    const auto board32 = lab::compose(spec32, kit.theme);
+    auto v32 = board32.defaults(true);
+    for (const auto& s : board32.strips) {
+        v32[s.id + ".mic"] = 0.0f;
+        v32[s.id + ".gain"] = 0.40f;
+        v32[s.id + ".main"] = 1.0f;
+        v32[s.id + ".subA"] = 1.0f;
+        v32[s.id + ".subB"] = 1.0f;
+        v32[s.id + ".aux1"] = lab::sendUnity;
+        v32[s.id + ".aux2"] = lab::sendUnity;
+        v32[s.id + ".aux3"] = lab::sendUnity;
+        v32[s.id + ".aux4"] = lab::sendUnity;
+        v32[s.id + ".fx"] = lab::sendUnity;
+        v32[s.id + ".level"] = lab::unity;
+    }
+    v32["main.level"] = lab::unity;
+
+    auto graph32 = lab::dsp::compileGraph(spec32, board32, v32, sr, block);
+    std::weak_ptr<lab::dsp::ConsoleGraph> weak32 = graph32;
+
+    lab::dsp::ConsoleEngine engine;
+    engine.prepare(graph32, sr, block);
+
+    auto reader = std::make_shared<SineReader>(sr, 480000, 1, 440.0, 0.02f);
+    auto session = std::make_shared<lab::dsp::AudioSessionSnapshot>();
+    session->sampleRate = sr;
+    session->durationFrames = 480000;
+    auto patch32 = std::make_shared<lab::dsp::PatchSnapshot>();
+    patch32->strips.resize(board32.strips.size());
+    for (size_t i = 0; i < board32.strips.size(); ++i) {
+        session->tracks.push_back({static_cast<lab::TrackId>(i + 1), 1.0f, true, 1, {{0, 480000, reader}}});
+        patch32->strips[i].line = {static_cast<int>(i), 0, 1.0f, false, false, true};
+    }
+
+    engine.setSessionSnapshot(session);
+    engine.setPatchSnapshot(patch32);
+    engine.setAudition({lab::AuditionBus::Aux4, lab::AuditionLegs::Stereo});
+    engine.setTransport(true, 0, true, true, 0, 480000);
+
+    std::vector<float> outL(block), outR(block);
+    pumpBlocks(engine, outL, outR, 4);
+
+    // Performance benchmark: 32 mono strips / 4 aux / 256 samples in Release.
+    constexpr int perfBlocks = 1000;
+    double elapsedMs = 0.0;
+    {
+        ScopedNoAlloc noAlloc;
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int b = 0; b < perfBlocks; ++b) {
+            engine.process(outL.data(), outR.data(), block);
+        }
+        const auto t1 = std::chrono::steady_clock::now();
+        elapsedMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+        check(noAlloc.allocations() == 0, "32-channel process loop must allocate zero bytes");
+    }
+    const double avgBlockMs = elapsedMs / perfBlocks;
+    std::cout << "32-strip 4-aux 256-sample average block time: " << avgBlockMs << " ms\n";
+#ifdef NDEBUG
+    check(avgBlockMs < 1.0, "32-strip 256-sample Release processing must average < 1.0 ms");
+#endif
+
+    // Topology hot-swap: 32-ch / 4-aux (auditioning Aux4) -> 12-ch / 2-aux (must fall back Aux4 -> Main).
+    lab::Spec spec12 = kit.spec;
+    spec12.inputs = 12;
+    spec12.counts = spec12.presets.at(12);
+    spec12.aux = 2;
+    const auto board12 = lab::compose(spec12, kit.theme);
+    auto v12 = quietDeskDefaults(board12);
+    v12["ch1.mic"] = 0.0f;
+    v12["ch1.gain"] = 0.40f;
+    v12["ch1.pan"] = 0.5f;
+    v12["ch1.main"] = 1.0f;
+    auto graph12 = lab::dsp::compileGraph(spec12, board12, v12, sr, block);
+
+    auto patch12 = std::make_shared<lab::dsp::PatchSnapshot>();
+    patch12->strips.resize(board12.strips.size());
+    patch12->strips[0].line = {0, 0, 1.0f, false, false, true};
+
+    std::weak_ptr<const lab::dsp::AudioSessionSnapshot> weakSess = session;
+    std::weak_ptr<const lab::dsp::PatchSnapshot> weakPatch = patch32;
+
+    graph32.reset(); // Engine holds the only remaining ownership via SnapshotSlot.
+    patch32.reset();
+    session.reset();
+    auto session12 = std::make_shared<lab::dsp::AudioSessionSnapshot>();
+    session12->sampleRate = sr;
+    session12->durationFrames = 480000;
+    session12->tracks.push_back({1, 1.0f, true, 1, {{0, 480000, reader}}});
+
+    engine.swapGraph(graph12);
+    engine.setPatchSnapshot(patch12);
+    engine.setSessionSnapshot(session12);
+    check(!weak32.expired() && !weakSess.expired() && !weakPatch.expired(),
+          "Old snapshots must stay pinned until audio thread observes swap");
+
+    {
+        ScopedNoAlloc noAllocSwap;
+        pumpBlocks(engine, outL, outR, 4);
+        check(noAllocSwap.allocations() == 0, "Audio thread must not delete old graph/snapshots during swap");
+    }
+    check(!weak32.expired() && !weakSess.expired() && !weakPatch.expired(),
+          "Audio thread must never drop last shared_ptr refcount on retired snapshots");
+
+    engine.reclaimRetired();
+    check(weak32.expired() && weakSess.expired() && weakPatch.expired(),
+          "reclaimRetired() must free old graph, session, and patch off the audio thread");
+    check(peakAbs(outL) > 0.01f && engine.audition() == lab::AuditionTarget{lab::AuditionBus::Main, lab::AuditionLegs::Stereo},
+          "Aux4 audition must automatically fall back to Main after shrinking to 2 auxes");
+
+    // Odd block size (137 frames) + natural end-of-session + replay without explicit seek.
+    auto sessionShort = std::make_shared<lab::dsp::AudioSessionSnapshot>();
+    sessionShort->sampleRate = sr;
+    sessionShort->durationFrames = 800;
+    sessionShort->tracks.push_back({1, 1.0f, true, 1, {{0, 800, reader}}});
+    engine.setSessionSnapshot(sessionShort);
+    engine.setTransport(true, 0, true, false, 0, 0);
+    std::vector<float> oddL(137), oddR(137);
+    for (int b = 0; b < 10; ++b) {
+        engine.process(oddL.data(), oddR.data(), oddL.size());
+    }
+    auto telEnd = engine.readTelemetry();
+    check(!telEnd.playing && telEnd.playheadFrame == 800,
+          "Playback must stop cleanly at session durationFrames");
+
+    engine.setTransport(true, 0, false, false, 0, 0);
+    for (int b = 0; b < 3; ++b) {
+        engine.process(oddL.data(), oddR.data(), oddL.size());
+    }
+    auto telReplay = engine.readTelemetry();
+    check(telReplay.playing && telReplay.playheadFrame > 0 && telReplay.playheadFrame < 800 &&
+              peakAbs(oddL) > 0.005f,
+          "Re-pressing Play at end-of-session must rewind to 0 and replay cleanly");
+}
 } // namespace
 
-int main(int, char**) {
+int main(int argc, char** argv) {
     try {
+        if (argc != 2) {
+            return 2;
+        }
+        const lab::Kit kit = lab::readKit(argv[1]);
         testAllocTrapSelfCheck();
         testSpscQueue();
         testSmoothParam();
         testSoftClipAndDenormals();
         testBrickwallLimiter();
-        std::cout << "RT primitives and brickwall safety limiter tests passed\n";
+        testZeroAllocProcess(kit);
+        testAnalogGainStagingAndPhantom(kit);
+        testFullRoutingTruthTable(kit);
+        testOutputAuditioningAndLimiterClipping(kit);
+        testDezipperingAndLoopWrapSmoothness(kit);
+        testTopologyHotSwapAnd32ChPerf(kit);
+        std::cout << "All DSP primitives, ConsoleGraph, and ConsoleEngine routing tests passed\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;
