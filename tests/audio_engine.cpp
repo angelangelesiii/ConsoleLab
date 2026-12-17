@@ -2321,15 +2321,18 @@ void testAudioEngineDeviceOpenFailureFallback(const lab::Kit& kit) {
     check(!failStatus.running && !failStatus.error.empty(),
           "Failed open must leave running=false with non-empty error");
 
-    // Verify MiniaudioBackend safe non-hardware error contract.
-    lab::audio::MiniaudioBackend realBackend;
-    (void)realBackend.enumerateOutputDevices();
-    check(!realBackend.start("nonexistent-consolelab-device-id", 256,
-                             [](float*, float*, size_t) {}),
-          "MiniaudioBackend must reject unknown explicit deviceId");
-    check(!realBackend.status().running && !realBackend.status().error.empty(),
-          "MiniaudioBackend failed start must set non-empty error");
-    realBackend.stop();
+    // Headless POSIX CTest uses NullAudioBackend and avoids host audio services.
+    const char* skipNativeProbe = std::getenv("CONSOLELAB_SKIP_NATIVE_DEVICE_PROBE");
+    if (skipNativeProbe == nullptr || std::strcmp(skipNativeProbe, "1") != 0) {
+        lab::audio::MiniaudioBackend realBackend;
+        (void)realBackend.enumerateOutputDevices();
+        check(!realBackend.start("nonexistent-consolelab-device-id", 256,
+                                 [](float*, float*, size_t) {}),
+              "MiniaudioBackend must reject unknown explicit deviceId");
+        check(!realBackend.status().running && !realBackend.status().error.empty(),
+              "MiniaudioBackend failed start must set non-empty error");
+        realBackend.stop();
+    }
 }
 
 void testAudioEngineTopologyShrinkAuditionFallback(const lab::Kit& kit) {

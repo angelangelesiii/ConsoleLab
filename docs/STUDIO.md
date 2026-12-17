@@ -135,6 +135,8 @@ cmake --build build-core --config Release
 ctest --test-dir build-core -C Release --output-on-failure
 ```
 
+On macOS and Linux, CTest skips the native audio-device enumeration probe so the suite can run without an audio service or hardware. The DSP, decoder and audio-engine tests still run through `NullAudioBackend`.
+
 From a built Windows worktree, run these checks with the shipping definitions and a GPU available.
 
 ```powershell
