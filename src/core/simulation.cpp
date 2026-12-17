@@ -74,7 +74,7 @@ int meterSegments(float level) {
     return int(std::upper_bound(thresholds.begin(), thresholds.end(), level) - thresholds.begin());
 }
 Snapshot simulate(const Spec& s, const Layout& layout, const Values& v, double time,
-                  const TapTempo& tempo, const std::vector<float>& sources) {
+                  const TapTempo& tempo, const std::vector<Feed>& sources) {
     Snapshot out;
     auto& lamp = out.lamps;
     lamp["fx.beat"] = tempo.lit(time) ? 1.f : 0.f;
@@ -100,14 +100,19 @@ Snapshot simulate(const Spec& s, const Layout& layout, const Values& v, double t
         };
         const float n = float(++index);
         const float phase = float(time) * (1.7f + .217f * n) + n * 1.89f;
-        float input = sources.empty() ? .052f + .044f * std::sin(phase)
-                                      : (size_t(index) <= sources.size() ? sources[index - 1] : 0.f);
-        float raw = input * amp(get("gain") * 50 - 24);
-        if (get("pad"))
-            raw *= amp(-padReductionDb);
         const bool stereo = channel.stereo && !get("mic");
+        Stereo input{};
+        if (sources.empty()) {
+            float a = .052f + .044f * std::sin(phase);
+            input = {a, stereo ? a * (.75f + .24f * std::cos(phase)) : a};
+        } else if (size_t(index) <= sources.size()) {
+            const auto& feed = sources[index - 1];
+            input = {feed.left, feed.right};
+        }
+        float trim = amp(get("gain") * 50 - 24 - (get("pad") ? padReductionDb : 0.f));
         if (!get("mic"))
-            raw *= .9f;
+            trim *= .9f;
+        float raw = input.peak() * trim;
         lamp[id + ".sig"] = raw;
         float comp = get("comp");
         float reduction = comp * std::max(0.f, 20 * std::log10(.0001f + raw) + 32);
@@ -115,11 +120,8 @@ Snapshot simulate(const Spec& s, const Layout& layout, const Values& v, double t
         float tone = (get("low", .5f) - .5f) * 8 +
                      (get("mid", .5f) - .5f) * (5 + std::log2(s.frequency(get("freq", .5f)) / 250.f)) +
                      (get("hi", .5f) - .5f) * 6 - 2 * get("cut");
-        float a = raw * amp(tone - reduction + comp * 4);
-        // Keep polarity through all taps and summing stages. Meters read magnitudes.
-        if (get("polarity"))
-            a = -a;
-        Stereo pre{a, stereo ? a * (.75f + .24f * std::cos(phase)) : a};
+        Stereo pre =
+            input.scaled(trim * amp(tone - reduction + comp * 4) * (get("polarity") ? -1.f : 1.f));
         if (get("pfl")) {
             out.listening = true;
             solo.add(pre);

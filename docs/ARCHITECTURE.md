@@ -6,6 +6,16 @@ The root CMake project builds a C++20 console core and the optional Visage deskt
 
 The optional native Tracks window and the desk share a single session and playhead. The UI dispatches play, seek, loop and track edits. The core reads local WAV peak envelopes on a worker and computes illustrative source levels by strip before the existing gain stage. The first import replaces the example. Neither window owns audio buffers. No hardware audio callback is started.
 
+Each clip keeps signed peak bins for one independent trace per source channel. The reader targets one bin per millisecond, capped at 500,000 bins per trace, one million across channels and at the frame count. It reduces complete groups of eight recursively on the import worker. The view queries each visible pixel interval with coarse blocks in the middle and finer bins at either edge. The meter simulation uses absolute extrema at the playhead. Waveforms remain illustrative below bin resolution. Changing zoom never reopens a source file.
+
+## Source identity and coordinates
+
+The session assigns a monotonically increasing track ID on import, independent of row number. The source registry uses the ID and zero-based channel to identify each output. Track ID zero is reserved for simulated live channels. The reader retains channel count independently of the waveform trace count. Update the session revision on import, rename, color change and removal. A registry refresh preserves electrical settings for matching IDs. Loading the example resets the registry.
+
+The workspace layout stores the desk origin and cloud bounds in world millimeters. Each source has a position relative to the cloud. Apply the same inverse camera and origin offsets to drawing and hit tests. Header, context menus and player stay in screen coordinates. Each patch resolves source and strip identities at simulation time. Moving a connector cannot change the signal.
+
+Transport view state only animates the player size. Both windows read the same clock, with millisecond formatting and a one-second playback lamp cycle.
+
 ## Follow one control from definition to pixels
 
 1. [console.cpp](../src/core/console.cpp) reads the three [studio files](CONSOLES.md), validates them and defines control calibration. Keep a stable ID for each physical parameter across reloads. A channel number printed on a strip is presentation.
@@ -23,3 +33,14 @@ For example, changing an AUX tap involves the send definition, the generated PRE
 - Keep logic and geometry testable with `CONSOLE_UI=OFF`. [Desk checks](../tests/desk.cpp) exercise the model and layout. [Artwork checks](../tests/artwork.cmake) validate manifest fields and export headers. Only the native checks exercise texture decoding, input and GPU presentation.
 
 See [Studio](STUDIO.md) for reproducible commands and [rendering](GUI_PROTOTYPE_PIPELINE.md) for the asset boundary. [Earlier proposals](history/ARCHITECTURE.md) are archived.
+
+## Manual input patching
+
+Workspace sources and physical sockets form a one-to-one patch map, initially empty.
+Source identity is track ID and channel, or live index. Socket identity is the generated
+strip ID and input role. Reconcile both sides on imports, removals and desk changes.
+The session supplies independent silent channel envelopes. The patch model applies
+nominal level, simulated phantom requirements, MIC/LINE selection and L/mono
+normalization before the existing strip processing. A right plug breaks normalization
+even when silent. The hardware-only art preview retains its synthetic test signals.
+No device or audio callback is opened.

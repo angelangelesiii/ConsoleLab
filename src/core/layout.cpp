@@ -71,10 +71,10 @@ Layout compose(const Spec& s, const Theme& t) {
             l.strips.push_back({id, number, pair});
             n += pair ? 2 : 1;
             float cx = x + p * t.knobX, right = x + p * t.routeX;
-            socket("xlr", x + p / 2, 18);
+            socket("xlr", x + p / 2, 18, id + ".xlr");
             text("MIC", x + p / 2, 33, p - 2, t.legend);
-            socket("trs", x + p / 2, 44);
-            socket("trs", x + p / 2, 63);
+            socket("trs", x + p / 2, 44, id + ".line");
+            socket("trs", x + p / 2, 63, pair ? id + ".right" : "");
             const float labelWidth = p / 2 - 8;
             text(pair ? "L (mono)" : "LINE", x + (labelWidth + .7f) / 2, 44, labelWidth,
                  pair ? std::min(t.scale, labelWidth / 4.2f) : t.scale);

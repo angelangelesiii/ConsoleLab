@@ -17,6 +17,7 @@ enum class Action {
     Reset,
     Camera,
     Tracks,
+    Collapse,
     Theme,
     Fullscreen,
     Values,
@@ -24,22 +25,31 @@ enum class Action {
     Home,
     Stop,
     Play,
+    Pause,
+    Next,
     Loop,
     Seek,
     Zoom,
+    Fit,
+    Timeline,
+    Brace,
+    VerticalScroll,
     Ruler,
     Tempo,
     Meter,
     Gain,
     Solo,
     Mute,
-    Route,
     Assign,
     Range,
     Start,
     End,
     Move,
     Delete,
+    Name,
+    TrackMenu,
+    Rename,
+    Color,
     Grid,
     Choose,
     Folder,
@@ -54,14 +64,25 @@ struct Hit {
 };
 struct Panel {
     std::vector<Hit> zones;
+    Hit held{};
     visage::Point mouse{-1, -1};
     Hit find(visage::Point p) const;
     void add(Rect r, Action a, int i = -1, int clip = -1);
 };
+struct TransportViewState {
+    bool minimized = false;
+    float amount = 0;
+    void tick(double dt) {
+        float delta = float(dt / .15);
+        amount = clamp(amount + (minimized ? delta : -delta));
+    }
+};
 struct Shell {
+    TransportViewState transportView;
+    double phase = 0;
     Panel panel;
     Session session = Session::example();
-    bool dark = false, grid = true, seek = false;
+    bool dark = false, grid = true, seek = false, follow = true;
     Rect rail{};
     int menu = -1;
     bool transport(Action action);
@@ -76,12 +97,21 @@ struct ImportResult {
     int failed = 0;
 };
 struct Tracks : visage::ApplicationWindow {
-    Tracks(Shell&, Paint&, const Layout&);
+    Tracks(Shell&, Paint&);
     Shell& shell;
     Paint& paint;
-    const Layout& board;
     Panel panel;
-    int first = 0, selected = -1;
+    int selected = -1, editing = -1;
+    std::u32string draft;
+    size_t caret = 0;
+    bool selectAll = false;
+    void rename(int i);
+    void finishRename(bool save);
+    bool editKey(const visage::KeyEvent&);
+    bool receivesTextInput() override { return editing >= 0; }
+    void textInput(const string&) override;
+    float scroll = 0, heightScale = 0, viewHeight = 1, dragY = 0;
+    bool zoomDrag = false;
     double offset = 0, zoom = 1, anchor = 0, clipStart = 0;
     float laneWidth = 1, laneHeight = 1;
     Hit active{}, popup{};
@@ -96,11 +126,17 @@ struct Tracks : visage::ApplicationWindow {
     void loadWaves(std::vector<fs::path>);
     void poll();
     void resetView();
-    void scale(double factor);
+    void scale(double factor, float x = -1);
+    void resizeLanes(float factor, float y);
     void draw(Canvas&) override;
     void mouseDown(const visage::MouseEvent&) override;
     void mouseDrag(const visage::MouseEvent&) override;
-    void mouseUp(const visage::MouseEvent&) override { active = {}; }
+    void mouseUp(const visage::MouseEvent&) override {
+        if (active.action == Action::Timeline && !zoomDrag)
+            shell.session.cursor = seconds(float(anchor));
+        active = panel.held = {};
+        redraw();
+    }
     void mouseMove(const visage::MouseEvent& e) override {
         panel.mouse = e.position;
         redraw();
@@ -112,7 +148,9 @@ struct Tracks : visage::ApplicationWindow {
     void dropFiles(const std::vector<string>& paths) override;
     void focusChanged(bool focus, bool) override {
         if (!focus) {
-            active = {};
+            if (editing >= 0)
+                finishRename(true);
+            active = panel.held = {};
             popup = {};
         }
     }

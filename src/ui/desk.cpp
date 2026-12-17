@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "workspace.hpp"
+#include "stage.hpp"
 #include <fstream>
 #include <chrono>
 #include <visage_graphics/screenshot.h>
@@ -26,7 +27,12 @@ struct Desk : visage::ApplicationWindow {
     Values controls;
     Camera cam, target;
     ui::Shell shell;
-    ui::Tracks tracks{shell, paint, board};
+    ui::Stage stage;
+    int pendingLive = 10;
+    Location world(visage::Point p) const {
+        return {cam.x + (p.x - width() * .5f) / cam.z, cam.y + (p.y - height() * .5f) / cam.z};
+    }
+    ui::Tracks tracks{shell, paint};
     bool workspace = true, help = false, spaceMoved = false, replaceExample = false;
     double previousTick = 0;
     visage::HitTestResult hitTest(const visage::Point& point) const override {
@@ -34,7 +40,63 @@ struct Desk : visage::ApplicationWindow {
             return visage::HitTestResult::Client;
         return visage::ApplicationWindow::hitTest(point);
     }
-    void mouseMove(const visage::MouseEvent& e) override { shell.move(e.position); }
+    void mouseMove(const visage::MouseEvent& e) override {
+        shell.move(e.position);
+        stage.mouse = e.position;
+        hoverUntil = now() + 2;
+        if (!workspace || setup || confirm || stage.popup != ui::Stage::Popup::None)
+            return;
+        updateCursor();
+        auto p = world(stage.mouse);
+        auto id = stage.socket(p);
+        auto port = stage.port(p, board);
+        if (id) {
+            auto& src = stage.registry.sources.at(*id);
+            const auto& props = src.properties;
+            string kind = props.signal == Signal::Microphone
+                              ? (props.condenser ? "Condenser mic" : "Dynamic mic")
+                          : props.signal == Signal::Instrument ? "Instrument"
+                          : props.signal == Signal::Line       ? "Line"
+                                                               : "Custom";
+            tip = src.name + "    /    " + kind + "    /    " + std::to_string(int(props.dbu)) + " dBu";
+            tipUntil = now() + 1.8;
+        } else if (!port.empty()) {
+            tip = inputLabel(port) + "     /     Click to patch";
+            tipUntil = now() + 1.8;
+        }
+    }
+    void updateCursor() {
+        using Cursor = visage::MouseCursor;
+        auto p = world(stage.mouse);
+        auto r = stage.layout.cloud;
+        Cursor icon = Cursor::Arrow;
+        if (stage.popup != ui::Stage::Popup::None) {
+            setCursorStyle(icon);
+            return;
+        }
+        if (panning || stage.drag == ui::Stage::Drag::Desk || stage.drag == ui::Stage::Drag::Cloud ||
+            stage.drag == ui::Stage::Drag::Source)
+            icon = Cursor::Dragging;
+        else if (space)
+            icon = Cursor::Drag;
+        else if (stage.held)
+            icon = Cursor::Crosshair;
+        else if (r.contains(p.x, p.y)) {
+            bool x = p.x > r.x + r.w - 8, y = p.y > r.y + r.h - 8;
+            if (x || y)
+                icon = p.x > r.x + r.w - 17 && p.y > r.y + r.h - 17 ? Cursor::BottomRightResize
+                       : x                                          ? Cursor::HorizontalResize
+                                                                    : Cursor::VerticalResize;
+            else if (p.y < r.y + WorkspaceLayout::header)
+                icon = Cursor::Drag;
+            else if (stage.socket(p))
+                icon = Cursor::Pointing;
+        } else if (stage.handle(p, board, kit.theme.wood))
+            icon = Cursor::Drag;
+        else if (!stage.port(p, board).empty())
+            icon = Cursor::Pointing;
+        setCursorStyle(icon);
+    }
     bool receivesDragDropFiles() override { return true; }
     bool receivesMultipleDragDropFiles() override { return true; }
     void dropFiles(const std::vector<string>& files) override {
@@ -65,6 +127,9 @@ struct Desk : visage::ApplicationWindow {
             break;
         case A::Camera:
             preset(hit.index);
+            break;
+        case A::Collapse:
+            shell.transportView.minimized = !shell.transportView.minimized;
             break;
         case A::Tracks:
             if (tracks.isShowing())
@@ -121,6 +186,9 @@ struct Desk : visage::ApplicationWindow {
         paint.wordmark = loadWordmark("AM2442.svg");
         paint.fxBrand = loadWordmark("kessler-vogt.svg");
         paint.load(kit, true);
+        stage.layout.init(board.w);
+        stage.sync(shell.session, board);
+        view = 5;
     }
     visage::Svg loadWordmark(const char* fileName) const {
         std::ifstream file(root / fileName, std::ios::binary);
@@ -149,14 +217,26 @@ struct Desk : visage::ApplicationWindow {
         }
         if (which == 4)
             r = {l.master - 5, kit.theme.jacks - 3, l.w - l.master + 12, l.bed - kit.theme.jacks + 5};
-        float reserved = workspace ? (which == 1 ? 122.f : 52.f) : 0.f;
+        bool overview = which == 1 || which >= 5;
+        if (workspace) {
+            r.x += stage.layout.desk.x;
+            r.y += stage.layout.desk.y;
+            if (which == 5)
+                r = stage.layout.bounds(r);
+            if (which == 6)
+                r = stage.layout.cloud;
+            if (which >= 5)
+                r = {r.x - 14, r.y - 10, r.w + 28, r.h + 20};
+        }
+        float reserved = workspace ? (overview ? 141.f : 52.f) : 0.f;
         target.frame(r, float(width()), std::max(1.f, float(height()) - reserved));
         if (workspace)
-            target.y += (which == 1 ? 19.f : -17.f) / target.z;
+            target.y += (overview ? 24.f : -17.f) / target.z;
         if (which == 3 || which == 4) {
             float half = float(width()) / (2 * target.z);
-            target.x =
-                std::clamp(target.x, std::min(half - 5, l.w / 2), std::max(l.w - half + 8, l.w / 2));
+            float dx = workspace ? stage.layout.desk.x : 0;
+            target.x = dx + std::clamp(target.x - dx, std::min(half - 5, l.w / 2),
+                                       std::max(l.w - half + 8, l.w / 2));
         }
         if (jump)
             cam = target;
@@ -174,10 +254,11 @@ struct Desk : visage::ApplicationWindow {
     double now() const { return std::chrono::duration<double>(Clock::now() - start).count(); }
     double tipUntil = 0, noticeUntil = 0, checkAt = 0, dirtyAt = 0;
     string tip, notice;
+    double hoverUntil = 0;
     int dragged = -1;
     bool space = false, panning = false, showValues = true, fullscreen = false, fixedTime = false;
     bool setup = false, confirm = false, pendingValues = true;
-    Point last{}, tipPos{};
+    Point last{};
     Spec pending;
     std::map<fs::path, fs::file_time_type> watched;
     std::vector<std::pair<Rect, string>> buttons;
@@ -204,7 +285,10 @@ struct Desk : visage::ApplicationWindow {
         paint.load(next, force);
         values["fx.tap"] = 0;
         kit = std::move(next);
+        if (stage.held)
+            stage.finish(false, board);
         board = std::move(layout);
+        stage.bay.reconcile(stage.registry, board);
         controls = std::move(values);
         selected = std::min(selected, int(board.strips.size()) - 1);
         dragged = -1;
@@ -239,8 +323,13 @@ struct Desk : visage::ApplicationWindow {
         double t = now();
         if (workspace) {
             tracks.poll();
-            if (previousTick > 0)
+            if (stage.sync(shell.session, board) && (view == 5 || view == 6))
+                preset(view);
+            shell.phase = t;
+            if (previousTick > 0) {
                 shell.session.advance(t - previousTick);
+                shell.transportView.tick(t - previousTick);
+            }
             previousTick = t;
             if (tracks.isShowing())
                 tracks.redraw();
@@ -283,13 +372,13 @@ struct Desk : visage::ApplicationWindow {
             v = sendUnity;
         controls.at(item.id) = v;
     }
-    void describe(const Item& it, Point at) {
+    void describe(const Item& it, Point) {
         if (it.id == "fx.select" || it.id == "fx.value" || it.id == "fx.tap") {
             tip.clear();
             tipUntil = 0;
             return;
         }
-        tipPos = at;
+        noticeUntil = 0;
         auto sep = it.id.find('.');
         string name = it.id.starts_with("ch") ? "CH " + it.id.substr(2, sep - 2) + "   " : "";
         if (it.id.starts_with("room."))
@@ -333,6 +422,7 @@ struct Desk : visage::ApplicationWindow {
         requestKeyboardFocus();
         auto p = e.position;
         last = p;
+        stage.mouse = p;
         if (setup || confirm) {
             if (e.isLeftButton())
                 for (auto& [box, action] : buttons)
@@ -347,6 +437,13 @@ struct Desk : visage::ApplicationWindow {
                 help = replaceExample = false;
                 return;
             }
+            if (stage.popup != ui::Stage::Popup::None) {
+                stage.down(e, world(p), board, kit.theme.wood);
+                if (stage.popup == ui::Stage::Popup::None && (view == 5 || view == 6))
+                    preset(view);
+                redraw();
+                return;
+            }
             if (e.isLeftButton()) {
                 auto hit = shell.click(p);
                 if (hit.action != ui::Action::None) {
@@ -359,13 +456,23 @@ struct Desk : visage::ApplicationWindow {
         if (e.isMiddleButton() || (space && e.isLeftButton())) {
             spaceMoved = true;
             panning = true;
+            updateCursor();
             view = 0;
+            target = cam;
+            return;
+        }
+        auto at = world(p);
+        if (workspace && (e.isLeftButton() || e.shouldTriggerPopup()) &&
+            shell.panel.find(p).action == ui::Action::None && stage.down(e, at, board, kit.theme.wood)) {
+            updateCursor();
+            tipUntil = 0;
             target = cam;
             return;
         }
         if (!e.isLeftButton())
             return;
-        float x = (p.x - width() / 2.f) / cam.z + cam.x, y = (p.y - height() / 2.f) / cam.z + cam.y;
+        float x = at.x - (workspace ? stage.layout.desk.x : 0),
+              y = at.y - (workspace ? stage.layout.desk.y : 0);
         masterBank = x >= board.master;
         if (x >= 0 && !masterBank)
             selected = int(x / board.pitch);
@@ -405,6 +512,17 @@ struct Desk : visage::ApplicationWindow {
     }
     void mouseDrag(const Mouse& e) override {
         auto p = e.position;
+        if (workspace)
+            stage.mouse = p;
+        if (workspace && stage.move(world(p), p.x, cam.z)) {
+            if (stage.drag == ui::Stage::Drag::Resize || stage.drag == ui::Stage::Drag::Cloud ||
+                stage.drag == ui::Stage::Drag::Desk)
+                view = 0;
+            stage.mouse = p;
+            updateCursor();
+            redraw();
+            return;
+        }
         if (shell.seek) {
             shell.drag(p.x);
             return;
@@ -424,22 +542,33 @@ struct Desk : visage::ApplicationWindow {
         last = p;
         redraw();
     }
-    void mouseUp(const Mouse&) override {
+    void mouseUp(const Mouse& e) override {
+        stage.release(world(e.position), board);
+        shell.panel.held = {};
         shell.seek = false;
         controls.at("fx.tap") = 0;
         panning = false;
+        if (workspace)
+            updateCursor();
         dragged = -1;
     }
     void focusChanged(bool focus, bool) override {
         if (!focus) {
+            if (stage.held)
+                stage.finish(false, board);
+            stage.dismiss();
+            setCursorStyle(visage::MouseCursor::Arrow);
             shell.menu = -1;
             shell.seek = false;
+            shell.panel.held = {};
             controls.at("fx.tap") = 0;
             panning = space = false;
             dragged = -1;
         }
     }
     bool mouseWheel(const Mouse& e) override {
+        if (stage.popup != ui::Stage::Popup::None || stage.drag != ui::Stage::Drag::None)
+            return true;
         if (setup || confirm || help || replaceExample || shell.menu >= 0 || dragged >= 0 || panning)
             return false;
         target.zoom(e.position.x - width() / 2.f, e.position.y - height() / 2.f,
@@ -453,6 +582,8 @@ struct Desk : visage::ApplicationWindow {
         if (workspace && space && !spaceMoved)
             shell.transport(ui::Action::Play);
         space = false;
+        if (workspace)
+            updateCursor();
         return true;
     }
     bool keyPress(const visage::KeyEvent& e) override {
@@ -470,10 +601,26 @@ struct Desk : visage::ApplicationWindow {
             return e.keyCode() == Key::Escape || e.keyCode() == Key::Return ||
                    e.keyCode() == Key::Backspace;
         }
+        if (space && e.isCtrlDown())
+            spaceMoved = true;
         if (e.isRepeat())
             return true;
         Key k = e.keyCode();
         if (workspace) {
+            if (stage.popup == ui::Stage::Popup::Confirm) {
+                if (k == Key::Escape || k == Key::Return)
+                    stage.finish(k == Key::Return, board);
+                return true;
+            }
+            if (stage.held && k == Key::Escape) {
+                stage.finish(false, board);
+                updateCursor();
+                return true;
+            }
+            if (stage.popup != ui::Stage::Popup::None) {
+                stage.dismiss();
+                return true;
+            }
             if (k == Key::Escape && shell.menu >= 0) {
                 shell.menu = -1;
                 return true;
@@ -481,6 +628,13 @@ struct Desk : visage::ApplicationWindow {
             if (help || replaceExample) {
                 if (k == Key::Return && replaceExample) {
                     shell.session = Session::example();
+                    stage.resetPatch();
+                    stage.bay.cables.clear();
+                    stage.selection.clear();
+                    stage.registry = {};
+                    stage.layout.positions.clear();
+                    stage.sync(shell.session, board);
+                    preset(5);
                     tracks.resetView();
                     tracks.status.clear();
                 }
@@ -521,6 +675,7 @@ struct Desk : visage::ApplicationWindow {
         if (k == Key::F2 && !confirm) {
             pending = kit.spec;
             pendingValues = showValues;
+            pendingLive = stage.live;
             setup = !setup;
             buttons.clear();
             dragged = -1;
@@ -530,8 +685,10 @@ struct Desk : visage::ApplicationWindow {
         if (setup || confirm)
             return true;
         if (k == Key::Space) {
-            spaceMoved = false;
+            spaceMoved = e.isCtrlDown() || e.isMainModifier();
             space = true;
+            if (workspace)
+                updateCursor();
             return true;
         }
         if (k == Key::F11 || (k == Key::Escape && fullscreen)) {
@@ -547,7 +704,7 @@ struct Desk : visage::ApplicationWindow {
         } else if (k == Key::T) {
             showValues = !showValues;
             flash(showValues ? "Readouts on" : "Readouts off");
-        } else if (k >= Key::Number1 && k <= Key::Number4)
+        } else if (k >= Key::Number1 && k <= (workspace ? Key::Number6 : Key::Number4))
             preset(1 + int(k) - int(Key::Number1));
         else
             return false;
@@ -578,10 +735,18 @@ struct Desk : visage::ApplicationWindow {
                 }
                 setup = false;
                 showValues = pendingValues;
-                preset(1, true);
+                if (workspace) {
+                    stage.live = pendingLive;
+                    stage.sync(shell.session, board);
+                }
+                preset(workspace ? 5 : 1, true);
             }
             return;
         }
+        if (action == "live+")
+            pendingLive = std::min(64, pendingLive + 1);
+        if (action == "live-")
+            pendingLive = std::max(0, pendingLive - 1);
         if (action == "tips")
             pendingValues = !pendingValues;
         if (action.starts_with("preset")) {
@@ -646,7 +811,10 @@ struct Desk : visage::ApplicationWindow {
                 row("Stereo-capable pairs", "1", pending.counts[1], 195);
 
                 row("Aux sends + fixed FX", "aux", pending.aux, 248);
-                text("Each stereo pair uses two inputs.", cx, y + 307, 520, 14, dim);
+                if (workspace)
+                    row("Simulated live inputs", "live", pendingLive, 298);
+                else
+                    text("Each stereo pair uses two inputs.", cx, y + 307, 520, 14, dim);
                 button("tips", pendingValues ? "Readouts on" : "Readouts off", cx, y + 347, 172,
                        pendingValues);
                 text("1–4  Views      T  Readouts      R  Zero      F5  Reload      F11  Fullscreen", cx,
@@ -654,27 +822,69 @@ struct Desk : visage::ApplicationWindow {
             }
             button("cancel", "Cancel", cx - 90, y + h - 42, 154);
             button("accept", confirm ? "Zero board" : "Apply", cx + 90, y + h - 42, 154, true);
-        } else if (showValues && !tip.empty() && (tipUntil > now() || dragged >= 0)) {
-            float x = std::clamp(tipPos.x, 119.f, float(width()) - 119);
-            float y = tipPos.y > 62 ? tipPos.y - 39 : tipPos.y + 39;
-            box(x, y, 224, 34, 0xfa121416);
-            text(tip, x, y, 214, 15, honey);
-        }
-        if (now() < noticeUntil) {
-            box(cx, workspace ? 59.f : 26.f, 640, 36, 0xf7191b1e);
-            text(notice.substr(0, 82), cx, workspace ? 59.f : 26.f, 624, 14, honey);
+        } else {
+            if (!stage.feedback.empty()) {
+                flash(stage.feedback, 2.6);
+                stage.feedback.clear();
+            }
+            string message;
+            double remaining = 0;
+            bool lit = false;
+            if (now() < noticeUntil && !stage.held) {
+                message = notice;
+                remaining = noticeUntil - now();
+                lit = true;
+            } else if (showValues && !tip.empty() && (tipUntil > now() || dragged >= 0)) {
+                message = tip;
+                remaining = dragged >= 0 ? 1. : tipUntil - now();
+            }
+            if (workspace && !stage.trace.empty() && (stage.held || (showValues && hoverUntil > now())) &&
+                stage.popup == ui::Stage::Popup::None && !panning) {
+                message = stage.trace;
+                remaining = stage.held ? 1. : hoverUntil - now();
+            }
+            if (!message.empty() && stage.popup != ui::Stage::Popup::Confirm) {
+                float a = clamp(float(remaining) * 4);
+                auto fade = [&](unsigned color) {
+                    return (color & 0xffffffu) | (unsigned(a * (color >> 24)) << 24);
+                };
+                float span = std::clamp(float(message.size()) * 7.7f + 42, 180.f,
+                                        std::min(655.f, float(width() - 36)));
+                float left = 18, y = float(height()) - 38;
+                if (workspace &&
+                    width() - std::lerp(868.f, 418.f, shell.transportView.amount) < span + 52)
+                    y -= 77;
+                box(left + span * .5f, y + 2, span + 2, 36, fade(0x77000000));
+                box(left + span * .5f, y, span, 34, fade(0xf11b1f23));
+                c.setColor(fade(lit ? honey : 0xff99b3ca));
+                c.roundedRectangle(left + 8, y - 8, 3, 16, 1.5f);
+                paint.label(c, message, left + span * .5f + 4, y, span - 30, 15, fade(ink), false, true);
+            }
         }
     }
     void draw(Canvas& c) override {
-        auto sources = workspace ? shell.session.levels(board.strips.size()) : std::vector<float>{};
-        auto s = simulate(kit.spec, board, controls, fixedTime ? 1.25 : now(), tempo, sources);
+        if (workspace && stage.sync(shell.session, board) && (view == 5 || view == 6))
+            preset(view);
+        auto time = fixedTime ? 1.25 : now();
+        auto sources = workspace ? stage.bay.feeds(stage.registry, shell.session, board, controls, time)
+                                 : std::vector<Feed>{};
+        auto s = simulate(kit.spec, board, controls, time, tempo, sources);
         paint.workspace = workspace;
         paint.grid = shell.grid;
-        paint.draw(c, float(width()), float(height()), cam, kit, board, controls, s,
+        Camera local = cam;
+        if (workspace) {
+            local.x -= stage.layout.desk.x;
+            local.y -= stage.layout.desk.y;
+        }
+        paint.draw(c, float(width()), float(height()), local, kit, board, controls, s,
                    fixedTime ? -1 : now());
         if (workspace) {
             c.batchInDrawOrder(true);
+            stage.hardware(c, paint, board, cam, float(width()), float(height()), kit.theme.wood);
+            stage.draw(c, paint, cam, float(width()), float(height()));
+            stage.wires(c, paint, board, controls, cam, float(width()), float(height()), kit.theme.wood);
             shell.draw(c, paint, float(width()), float(height()), tracks.isShowing(), showValues);
+            stage.drawMenu(c, paint, float(width()), float(height()));
             c.batchInDrawOrder(false);
         }
         overlays(c);
@@ -693,31 +903,73 @@ struct Desk : visage::ApplicationWindow {
                 paint.label(c, "Enter   Load example        Esc   Cancel", x, y + 99, 420, 16, ink);
             } else {
                 int i = 0;
-                for (auto line : {"1 – 4     Desk views      /      F2   Setup      /      F3   Tracks",
-                                  "Space   Play or pause      /      Space + drag   Pan",
-                                  "K   Stop      /      L   Loop      /      Home   Return to start",
-                                  "Ctrl + I   Import WAV      /      F11   Fullscreen",
-                                  "T   Readouts      /      R   Zero board      /      F5   Reload",
-                                  "Tracks use a silent waveform and meter preview."}) {
+                for (auto line :
+                     {"1–4  Desk     5  Workspace     6  Sources     F2  Setup     F3  Tracks",
+                      "Space   Play or pause      /      Ctrl + Space + drag   Pan",
+                      "K   Stop      /      L   Loop      /      Home   Return to start",
+                      "Ctrl + I   Import WAV      /      F11   Fullscreen",
+                      "T   Readouts      /      R   Zero board      /      F5   Reload",
+                      "Tracks use a silent waveform and meter preview."}) {
                     paint.label(c, line, x, y - 66 + 31.f * i++, 430, 16, ink);
                 }
                 paint.label(c, "Click anywhere to close", x, y + 129, 400, 14, ink);
             }
         }
     }
-    void review(const fs::path& path) {
+    void review(const fs::path& path, bool highResolution = false) {
         fs::create_directories(path);
         fixedTime = true;
-        setWindowless(1600, 900);
-        preset(1, true);
+        setWindowless(highResolution ? 3840 : 1920, highResolution ? 2160 : 1080);
+        preset(5, true);
         auto shot = [&](visage::ApplicationWindow& app, string name) {
             app.redraw();
             app.drawWindow();
             app.takeScreenshot().save((path / (name + ".png")).string());
         };
-        shell.session.cursor = 42;
+        shell.session.cursor = 42.385;
         shell.session.play();
+        if (highResolution) {
+            tracks.setWindowless(1920, 1080);
+            for (bool dark : {false, true}) {
+                shell.dark = dark;
+                shot(*this, dark ? "dark-workspace-4k" : "workspace-4k");
+                shot(tracks, dark ? "dark-tracks-hd" : "tracks-hd");
+            }
+            return;
+        }
+        preset(6, true);
+        shot(*this, "sources");
+        preset(5, true);
         shot(*this, "desk");
+        for (unsigned i = 0; i < 5; ++i) {
+            stage.bay.connect({{shell.session.tracks[i].id, 0}, "ch" + std::to_string(i + 1) + ".line"},
+                              stage.registry, board);
+            controls["ch" + std::to_string(i + 1) + ".mic"] = 0;
+        }
+        stage.registry.sources.at({0, 1}).properties = presets[1];
+        for (unsigned i = 0; i < 4; ++i)
+            stage.bay.connect({{0, i}, "ch" + std::to_string(i + 6) + ".xlr"}, stage.registry, board);
+        controls["ch7.phantom"] = 1;
+        target.frame({-35, stage.layout.cloud.y - 10, 530, 340}, float(width()), float(height()) - 130);
+        cam = target;
+        shot(*this, "patch");
+        auto p = stage.layout.positions.at({0, 1});
+        stage.mouse = {width() / 2.f + (stage.layout.cloud.x + p.x + 39 - cam.x) * cam.z,
+                       height() / 2.f + (stage.layout.cloud.y + p.y + 19 - cam.y) * cam.z};
+        hoverUntil = now() + 3;
+        shot(*this, "trace");
+        stage.mouse = {-1, -1};
+        hoverUntil = 0;
+        auto initialCloud = stage.layout.cloud;
+        stage.layout.cloud.x = -stage.layout.cloud.w - 76;
+        stage.layout.cloud.y = 110;
+        preset(5, true);
+        shot(*this, "side");
+        stage.layout.cloud = initialCloud;
+        stage.bay.cables.clear();
+        controls = board.defaults();
+        stage.registry.sources.at({0, 1}).properties = presets[0];
+        preset(5, true);
         using A = ui::Action;
         std::ofstream report(path / "workspace-checks.txt");
         auto check = [&](bool ok, const string& msg) {
@@ -756,6 +1008,20 @@ struct Desk : visage::ApplicationWindow {
             app.drawWindow();
         };
         auto& s = shell.session;
+        click(shell.panel, A::Collapse);
+        shell.transportView.tick(.2);
+        shot(*this, "mini");
+        check(std::none_of(shell.panel.zones.begin(), shell.panel.zones.end(),
+                           [](const auto& z) { return z.action == A::Seek; }),
+              "No hidden seek target while collapsed");
+        click(shell.panel, A::Pause);
+        check(s.paused && !s.playing, "Pause on compact deck");
+        click(shell.panel, A::Play);
+        check(shell.transportView.minimized && shell.transportView.amount == 1 && s.playing,
+              "Collapse keeps playback");
+        click(shell.panel, A::Collapse);
+        shell.transportView.tick(.2);
+        repaint(*this);
         click(shell.panel, A::Menu, 2);
         check(shell.menu == 2, "Open View menu");
         shot(*this, "menu");
@@ -765,23 +1031,73 @@ struct Desk : visage::ApplicationWindow {
         tracks.setWindowless(1030, 530);
         repaint(tracks);
         click(tracks.panel, A::Stop);
-        check(!s.playing && s.cursor == 42, "Stop from Tracks");
+        check(!s.playing && s.cursor == 42.385, "Stop from Tracks");
         shot(tracks, "dark-tracks");
         shot(*this, "dark-desk");
         click(shell.panel, A::Play);
         check(s.playing, "Play from desk");
         shell.dark = false;
         shot(tracks, "tracks");
+        click(tracks.panel, A::Pause);
+        check(s.paused && !s.playing && s.cursor == 42.385, "Dedicated pause holds position");
+        click(shell.panel, A::Play);
+        click(tracks.panel, A::Loop);
+        check(s.cycling && s.playing && !s.paused, "Loop on while playing");
+        shot(tracks, "loop");
+        double loopLength = s.loopOut - s.loopIn;
+        click(tracks.panel, A::Brace, -1, 30);
+        check(s.loopIn > 24 && std::abs(s.loopOut - s.loopIn - loopLength) < .00001,
+              "Move loop without resizing");
+        repaint(tracks);
+        click(tracks.panel, A::Start, -1, -30);
+        check(s.loopIn < 22 && s.loopOut > 54, "Resize from left locator");
+        click(tracks.panel, A::Loop);
+        s.setLoop(20, 50);
+        Mouse wheel;
+        wheel.position = {550, 130};
+        wheel.wheel_delta_y = 1;
+        auto pivot = tracks.seconds(wheel.position.x);
+        tracks.mouseWheel(wheel);
+        check(tracks.zoom > 1 && std::abs(pivot - tracks.seconds(wheel.position.x)) < .0001,
+              "Ruler wheel preserves pointer time");
+        wheel.position.y = 300;
+        wheel.modifiers = visage::kModifierRegCtrl;
+        float before = tracks.laneHeight;
+        tracks.mouseWheel(wheel);
+        check(tracks.laneHeight > before && tracks.scroll > 0, "Zoom track height around pointer");
+        wheel.modifiers = visage::kModifierRegCtrl | visage::kModifierShift;
+        tracks.mouseWheel(wheel);
+        check(tracks.zoom > 1.5 && std::abs(pivot - tracks.seconds(wheel.position.x)) < .0001,
+              "Horizontal modifier wheel");
+        double oldOffset = tracks.offset;
+        wheel.modifiers = visage::kModifierShift;
+        tracks.mouseWheel(wheel);
+        check(tracks.offset < oldOffset, "Scroll timeline");
+        shot(tracks, "zoom");
+        click(tracks.panel, A::Fit);
+        check(tracks.zoom == 1 && tracks.scroll == 0 && tracks.heightScale == 0, "Fit resets both axes");
+        click(tracks.panel, A::Next);
+        check(!s.playing && s.cursor == s.duration(), "Go to end");
+        click(tracks.panel, A::Home);
+        check(s.cursor == 0, "Return to start");
+        click(tracks.panel, A::Play);
+        repaint(tracks);
         click(shell.panel, A::Seek);
         check(std::abs(s.cursor - 60) < .01, "Seek from desk");
         click(tracks.panel, A::Mute, 0);
         click(tracks.panel, A::Solo, 1);
         click(tracks.panel, A::Gain, 1, -16);
         check(s.tracks[0].mute && s.tracks[1].solo && s.tracks[1].gain < -12, "Mute solo and gain");
-        click(tracks.panel, A::Route, 0);
         repaint(tracks);
-        click(tracks.panel, A::Assign, 3);
-        check(s.tracks[0].input == 2, "Route menu");
+        click(tracks.panel, A::Tempo);
+        repaint(tracks);
+        click(tracks.panel, A::Assign, 1);
+        check(s.bpm == 97, "Display tempo menu");
+        repaint(tracks);
+        click(tracks.panel, A::Meter);
+        repaint(tracks);
+        click(tracks.panel, A::Assign, 1);
+        check(s.beats == 3, "Display meter menu");
         repaint(tracks);
         click(tracks.panel, A::End, -1, 30);
         check(s.cycling && s.loopOut > 50, "Loop handle");
@@ -797,6 +1113,261 @@ struct Desk : visage::ApplicationWindow {
         check(tracks.files, "Import browser opens");
         click(tracks.panel, A::Cancel);
         check(!tracks.files, "Import cancel");
+        repaint(tracks);
+        click(tracks.panel, A::Fit);
+        s.setLoop(0, s.duration());
+        repaint(tracks);
+        click(tracks.panel, A::Brace, -1, 90);
+        check(s.loopIn > 0 && s.loopOut < s.duration() && s.loopOut > s.loopIn,
+              "Replace full-length loop by dragging");
+        repaint(tracks);
+        tracks.keyPress(visage::KeyEvent(Key::L, visage::kModifierShift, true));
+        check(std::abs(tracks.offset - s.loopIn) < .001 &&
+                  std::abs(s.duration() / tracks.zoom - (s.loopOut - s.loopIn)) < .001,
+              "Zoom to loop");
+        click(tracks.panel, A::Fit);
+        repaint(tracks);
+        Mouse drag;
+        drag.button_id = visage::kMouseButtonLeft;
+        drag.position = {520, 130};
+        double timeAtPointer = tracks.seconds(drag.position.x);
+        tracks.mouseDown(drag);
+        drag.position.y -= 100;
+        tracks.mouseDrag(drag);
+        tracks.mouseUp(drag);
+        check(tracks.zoom == 2 && std::abs(tracks.seconds(drag.position.x) - timeAtPointer) < .001,
+              "Vertical ruler drag zoom");
+        constexpr int frames = 90;
+        auto startTime = now();
+        for (int i = 0; i < frames; ++i) {
+            tracks.scale(i < frames / 2 ? 1.055 : 1. / 1.055, 550);
+            s.advance(1. / 60);
+            repaint(tracks);
+        }
+        tracks.takeScreenshot();
+        report << "Tracks zoom and play " << frames / (now() - startTime) << " fps incl. final readback"
+               << std::endl;
+        {
+            // Exercise the same window and hit regions that a teacher uses.
+            tracks.resetView();
+            repaint(tracks);
+            auto headerClick = [&](int index, bool menu) {
+                auto it = std::find_if(tracks.panel.zones.begin(), tracks.panel.zones.end(),
+                                       [&](auto& z) { return z.action == A::Name && z.index == index; });
+                if (it == tracks.panel.zones.end())
+                    throw std::runtime_error("No visible track name");
+                auto box = it->box;
+                Mouse e;
+                e.button_id = menu ? visage::kMouseButtonRight : visage::kMouseButtonLeft;
+                e.repeat_click_count = menu ? 1 : 2;
+                e.position = {box.x + 23, box.y + 10};
+                tracks.mouseDown(e);
+                tracks.mouseUp(e);
+                repaint(tracks);
+            };
+            s.tracks[0].mute = false;
+            s.tracks[1].solo = false;
+            s.bars = true;
+            repaint(tracks);
+            headerClick(0, true);
+            shot(tracks, "track-menu");
+            click(tracks.panel, A::Color, 7);
+            repaint(tracks);
+            headerClick(0, false);
+            check(tracks.receivesTextInput() && tracks.selectAll, "Double click rename and select");
+            tracks.textInput("Café");
+            tracks.keyPress(visage::KeyEvent(Key::Tab, 0, true));
+            check(s.tracks.front().name == "Café" && tracks.editing == 1 && tracks.selectAll,
+                  "UTF-8 rename and next row");
+            tracks.textInput("Bass DI");
+            tracks.keyPress(visage::KeyEvent(Key::Tab, visage::kModifierShift, true));
+            tracks.textInput("Cancel");
+            tracks.keyPress(visage::KeyEvent(Key::Escape, 0, true));
+            check(s.tracks[1].name == "Bass DI" && s.tracks[0].name == "Café", "Previous row and cancel");
+            repaint(*this);
+            using Field = ui::Stage::Field;
+            SourceId first{s.tracks[0].id, 0};
+            auto& registry = stage.registry.sources;
+            check(registry.at(first).name == "Café" && registry.at(first).color == 7,
+                  "Track and tag agree");
+            auto& layout = stage.layout;
+            auto screen = [&](float x, float y) {
+                return Point{width() / 2.f + (x - cam.x) * cam.z, height() / 2.f + (y - cam.y) * cam.z};
+            };
+            auto gesture = [&](Point startPoint, bool right = false, float dx = 0, float dy = 0) {
+                Mouse e;
+                e.position = startPoint;
+                e.button_id = right ? visage::kMouseButtonRight : visage::kMouseButtonLeft;
+                mouseDown(e);
+                if (dx || dy) {
+                    e.position.x += dx * cam.z;
+                    e.position.y += dy * cam.z;
+                    mouseDrag(e);
+                }
+                mouseUp(e);
+                repaint(*this);
+            };
+            auto field = [&](Field f, int v = 0) {
+                auto it =
+                    std::find_if(stage.controls.begin(), stage.controls.end(),
+                                 [&](const auto& item) { return item.field == f && item.value == v; });
+                if (it == stage.controls.end())
+                    throw std::runtime_error("Missing source control " + std::to_string(int(f)));
+                auto box = it->box;
+                gesture({box.x + box.w / 2, box.y + box.h / 2});
+            };
+            auto pos = [&](SourceId id) {
+                auto p = layout.positions.at(id);
+                return screen(layout.cloud.x + p.x + 39, layout.cloud.y + p.y + 19);
+            };
+            preset(6, true);
+            repaint(*this);
+            gesture(pos(first), true);
+            check(stage.popup == ui::Stage::Popup::Properties, "Source properties");
+            field(Field::Preset, 1);
+            check(registry.at(first).properties.condenser &&
+                      registry.at(first).properties.connector == Connector::Xlr,
+                  "Condenser preset");
+            shot(*this, "properties");
+            field(Field::Mic, 0);
+            field(Field::Signal, 3);
+            field(Field::Connector, 2);
+            field(Field::Level);
+            field(Field::Step, 1);
+            auto& props = registry.at(first).properties;
+            check(!props.balanced && !props.condenser && props.signal == Signal::Custom &&
+                      props.dbu == -27,
+                  "Individual source settings");
+            field(Field::Close);
+            float oldX = layout.positions.at(first).x;
+            gesture(pos(first), false, 440, 0);
+            check(std::abs(layout.positions.at(first).x - oldX - 440) < .01f,
+                  "Move one source at cloud zoom");
+            for (int i : {0, 2, 1}) {
+                gesture(screen(layout.cloud.x + layout.cloud.w - 60, layout.cloud.y + 12));
+                field(Field::Order, i);
+                check(stage.popup == ui::Stage::Popup::None, "Arrange " + std::to_string(i));
+            }
+            preset(5, true);
+            repaint(*this);
+            auto initial = layout.cloud;
+            float localX = layout.positions.at(first).x;
+            gesture(screen(initial.x + 80, initial.y + 12), false, -64, 6);
+            check(std::abs(layout.cloud.x - initial.x + 64) < .01f &&
+                      layout.positions.at(first).x == localX && !layout.desk.x,
+                  "Cloud drag preserves internal layout");
+            gesture(screen(-kit.theme.wood / 2, board.h / 2), false, 48, 7);
+            check(std::abs(layout.desk.x - 48) < .01f && std::abs(layout.desk.y - 7) < .01f,
+                  "Wooden cheek drag");
+            auto mute = std::find_if(board.items.begin(), board.items.end(),
+                                     [](const Item& i) { return i.id == "ch1.mute"; });
+            if (mute == board.items.end())
+                throw std::runtime_error("Missing mute");
+            float wasMuted = controls.at(mute->id);
+            auto b = mute->box;
+            gesture(screen(layout.desk.x + b.x + b.w / 2, layout.desk.y + b.y + b.h / 2));
+            check(controls.at(mute->id) != wasMuted, "Moved console hit alignment");
+            gesture(screen(layout.desk.x + board.w * .5f, layout.desk.y - 6), false, 8, 4);
+            check(std::abs(layout.desk.x - 56) < .01f, "Grab tab");
+            bool playing = s.playing;
+            keyPress(visage::KeyEvent(Key::Space, visage::kModifierRegCtrl, true));
+            keyRelease(visage::KeyEvent(Key::Space, 0, false));
+            check(s.playing == playing, "Ctrl Space does not start playback");
+            float x0 = cam.x;
+            keyPress(visage::KeyEvent(Key::Space, visage::kModifierRegCtrl, true));
+            gesture(pos(first), false, 11, 0);
+            keyRelease(visage::KeyEvent(Key::Space, 0, false));
+            check(std::abs(cam.x - x0 + 11) < .01f && s.playing == playing,
+                  "Ctrl Space pans over sources");
+            preset(5, true);
+            auto jack = [&](string key) {
+                for (auto& item : board.items)
+                    if (item.id == key)
+                        return screen(layout.desk.x + item.box.x + item.box.w * .5f,
+                                      layout.desk.y + item.box.y + item.box.h * .5f);
+                throw std::runtime_error("Missing test socket");
+            };
+            check(stage.bay.cables.empty(), "Workspace starts unpatched");
+            SourceId one{0, 0}, two{0, 1};
+            gesture(pos(one));
+            gesture(jack("ch1.xlr"));
+            check(stage.bay.at("ch1.xlr") == one, "Click source then input");
+            check(stage.trace.find("CH 1") != string::npos, "Trace hovered cable");
+            gesture(jack("ch1.xlr"));
+            gesture(jack("ch2.xlr"));
+            check(stage.bay.at("ch2.xlr") == one && stage.bay.cables.size() == 1, "Reposition plug");
+            gesture(pos(one));
+            gesture(pos(two));
+            check(stage.bay.at("ch2.xlr") == two, "Reposition source");
+            gesture(pos(one));
+            gesture(jack("ch2.xlr"));
+            check(stage.popup == ui::Stage::Popup::Confirm && stage.bay.at("ch2.xlr") == two,
+                  "Occupied input prompts");
+            keyPress(visage::KeyEvent(Key::Escape, 0, true));
+            check(stage.bay.at("ch2.xlr") == two && !stage.held, "Keep occupied patch on cancel");
+            gesture(jack("ch2.xlr"));
+            gesture(jack("ch1.line"));
+            check(stage.popup == ui::Stage::Popup::Confirm && !stage.warning.empty(),
+                  "Mismatched input prompts");
+            shot(*this, "confirm");
+            keyPress(visage::KeyEvent(Key::Escape, 0, true));
+            check(stage.bay.at("ch2.xlr") == two, "Restore original on Escape");
+            gesture(jack("ch1.line"));
+            gesture(pos(one));
+            gesture({stage.accept.x + 15, stage.accept.y + 10});
+            check(stage.bay.at("ch1.line") == one, "Reverse patch and accept warning");
+            gesture(pos(one));
+            gesture({40, 250});
+            check(!stage.bay.cables.contains(one), "Click away disconnects");
+            auto r = layout.cloud;
+            gesture(screen(r.x + 2, r.y + 28), false, 158, 50);
+            check(stage.selection.size() == 2, "Marquee select two sources");
+            auto second = *stage.selection.rbegin();
+            auto otherX = layout.positions.at(second).x;
+            auto dragOrigin = layout.positions.at(first);
+            gesture(pos(first), false, 14, 0);
+            check(std::abs(layout.positions.at(second).x - otherX - 14) < .01f && second != first,
+                  "Move selection together");
+            check(layout.positions.at(first).x > dragOrigin.x + 13 &&
+                      layout.positions.at(first).x < dragOrigin.x + 15 && !layout.automatic,
+                  "Group drag switches to manual");
+            gesture(screen(r.x + r.w - 3, r.y + r.h - 3), false, 70, 30);
+            check(layout.cloud.w > r.w + 69 && layout.cloud.h > r.h + 29, "Cloud resize");
+            layout.arrange(stage.registry, Arrangement::Type);
+            stage.selection.clear();
+            headerClick(0, true);
+            click(tracks.panel, A::Delete);
+            repaint(*this);
+            check(!registry.contains(first) && registry.size() == 14, "Remove source with track");
+            keyPress(visage::KeyEvent(Key::F2, 0, true));
+            choose("live+");
+            choose("accept");
+            check(stage.live == 11 && registry.size() == 15, "Change live count");
+            Track stereo;
+            stereo.name = "Piano";
+            stereo.channels = 2;
+            s.append({stereo});
+            repaint(*this);
+            SourceId left{s.tracks.front().id, 0}, right{left.track, 1};
+            float beforeX = layout.positions.at(left).x;
+            gesture(pos(right), false, 112, 0);
+            check(layout.positions.at(left).x == beforeX &&
+                      layout.positions.at(right).x > beforeX + 100 && registry.size() == 13,
+                  "Independent stereo track connectors");
+            for (int j = 0; j < stage.live && j < int(board.strips.size()); ++j)
+                stage.bay.connect({{0, unsigned(j)}, board.strips[j].id + ".xlr"}, stage.registry, board,
+                                  true);
+            constexpr int stageFrames = 60;
+            preset(5, true);
+            double stageStart = now();
+            for (int i = 0; i < stageFrames; ++i) {
+                stage.mouse = pos(left);
+                repaint(*this);
+            }
+            takeScreenshot();
+            report << "Workspace with cloud and 11 cables " << stageFrames / (now() - stageStart)
+                   << " fps incl. final readback" << std::endl;
+        }
     }
     void verify(const fs::path& path) {
         fs::create_directories(path);
@@ -1228,7 +1799,9 @@ int main(int argc, char** argv) {
         Desk app(bin, data);
         app.workspace =
             argc < 2 || (!string(argv[1]).starts_with("--capture") && string(argv[1]) != "--verify");
-        if (argc == 3 && string(argv[1]) == "--workspace-shots")
+        if (argc == 3 && string(argv[1]) == "--workspace-4k")
+            app.review(argv[2], true);
+        else if (argc == 3 && string(argv[1]) == "--workspace-shots")
             app.review(argv[2]);
         else if (argc == 3 && string(argv[1]) == "--verify")
             app.verify(argv[2]);

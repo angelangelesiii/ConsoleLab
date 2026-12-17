@@ -21,6 +21,12 @@ All three must load as a compatible set. Use UTF-8 and forward slashes. Test cha
 - Subgroup IDs A and B remain stable inside the model. Their order yields SUB 1-2 and SUB 3-4. Each has independent `.left.level` and `.right.level` plus shared MUTE, MAIN and AFL. Inputs and return can independently assign to MAIN, 1-2 and 3-4.
 - `midHz` contains five anchors. `graphicHz` defines the seven GEQ labels. The 2–32 `effects` entries are `[name, parameter, unit, minimum, maximum]`. One-based order drives the detents, two-digit display and printed directory. Keep names readable in the generated columns. VALUE stays at its physical position when SELECT moves.
 
+## Physical input model
+
+Generate `.xlr` and `.line` ports per strip, plus `.right` for stereo. The left LINE jack normalizes to the right until a right plug is present. A mono insert is outside this patch map. The switch gates MIC versus LINE before trim, PAD, PFL and subsequent processing.
+
+For this silent exercise the envelope multiplier is 0.18 at the nominal reference (−50 dBu MIC, +4 dBu LINE). Multiply by 10 raised to the level difference divided by 20. Simulated condensers require a balanced XLR feed with that channel’s phantom switch on. Live meters use deterministic envelopes independent of the transport. The simulator does not model real input impedance, current or hardware protection.
+
 ## Routing invariants to test
 
 | Exercise | Expected result |

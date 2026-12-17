@@ -31,6 +31,8 @@ struct Paint {
     void load(const Kit&, bool force);
     void label(Canvas&, const string&, float x, float y, float w, float fs, unsigned color,
                bool tape = false, bool alignLeft = false);
+    void sprite(Canvas&, const string&, float x, float y, float scale, int frame = 0,
+                unsigned tint = 0xffffffff);
     void draw(Canvas&, float width, float height, const Camera&, const Kit&, const Layout&, const Values&,
               const Snapshot&, double time);
 };

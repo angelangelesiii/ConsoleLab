@@ -1,0 +1,486 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "stage.hpp"
+#include "track_colors.hpp"
+#include <cstdio>
+namespace lab::ui {
+namespace {
+constexpr float cw = WorkspaceLayout::cellWidth, ch = WorkspaceLayout::cellHeight;
+constexpr unsigned white = 0xfff6f7f8, muted = 0xffb4bbc2;
+Rect arrangeRect(Rect cloud) {
+    return {cloud.x + cloud.w - 99, cloud.y + 3, 74, 19};
+}
+} // namespace
+bool Stage::sync(const Session& s, const Layout& board) {
+    if (!registry.sync(s, live))
+        return false;
+    layout.sync(registry);
+    bay.reconcile(registry, board);
+    std::erase_if(selection, [&](SourceId id) { return !registry.sources.contains(id); });
+    if (held)
+        finish(false, board);
+    if (drag == Drag::Source || drag == Drag::Marquee)
+        drag = Drag::None;
+    if (!registry.sources.contains(active) && (popup == Popup::Properties || drag == Drag::Source))
+        dismiss();
+    return true;
+}
+bool Stage::down(const visage::MouseEvent& e, Location p, const Layout& board, float wood) {
+    mouse = e.position;
+    cursor = p;
+    if (popup == Popup::Confirm) {
+        if (accept.contains(mouse.x, mouse.y))
+            finish(true, board);
+        else if (cancel.contains(mouse.x, mouse.y))
+            finish(false, board);
+        return true;
+    }
+    if (popup != Popup::None) {
+        if (!menu.contains(mouse.x, mouse.y)) {
+            dismiss();
+            return true;
+        }
+        for (auto control : controls) {
+            if (!control.box.contains(mouse.x, mouse.y))
+                continue;
+            int v = control.value;
+            if (control.field == Field::Order) {
+                layout.arrange(registry, Arrangement(v));
+                dismiss();
+                return true;
+            }
+            if (control.field == Field::Close) {
+                dismiss();
+                return true;
+            }
+            auto found = registry.sources.find(active);
+            if (found == registry.sources.end()) {
+                dismiss();
+                return true;
+            }
+            auto& prop = found->second.properties;
+            switch (control.field) {
+            case Field::Preset:
+                prop = presets.at(v);
+                break;
+            case Field::Signal:
+                prop.signal = Signal(v);
+                break;
+            case Field::Link:
+                prop.balanced = v == 0;
+                if (prop.connector != Connector::Xlr)
+                    prop.connector = prop.balanced ? Connector::Trs : Connector::Ts;
+                break;
+            case Field::Connector:
+                prop.connector = Connector(v);
+                prop.balanced = prop.connector != Connector::Ts;
+                break;
+            case Field::Mic:
+                prop.condenser = v != 0;
+                break;
+            case Field::Step:
+                prop.dbu = std::clamp(prop.dbu + v, -80.f, 24.f);
+                break;
+            case Field::Level:
+                drag = Drag::Level;
+                move(p, mouse.x);
+                break;
+            default:
+                break;
+            }
+            return true;
+        }
+        return true;
+    }
+    auto r = layout.cloud;
+    auto id = socket(p);
+    auto input = port(p, board);
+    if (held) {
+        if (e.shouldTriggerPopup()) {
+            finish(false, board);
+            return true;
+        }
+        if (id || !input.empty())
+            patch(id.value_or(SourceId{}), input, board);
+        else if (!r.contains(p.x, p.y) &&
+                 !Rect{layout.desk.x - wood, layout.desk.y, board.w + wood * 2, board.h}.contains(p.x,
+                                                                                                  p.y)) {
+            feedback = original ? "Cable disconnected" : "Patch cancelled";
+            resetPatch();
+        } else if (r.contains(p.x, p.y) && p.y >= r.y + WorkspaceLayout::header) {
+            bool blank = true;
+            for (auto& [_, pos] : layout.positions)
+                if (Rect{r.x + pos.x, r.y + pos.y, cw, ch}.contains(p.x, p.y))
+                    blank = false;
+            if (blank) {
+                feedback = original ? "Cable disconnected" : "Patch cancelled";
+                resetPatch();
+            }
+        } else
+            feedback = "Choose a source connector or a channel MIC or LINE input";
+        return true;
+    }
+    if (r.contains(p.x, p.y)) {
+        anchor = p;
+        if (p.x > r.x + r.w - 8 || p.y > r.y + r.h - 8) {
+            drag = Drag::Resize;
+            grip = {p.x - r.x - r.w, p.y - r.y - r.h};
+            bool corner = p.x > r.x + r.w - 17 && p.y > r.y + r.h - 17;
+            resizeX = corner || p.x > r.x + r.w - 8;
+            resizeY = corner || p.y > r.y + r.h - 8;
+        } else if (arrangeRect(r).contains(p.x, p.y)) {
+            menuPoint = mouse;
+            popup = Popup::Arrange;
+        } else if (p.y < r.y + WorkspaceLayout::header) {
+            drag = Drag::Cloud;
+            grip = {p.x - r.x, p.y - r.y};
+        } else {
+            bool add = e.isMainModifier() || e.isShiftDown();
+            for (auto i = layout.positions.rbegin(); i != layout.positions.rend(); ++i) {
+                auto pos = i->second;
+                Rect hit{r.x + pos.x + 3, r.y + pos.y + 1, cw - 6, ch - 4};
+                if (!hit.contains(p.x, p.y))
+                    continue;
+                active = i->first;
+                if (e.shouldTriggerPopup()) {
+                    menuPoint = mouse;
+                    popup = Popup::Properties;
+                    return true;
+                }
+                if (add && selection.erase(active))
+                    return true;
+                if (!add && !selection.contains(active))
+                    selection.clear();
+                selection.insert(active);
+                connectorClick = id == active && !add;
+                moved = false;
+                origins.clear();
+                for (auto key : selection)
+                    origins[key] = layout.positions.at(key);
+                drag = Drag::Source;
+                return true;
+            }
+            if (!add)
+                selection.clear();
+            initial = selection;
+            drag = Drag::Marquee;
+            marquee = {p.x, p.y, 0, 0};
+        }
+        return true;
+    }
+    if (!e.shouldTriggerPopup() && !input.empty()) {
+        patch({}, input, board);
+        return true;
+    }
+    if (handle(p, board, wood)) {
+        grip = {p.x - layout.desk.x, p.y - layout.desk.y};
+        drag = Drag::Desk;
+        return true;
+    }
+    return false;
+}
+void Stage::release(Location p, const Layout& board) {
+    if (drag == Drag::Source && !moved && connectorClick && socket(p) == active)
+        patch(active, {}, board);
+    drag = Drag::None;
+}
+bool Stage::move(Location p, float sx, float zoom) {
+    cursor = p;
+    switch (drag) {
+    case Drag::Desk:
+        layout.desk = {p.x - grip.x, p.y - grip.y};
+        break;
+    case Drag::Cloud:
+        layout.cloud.x = p.x - grip.x;
+        layout.cloud.y = p.y - grip.y;
+        break;
+    case Drag::Source:
+        moved = moved || std::hypot(p.x - anchor.x, p.y - anchor.y) * zoom >= 4;
+        if (moved)
+            layout.moveGroup(origins, {p.x - anchor.x, p.y - anchor.y});
+        break;
+    case Drag::Resize:
+        layout.resize(registry, resizeX ? p.x - layout.cloud.x - grip.x : layout.cloud.w,
+                      resizeY ? p.y - layout.cloud.y - grip.y : layout.cloud.h);
+        break;
+    case Drag::Marquee: {
+        auto r = layout.cloud;
+        p.x = std::clamp(p.x, r.x, r.x + r.w);
+        p.y = std::clamp(p.y, r.y + WorkspaceLayout::header, r.y + r.h);
+        marquee = {std::min(anchor.x, p.x), std::min(anchor.y, p.y), std::abs(p.x - anchor.x),
+                   std::abs(p.y - anchor.y)};
+        selection = initial;
+        for (auto& [id, pos] : layout.positions) {
+            float x = r.x + pos.x, y = r.y + pos.y;
+            if (x + cw - 4 > marquee.x && x + 4 < marquee.x + marquee.w && y + ch - 4 > marquee.y &&
+                y + 2 < marquee.y + marquee.h)
+                selection.insert(id);
+        }
+        break;
+    }
+    case Drag::Level:
+        if (auto i = registry.sources.find(active); i != registry.sources.end())
+            i->second.properties.dbu = std::round(-80 + 104 * clamp((sx - level.x) / level.w));
+        break;
+    default:
+        return false;
+    }
+    return true;
+}
+void Stage::draw(Canvas& c, Paint& paint, const Camera& cam, float width, float height) {
+    auto r = layout.cloud;
+    float z = cam.z;
+    auto x = [&](float px) { return (r.x + px - cam.x) * z + width / 2; };
+    auto y = [&](float py) { return (r.y + py - cam.y) * z + height / 2; };
+    if (x(0) > width || x(r.w) < 0 || y(0) > height || y(r.h) < 34)
+        return;
+    auto label = [&](const string& text, float px, float py, float span, float size, unsigned color,
+                     bool left = false) {
+        paint.label(c, text, x(px), y(py), span * z, size * z, color, false, left);
+    };
+    auto fill = [&](float px, float py, float w, float h, unsigned color, float radius = 0) {
+        c.setColor(color);
+        if (radius)
+            c.roundedRectangle(x(px), y(py), w * z, h * z, radius * z);
+        else
+            c.rectangle(x(px), y(py), w * z, h * z);
+    };
+    auto circle = [&](float px, float py, float d, unsigned col) {
+        c.setColor(col);
+        c.circle(x(px - d / 2), y(py - d / 2), d * z);
+    };
+    c.setColor(visage::Brush::vertical(visage::Color(0xac47494d), visage::Color(0x88323338)));
+    c.roundedRectangle(x(0), y(0), r.w * z, r.h * z, 10 * z);
+    c.setColor(0x628d939a);
+    c.roundedRectangleBorder(x(0), y(0), r.w * z, r.h * z, 10 * z, 1.2f * z);
+    fill(9, 24, r.w - 18, .8f, 0x55ffffff);
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 2; ++j)
+            circle(13 + 4.f * j, 9 + 4.f * i, 1.8f, muted);
+    label("SOURCE CLOUD", 80, 12.5f, 111, 13, white, true);
+    unsigned playback = unsigned(registry.sources.size()) - live;
+    if (r.w >= 437)
+        label(std::to_string(playback) + " playback     /     " + std::to_string(live) +
+                  " simulated live",
+              239, 12.5f, 179, 11, muted, true);
+    auto order = arrangeRect(r);
+    bool over = Rect{x(order.x - r.x), y(3), order.w * z, order.h * z}.contains(mouse.x, mouse.y);
+    fill(r.w - 99, 3, 74, 19, over ? 0x44ffffff : 0x18ffffff, 4);
+    label("Arrange", r.w - 68, 12.5f, 55, 12, white);
+    c.setColor(white);
+    c.triangle(x(r.w - 40), y(11), x(r.w - 33), y(11), x(r.w - 36.5f), y(15));
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 2; ++j)
+            circle(r.w - 16 + 4.f * j, 9 + 4.f * i, 1.8f, muted);
+    if (registry.sources.empty())
+        label("Drop WAV files here or add simulated inputs in F2", r.w / 2, 54, r.w - 50, 14, muted);
+    auto source = [&](const Source& s, Location pos) {
+        float cx = pos.x + cw / 2, cy = pos.y + 19;
+        if (x(pos.x) > width || x(pos.x + cw) < 0 || y(pos.y) > height || y(pos.y + ch) < 34)
+            return;
+        bool liveInput = s.id.live();
+        unsigned tag = liveInput ? 0xffc44743 : light[s.color],
+                 ink = liveInput ? white : darkInk[s.color];
+        auto conn = s.properties.connector;
+        bool xlr = conn == Connector::Xlr;
+        bool highlight = Rect{x(pos.x), y(pos.y), cw * z, ch * z}.contains(mouse.x, mouse.y) ||
+                         (s.id == active && (drag == Drag::Source || popup == Popup::Properties));
+        if (selection.contains(s.id)) {
+            fill(pos.x + 1, pos.y, cw - 2, ch - 1, 0x3680bdf2, 6);
+            c.setColor(0xcca3dafc);
+            c.roundedRectangleBorder(x(pos.x + 1), y(pos.y), (cw - 2) * z, (ch - 1) * z, 6 * z, 1.2f * z);
+        }
+        if (s.properties.signal == Signal::Microphone) {
+            float mx = cx - 26;
+            if (s.properties.condenser) {
+                fill(mx - 4, cy - 10, 8, 15, white, 2.6f);
+                for (int k = 0; k < 3; ++k)
+                    fill(mx - 3, cy - 8 + k * 2.f, 6, .9f, 0xff51555a);
+                fill(mx - 1.4f, cy + 5, 2.8f, 4, white);
+                fill(mx - 5, cy + 8, 10, 1.6f, white);
+            } else {
+                circle(mx, cy - 5, 10, white);
+                fill(mx - 5, cy - 5.7f, 10, 1.4f, 0xff51555a);
+                fill(mx - 2.6f, cy, 5.2f, 9, white, 1.4f);
+                fill(mx - 1.2f, cy + 9, 2.4f, 2, muted);
+            }
+        }
+        if (highlight)
+            circle(cx, cy, xlr ? 37.f : 29.f, tag);
+        for (int k = 1; k <= 4; ++k)
+            circle(cx, cy + 1.4f, (xlr ? 33.f : 23.f) + k, 0x24000000);
+        const char* asset = xlr ? "sourceXlr" : conn == Connector::Ts ? "sourceTS" : "sourceTRS";
+        paint.sprite(c, asset, x(cx), y(cy), z);
+        if (!xlr)
+            label(conn == Connector::Ts ? "TS" : "TRS", cx + 25, cy, 18, 8.5f, muted);
+        float ty = pos.y + 39;
+        fill(pos.x + 6, ty + 1.4f, cw - 12, 15, 0x80000000, 3);
+        fill(pos.x + 6, ty, cw - 12, 15, tag, 3);
+        fill(pos.x + 8, ty, cw - 16, .8f, 0x48ffffff);
+        if (liveInput)
+            circle(pos.x + 12, ty + 7.5f, 5, ink);
+        else {
+            c.setColor(ink);
+            c.triangle(x(pos.x + 10), y(ty + 4), x(pos.x + 10), y(ty + 11), x(pos.x + 15.5f),
+                       y(ty + 7.5f));
+        }
+        if (liveInput) {
+            label("LIVE", pos.x + 32, ty + 7.5f, 29, 10.5f, ink);
+            fill(pos.x + 49, ty + 3, .7f, 9, 0x66ffffff);
+            label(std::to_string(s.number), pos.x + 61, ty + 7.5f, 19, 11, ink);
+        } else {
+            label(std::to_string(s.number), pos.x + 21, ty + 7.5f, 13, 10, ink);
+            fill(pos.x + 29, ty + 3, .7f, 9, 0x44000000);
+            auto name = visage::String::convertToUtf32(s.name);
+            if (name.size() > 8)
+                name = name.substr(0, 5) + U"…" + name.substr(name.size() - 2);
+            label(visage::String::convertToUtf8(name), pos.x + 51, ty + 7.5f, 37, 11.4f, ink, true);
+        }
+    };
+    for (auto& [id, s] : registry.sources)
+        if (drag != Drag::Source || id != active)
+            source(s, layout.positions.at(id));
+    if (drag == Drag::Source && registry.sources.contains(active))
+        source(registry.sources.at(active), layout.positions.at(active));
+    if (drag == Drag::Marquee) {
+        fill(marquee.x - r.x, marquee.y - r.y, marquee.w, marquee.h, 0x3978bfff);
+        c.setColor(0xffa1cff9);
+        c.roundedRectangleBorder(x(marquee.x - r.x), y(marquee.y - r.y), marquee.w * z, marquee.h * z, 1,
+                                 1);
+    }
+    c.setColor(muted);
+    for (float i : {5.f, 9.f, 13.f})
+        c.segment(x(r.w - i), y(r.h - 4), x(r.w - 4), y(r.h - i), 1.2f * z, true);
+}
+void Stage::drawMenu(Canvas& c, Paint& paint, float width, float height) {
+    controls.clear();
+    if (popup == Popup::None)
+        return;
+    if (popup == Popup::Confirm) {
+        float x = width * .5f, y = height * .5f;
+        c.setColor(0x78000000);
+        c.rectangle(0, 34, width, height - 34);
+        c.setColor(0xff191c20);
+        c.roundedRectangle(x - 268, y - 104, 536, 208, 11);
+        c.setColor(0xff454c53);
+        c.roundedRectangleBorder(x - 268, y - 104, 536, 208, 11, 1);
+        auto row = [&](string text, float offset, float size, unsigned color) {
+            paint.label(c, text, x, y + offset, 486, size, color, false, true);
+        };
+        row("Confirm patch", -73, 21, white);
+        row(registry.sources.at(proposal->source).name + "    →    " + inputLabel(proposal->input), -40,
+            16, white);
+        auto old = bay.at(proposal->input);
+        if (bay.cables.contains(old))
+            row("Replaces " + registry.sources.at(old).name + " on this input.", -12, 15, 0xffffbe70);
+        else if (bay.cables.contains(proposal->source))
+            row("Disconnects this source from " + inputLabel(bay.cables.at(proposal->source)) + ".", -12,
+                15, 0xffffbe70);
+        row(warning, 14, 15, 0xffffbe70);
+        cancel = {x - 23, y + 47, 113, 36};
+        accept = {x + 100, y + 47, 144, 36};
+        for (auto b : {cancel, accept}) {
+            bool ok = b.x == accept.x;
+            c.setColor(ok ? 0xffffb661 : 0xff353b42);
+            c.roundedRectangle(b.x, b.y, b.w, b.h, 6);
+            paint.label(c, ok ? "Connect" : "Cancel", b.x + b.w / 2, b.y + 18, b.w, 16,
+                        ok ? 0xff201912 : white);
+        }
+        return;
+    }
+    bool order = popup == Popup::Arrange;
+    float w = order ? 181.f : 366.f, h = order ? 115.f : 394.f;
+    // Open beside the source, leaving the connector visible as its properties change.
+    float menuAnchor = menuPoint.x;
+    if (!order)
+        menuAnchor += menuAnchor + w + 84 < width ? 76 : -w - 76;
+    float x = std::clamp(menuAnchor, 8.f, std::max(8.f, width - w - 8));
+    float y = std::clamp(menuPoint.y, 40.f, std::max(40.f, height - h - 8));
+    menu = {x, y, w, h};
+    auto fill = [&](Rect box, unsigned col, float radius = 0) {
+        c.setColor(col);
+        c.roundedRectangle(box.x, box.y, box.w, box.h, radius);
+    };
+    auto label = [&](const string& text, float dx, float dy, float span, float size, unsigned color,
+                     bool left = false) {
+        paint.label(c, text, x + dx, y + dy, span, size, color, false, left);
+    };
+    auto button = [&](Field field, int value, string text, float dx, float dy, float span,
+                      bool on = false) {
+        Rect r{x + dx, y + dy, span, 28};
+        controls.push_back({r, field, value});
+        fill({r.x, r.y + 1, r.w, r.h}, 0x6cffffff, 4);
+        fill(r, 0xff0b0c0f, 4);
+        c.setColor(visage::Brush::vertical(visage::Color(on ? 0xff7395ad : 0xff56585b),
+                                           visage::Color(on ? 0xffb9dbf7 : 0xff303135)));
+        c.roundedRectangle(r.x + 1, r.y + (on ? 3 : 1), r.w - 2, r.h - 4, 3);
+        c.setColor(on ? 0x57000000 : 0x36ffffff);
+        c.roundedRectangleBorder(r.x + 2, r.y + (on ? 3 : 1), r.w - 4, r.h - 5, 3, 1);
+        if (r.contains(mouse.x, mouse.y))
+            fill({r.x + 1, r.y + 2, r.w - 2, r.h - 4}, 0x1affffff, 3);
+        label(text, dx + span / 2, dy + (on ? 15 : 13), span - 6, span < 90 ? 13.f : 14.f,
+              on ? 0xff061627 : white);
+    };
+    for (int i = 1; i <= 8; ++i)
+        fill({x - i, y + 4 - i, w + 2 * i, h + 2 * i}, 0x11000000, 8.f + i);
+    c.setColor(visage::Brush::vertical(visage::Color(0xff303236), visage::Color(0xff1c1e21)));
+    c.roundedRectangle(menu.x, menu.y, menu.w, menu.h, 8);
+    c.setColor(0xff62666b);
+    c.roundedRectangleBorder(x, y, w, h, 8, 1);
+    if (order) {
+        for (int i = 0; i < 3; ++i)
+            button(Field::Order, i, std::array{"By number", "By type", "By name"}[i], 10, 10 + 33.f * i,
+                   w - 20);
+        return;
+    }
+    auto& s = registry.sources.at(active);
+    auto& p = s.properties;
+    const char* asset = p.connector == Connector::Xlr  ? "sourceXlr"
+                        : p.connector == Connector::Ts ? "sourceTS"
+                                                       : "sourceTRS";
+    paint.sprite(c, asset, x + 36, y + 31, 1.15f);
+    label(s.name, 186, 22, 240, 19, white, true);
+    label(s.id.live() ? "SIMULATED LIVE INPUT" : "PLAYBACK SOURCE", 186, 42, 240, 12, muted, true);
+    button(Field::Close, 0, "×", 322, 12, 30);
+    auto caption = [&](string str, float dy) { label(str, 181, dy, 330, 13, muted, true); };
+    caption("Preset", 67);
+    const char* names[] = {"Dynamic mic", "Condenser mic", "Instrument", "Balanced line",
+                           "Unbalanced line"};
+    constexpr int profile[] = {0, 1, 4, 2, 3};
+    for (int i = 0; i < 3; ++i)
+        button(Field::Preset, profile[i], names[i], 15 + 113.f * i, 80, 109);
+    for (int i = 3; i < 5; ++i)
+        button(Field::Preset, profile[i], names[i], 15 + 170.f * (i - 3), 113, 165);
+    caption("Signal type", 159);
+    for (int i = 0; i < 4; ++i)
+        button(Field::Signal, i, std::array{"Mic", "Line", "Instrument", "Custom"}[i], 15 + 85.f * i, 172,
+               81, i == int(p.signal));
+    caption("Output connector", 217);
+    for (int i = 0; i < 3; ++i)
+        button(Field::Connector, i, std::array{"XLR male", "1/4\" TRS", "1/4\" TS"}[i], 15 + 113.f * i,
+               229, 109, i == int(p.connector));
+    for (int i = 0; i < 2; ++i)
+        button(Field::Link, i, i ? "Unbalanced" : "Balanced", 15 + 85.f * i, 265, 81,
+               p.balanced == (i == 0));
+    if (p.signal == Signal::Microphone)
+        for (int i = 0; i < 2; ++i)
+            button(Field::Mic, i, i ? "Condenser" : "Dynamic", 185 + 85.f * i, 265, 81,
+                   p.condenser == (i == 1));
+    char levelText[30];
+    std::snprintf(levelText, sizeof(levelText), "%+.0f dBu", double(p.dbu));
+    caption("Nominal output", 316);
+    label(levelText, 302, 316, 90, 17, 0xffa6daff);
+    button(Field::Step, -1, "−", 15, 333, 32);
+    button(Field::Step, 1, "+", 319, 333, 32);
+    level = {x + 62, y + 333, 242, 28};
+    controls.push_back({level, Field::Level, 0});
+    fill({level.x, y + 345, level.w, 5}, 0xff0b0d0e, 2);
+    float tip = level.x + level.w * (p.dbu + 80) / 104;
+    for (int i = 0; i <= 13; ++i)
+        fill({level.x + i * level.w / 13, y + 339, 1, 3}, muted);
+    fill({tip - 7, y + 337, 14, 22}, 0xff101114, 2);
+    c.setColor(visage::Brush::vertical(visage::Color(0xffe8e8e8), visage::Color(0xff909090)));
+    c.roundedRectangle(tip - 6, y + 338, 12, 19, 2);
+    fill({tip - 1, y + 339, 2, 16}, 0xff242427);
+    label("Illustrative settings only", 183, 377, 312, 12, muted);
+}
+} // namespace lab::ui

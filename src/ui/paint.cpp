@@ -113,6 +113,20 @@ void Paint::label(Canvas& c, const string& str, float x, float y, float w, float
     c.text(str, it->second, alignLeft ? visage::Font::kLeft : visage::Font::kCenter, x - w * .5f, y - key,
            w, float(2 * key));
 }
+void Paint::sprite(Canvas& c, const string& id, float x, float y, float scale, int frame, unsigned tint) {
+    const auto& sheet = *images.at(id);
+    const auto& a = sheet.asset;
+    float w = a.width * scale;
+    const auto& levels = sheet.cells.at(frame);
+    size_t m = 0;
+    while (m + 1 < levels.size() && levels[m].size > 1.62f * c.dpiScale() * w)
+        ++m;
+    auto& tile = levels[m];
+    visage::Image src(tile.rgba.data(), int(tile.rgba.size()), tile.size, tile.size);
+    src.raw = true;
+    c.setColor(tint);
+    c.sprite(src, x + a.x * scale - w * .5f, y + a.y * scale - w * .5f, w, w);
+}
 void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const Kit& kit, const Layout& l,
                  const Values& state, const Snapshot& s, double time) {
     if (!retired.empty()) {
@@ -174,18 +188,7 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
     auto image = [&](const string& id, float x, float y, float scale = 1, int frame = 0,
                      unsigned tint = 0xffffffff) { sprites.push_back({id, x, y, scale, frame, tint}); };
     auto sprite = [&](const string& id, float x, float y, float scale, int frame, unsigned color) {
-        const auto& a = kit.art.at(id);
-        float w = a.width * scale, h = w;
-        const auto& levels = images.at(id)->cells.at(frame);
-        size_t m = 0;
-        while (m + 1 < levels.size() && levels[m].size > 1.62f * z * c.dpiScale() * std::max(w, h))
-            ++m;
-        auto& level = levels[m];
-        visage::Image src(level.rgba.data(), int(level.rgba.size()), level.size, level.size);
-        src.raw = true;
-        c.setColor(color);
-        c.sprite(src, (x - left + a.x * scale - w * .5f) * z, (y - top + a.y * scale - h * .5f) * z,
-                 w * z, h * z);
+        this->sprite(c, id, (x - left) * z, (y - top) * z, z * scale, frame, color);
     };
     // One shared, smoothly decaying optical halo. Tint on the GPU per emitter.
     auto halo = [&](float x, float y, float diameter, unsigned color) {
@@ -228,18 +231,18 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
         }
     };
     if (workspace) {
-        c.setColor(visage::Brush::vertical(visage::Color(0xff393939), visage::Color(0xff171717)));
+        c.setColor(visage::Brush::vertical(visage::Color(0xff232324), visage::Color(0xff0d0d0e)));
         c.fill(0, 0, width, height);
         if (grid) {
             // A shared transparent dot tile keeps the canvas independent of desk zoom.
             static const auto dots = [] {
                 std::array<unsigned char, 256 * 256 * 4> pixels{};
-                for (int y = 7; y < 255; y += 16)
-                    for (int x = 7; x < 255; x += 16)
+                for (int y = 15; y < 255; y += 32)
+                    for (int x = 15; x < 255; x += 32)
                         for (int k : {0, 1, 256, 257}) {
                             int i = ((y * 256 + x) + k) * 4;
                             pixels[i] = pixels[i + 1] = pixels[i + 2] = 255;
-                            pixels[i + 3] = k == 0 ? 70 : 30;
+                            pixels[i + 3] = k == 0 ? 34 : 14;
                         }
                 return pixels;
             }();

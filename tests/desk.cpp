@@ -2,7 +2,7 @@
 #include "core/console.hpp"
 #include <iostream>
 #include <sstream>
-#include "core/session.hpp"
+#include "core/stage.hpp"
 using namespace lab;
 void check(bool ok, const string& msg) {
     if (!ok)
@@ -360,15 +360,56 @@ void checkTimeline(const Spec& spec, const Layout& board) {
     s.play();
     check(s.cursor == 0 && s.playing, "Restart at end");
     s.tracks[0].solo = true;
-    s.tracks[0].input = 1;
-    auto levels = s.levels(board.strips.size());
-    check(levels[0] == 0 && levels[1] > 0 && levels[2] == 0, "Solo and route");
-    auto lamps = simulate(spec, board, board.defaults(), 1, {}, levels).lamps;
-    check(lamps.at("ch1.sig") == 0 && lamps.at("ch2.sig") > 0, "Routed signal meters");
+    SourceRegistry sources;
+    sources.sync(s, 4);
+    PatchBay bay;
+    auto controls = board.defaults();
+    auto levels = [&] { return bay.feeds(sources, s, board, controls, 1); };
+    auto lamp = [&](string id) { return simulate(spec, board, controls, 1, {}, levels()).lamps.at(id); };
+    check(lamp("ch1.sig") == 0 && lamp("ch2.sig") == 0, "No implicit routing");
+    SourceId drums{s.tracks.front().id, 0}, live{0, 0}, other{0, 1};
+    check(bay.connect({drums, "ch2.line"}, sources, board) && lamp("ch2.sig") == 0,
+          "Inactive line socket");
+    controls["ch2.mic"] = 0;
+    float initial = lamp("ch2.sig");
+    check(initial > 0 && lamp("ch1.sig") == 0, "Patch playback");
     s.tracks[0].gain = -6;
-    check(std::abs(s.levels(2)[1] / levels[1] - .501187f) < .0001f, "Track level");
+    check(std::abs(lamp("ch2.sig") / initial - .501187f) < .0001f, "Track level");
     s.tracks[0].mute = true;
-    check(s.levels(2)[1] == 0, "Track mute");
+    check(lamp("ch2.sig") == 0, "Track mute");
+    s.playing = false;
+    check(!bay.connect({live, "ch1.line"}, sources, board), "Mismatch needs consent");
+    check(bay.connect({live, "ch2.xlr"}, sources, board) && lamp("ch2.sig") == 0, "XLR and LINE coexist");
+    controls["ch2.mic"] = 1;
+    float dynamic = lamp("ch2.sig");
+    check(dynamic > 0, "Live independent of transport");
+    sources.sources.at(live).properties.dbu -= 20;
+    check(std::abs(lamp("ch2.sig") / dynamic - .1f) < .0001f, "Nominal source level");
+    sources.sources.at(live).properties = presets[1];
+    check(lamp("ch2.sig") == 0, "Condenser needs phantom");
+    controls["ch2.phantom"] = 1;
+    check(lamp("ch2.sig") > 0, "Powered condenser");
+    check(!bay.connect({other, "ch2.xlr"}, sources, board) && bay.at("ch2.xlr") == live,
+          "Occupied socket");
+    check(bay.connect({other, "ch2.xlr"}, sources, board, true) && !bay.cables.contains(live),
+          "Replacement");
+    check(!bay.connect({other, "ch1.xlr"}, sources, board), "No splitter");
+    check(!bay.connect({live, "phones.jack"}, sources, board, true), "Reject output");
+    auto strip = board.strips.back();
+    if (strip.stereo) {
+        auto key = strip.id;
+        controls[key + ".mic"] = 0;
+        sources.sources.at(live).properties = presets[2];
+        check(bay.connect({live, key + ".line"}, sources, board), "Stereo L");
+        auto pair = levels().back();
+        check(pair.left > 0 && pair.left == pair.right, "L normalized");
+        check(bay.connect({drums, key + ".right"}, sources, board, true), "Stereo R");
+        pair = levels().back();
+        check(pair.left > 0 && pair.right == 0, "Silent R still breaks normalization");
+    }
+    sources.sync(s, 0);
+    bay.reconcile(sources, board);
+    check(bay.cables.size() == 1 && bay.cables.contains(drums), "Prune missing sources");
     // A mono PCM16 wave with two opposite peaks, no hardware or filesystem needed.
     string bytes("RIFF", 4);
     auto le = [&](unsigned value, int n) {
@@ -391,11 +432,31 @@ void checkTimeline(const Spec& spec, const Layout& board) {
     std::istringstream stream(bytes);
     auto wav = scanWave(stream, bytes.size(), "Test");
     check(wav.name == "Test" && wav.clips.at(0).at(0) == 1, "PCM peak extraction");
-    s.append({wav}, 1);
-    check(!s.demo && !s.playing && s.tracks.size() == 1 && s.tracks[0].input == 0,
-          "First import replaces demo");
-    s.append({wav}, 1);
-    check(s.tracks.size() == 2 && s.tracks[1].input == -1, "Overflow left unassigned");
+    const auto& mono = wav.clips.front().traces.front();
+    check(mono.range(0, 1).low == -1 && mono.range(0, 1).high > .99f, "Signed PCM extrema");
+    string stereo = bytes;
+    stereo[22] = 2;
+    stereo[32] = 4;
+    stereo[28] = char(0x00);
+    stereo[29] = '\xee';
+    stereo[30] = 2;
+    std::istringstream two(stereo);
+    auto pair = scanWave(two, stereo.size(), "Pair");
+    const auto& traces = pair.clips.front().traces;
+    check(traces.size() == 2 && traces[0].range(0, 1).low > .99f && traces[1].range(0, 1).high == -1,
+          "Separate stereo channels");
+    Envelope impulse;
+    impulse.bins.resize(1024, {0, 0});
+    impulse.bins[459] = {-.65f, .9f};
+    impulse.build();
+    check(impulse.range(.02, .93).high == .9f && impulse.range(0, 459. / 1024).low == 0 &&
+              impulse.range(459. / 1024, 460. / 1024).low == -.65f &&
+              impulse.range(460. / 1024, 1).high == 0,
+          "Retain transient inside each pixel without crossing bin boundaries");
+    s.append({wav});
+    check(!s.demo && !s.playing && s.tracks.size() == 1, "First import replaces demo");
+    s.append({wav});
+    check(s.tracks.size() == 2 && s.tracks[1].id != s.tracks[0].id, "Distinct source IDs");
     bool rejected = false;
     try {
         std::istringstream bad(bytes.substr(0, bytes.size() - 1));
@@ -405,7 +466,77 @@ void checkTimeline(const Spec& spec, const Layout& board) {
     }
     check(rejected, "Truncated input rejected");
 }
+void checkStage() {
+    check(milliseconds(59.9999) == 59999 && milliseconds(60) == 60000 &&
+              milliseconds(3600.123) == 3600123,
+          "Clock precision");
+    Session s = Session::example();
+    std::vector<Track> added(9);
+    for (size_t i = 0; i < added.size(); ++i)
+        added[i].name = "Stem " + std::to_string(i + 1);
+    added[1].channels = 2;
+    added[1].name = "Accordion";
+    s.append(std::move(added));
+    SourceRegistry registry;
+    check(registry.sync(s, 10) && registry.sources.size() == 20, "Ten playback channels and ten live");
+    SourceId l{s.tracks[1].id, 0}, r{l.track, 1};
+    auto& data = registry.sources;
+    check(data.at(l).name == "Accordion L" && data.at(r).name == "Accordion R", "Stereo labels");
+    data.at(r).properties = presets[4];
+    WorkspaceLayout stage;
+    stage.init(800);
+    stage.sync(registry);
+    auto& pos = stage.positions;
+    check(pos.size() == 20 && pos.at(l).y < pos.at({0, 0}).y, "Initial type arrangement");
+    auto start = stage.cloud;
+    stage.resize(registry, 260, 50);
+    check(stage.cloud.h > start.h && stage.columns == 3, "Narrow reflow");
+    stage.resize(registry, start.w, start.h);
+    auto left = pos.at(l);
+    stage.place(r, {210, 65});
+    check(pos.at(l).x == left.x && pos.at(r).x == 210, "Independent stereo movement");
+    auto oldWidth = stage.cloud.w;
+    stage.resize(registry, 252, 1);
+    check(stage.cloud.w == oldWidth && !stage.automatic, "Manual bounds");
+    auto d = pos.at(r).x - pos.at(l).x;
+    stage.moveGroup({{l, pos.at(l)}, {r, pos.at(r)}}, {-400, 0});
+    check(pos.at(r).x - pos.at(l).x == d, "Group clamp");
+    stage.place(l, left);
+    stage.place(r, {210, 65});
+    s.tracks[1].name = "Acoustic";
+    s.tracks[1].color = 9;
+    s.tracks.erase(s.tracks.begin());
+    ++s.revision;
+    Track last;
+    last.name = "Zen";
+    s.append({last});
+    registry.sync(s, 10);
+    stage.sync(registry);
+    check(pos.at(r).x == 210 && data.at(r).color == 9 && data.at(l).name == "Acoustic L" &&
+              data.at(r).properties.signal == Signal::Instrument &&
+              data.at(l).properties.signal == Signal::Line,
+          "Identity through rename, removal and append");
+    stage.arrange(registry, Arrangement::Number);
+    check(pos.at(r).x - pos.at(l).x == WorkspaceLayout::cellWidth && pos.at({0, 0}).x > pos.at(r).x,
+          "Order by number and preserve pairs");
+    stage.arrange(registry, Arrangement::Name);
+    check(pos.at(l).x == WorkspaceLayout::margin && pos.at(l).y == WorkspaceLayout::header,
+          "Order by name");
+    stage.arrange(registry, Arrangement::Type);
+    float oldHeight = stage.cloud.h;
+    registry.sync(s, 64);
+    stage.sync(registry);
+    check(stage.cloud.h > oldHeight && pos.size() == 74, "Cloud grows");
+    stage.place(r, {-400, 1e6f});
+    check(pos.at(r).x == WorkspaceLayout::margin &&
+              pos.at(r).y + WorkspaceLayout::cellHeight < stage.cloud.h,
+          "Drag bounded");
+    registry.sync(s, 0);
+    stage.sync(registry);
+    check(pos.size() == 10 && !registry.sync(s, 0), "Live inputs removed and unchanged sync skipped");
+}
 int main(int argc, char** argv) {
+
     try {
         if (argc != 2)
             return 2;
@@ -413,6 +544,7 @@ int main(int argc, char** argv) {
         auto spec = k.spec;
         checkPhysicalLayout(spec, k.theme);
         checkTimeline(spec, compose(spec, k.theme));
+        checkStage();
         checkInputAndMonitoring(spec, compose(spec, k.theme));
         check(sendGain(0) == 0 && sendGain(sendUnity) == 1 && sendUnity > .7f &&
                   std::abs(sendGain(1) - std::sqrt(10.f)) < .00001f,

@@ -101,8 +101,11 @@ class TapTempo {
     std::array<double, 4> intervals{};
     int count = 0, next = 0;
 };
+struct Feed {
+    float left = 0, right = 0;
+};
 Snapshot simulate(const Spec&, const Layout&, const Values&, double time, const TapTempo& tempo = {},
-                  const std::vector<float>& sources = {});
+                  const std::vector<Feed>& sources = {});
 // Frame 32 is noon. The clockwise half of the rotary sheet contains 31 steps.
 inline constexpr float sendUnity = .5f + 16.f / 62.f;
 float sendGain(float position);

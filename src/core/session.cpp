@@ -5,11 +5,52 @@
 #include <cstdint>
 
 namespace lab {
-float Clip::at(double seconds) const {
+namespace {
+constexpr size_t fanout = 8;
+}
+void Envelope::build() {
+    overview.clear();
+    for (auto& bin : bins)
+        if (bin.low > bin.high)
+            bin = {0, 0};
+    while ((overview.empty() ? bins : overview.back()).size() >= fanout) {
+        const auto& src = overview.empty() ? bins : overview.back();
+        std::vector<Peak> next(src.size() / fanout);
+        for (size_t i = 0; i < next.size(); ++i)
+            for (size_t k = 0; k < fanout; ++k)
+                next[i].merge(src[i * fanout + k]);
+        overview.push_back(std::move(next));
+    }
+}
+// Fold complete blocks only. At either edge use finer bins so a transient
+// cannot leak across a cut. Both arguments are fractions of the clip.
+Peak Envelope::range(double from, double to) const {
+    double count = double(bins.size());
+    size_t a = size_t(std::clamp(from, 0., 1.) * count);
+    size_t b = size_t(std::ceil(std::clamp(to, 0., 1.) * count));
+    if (a >= b || from >= to)
+        return {0, 0};
+    Peak peak;
+    for (size_t level = 0; a < b; ++level) {
+        const auto& data = level ? overview[level - 1] : bins;
+        while (a < b && (a % fanout || level == overview.size()))
+            peak.merge(data[a++]);
+        while (a < b && b % fanout)
+            peak.merge(data[--b]);
+        a /= fanout;
+        b /= fanout;
+    }
+    return peak;
+}
+float Clip::at(double seconds, unsigned channel) const {
     double local = seconds - start;
-    if (local < 0 || local >= length || peaks.empty())
+    if (local < 0 || local >= length)
         return 0;
-    return peaks[std::min(peaks.size() - 1, size_t(local / length * double(peaks.size())))];
+    if (channel >= traces.size() || traces[channel].bins.empty())
+        return 0;
+    const auto& bins = traces[channel].bins;
+    auto peak = bins[std::min(bins.size() - 1, size_t(local / length * double(bins.size())))];
+    return std::max(-peak.low, peak.high);
 }
 double Session::duration() const {
     double end = 0;
@@ -19,6 +60,7 @@ double Session::duration() const {
     return end;
 }
 void Session::play() {
+    paused = false;
     if (cycling && (cursor >= loopOut || cursor < loopIn))
         cursor = loopIn;
     if (cursor >= duration())
@@ -42,58 +84,95 @@ void Session::setLoop(double a, double b) {
     loopIn = std::clamp(std::min(a, b), 0., end - gap);
     loopOut = std::min(end, std::max({a, b, loopIn + gap}));
 }
-void Session::append(std::vector<Track> added, int inputs) {
+void Session::append(std::vector<Track> added) {
     if (added.empty())
         return;
     if (demo) {
         tracks.clear();
         demo = false;
         cursor = 0;
-        cycling = playing = false;
+        cycling = playing = paused = false;
     }
     bool empty = tracks.empty();
+    ++revision;
     for (auto& t : added) {
-        t.input = int(tracks.size()) < inputs ? int(tracks.size()) : -1;
+        t.id = nextId++;
+        t.color = unsigned(tracks.size() % trackColors);
         tracks.push_back(std::move(t));
     }
     if (empty)
         setLoop(0, duration());
 }
-std::vector<float> Session::levels(size_t inputs) const {
-    std::vector<float> result(inputs);
-    if (!playing)
-        return result;
-    bool soloed = std::any_of(tracks.begin(), tracks.end(), [](auto& t) { return t.solo; });
-    for (auto& t : tracks) {
-        if (t.mute || (soloed && !t.solo) || size_t(t.input) >= inputs)
-            continue;
-        for (auto& clip : t.clips)
-            result[t.input] += .18f * clip.at(cursor) * std::pow(10.f, t.gain / 20);
-    }
-    return result;
+float Session::peak(const Track& track, unsigned channel) const {
+    if (!playing || track.mute ||
+        (!track.solo && std::any_of(tracks.begin(), tracks.end(), [](const auto& t) { return t.solo; })))
+        return 0;
+    float a = 0;
+    for (const auto& clip : track.clips)
+        a += clip.at(cursor, channel);
+    return a * std::pow(10.f, track.gain / 20);
 }
 Session Session::example() {
     Session s;
     unsigned seed = 2442;
     auto add = [&](string name, float gain, std::initializer_list<std::pair<double, double>> ranges) {
         int n = int(s.tracks.size());
-        Track track{std::move(name), n, gain, false, false, {}};
+        Track track{std::move(name), gain, false, false, {}};
         for (auto [start, length] : ranges) {
             Clip clip{start, length, {}};
-            for (int i = 0; i < int(length * 100); ++i) {
+            auto& trace = clip.traces.emplace_back();
+            constexpr int resolution = 600;
+            trace.bins.reserve(size_t(length * resolution));
+            auto noise = [&]() {
                 seed = seed * 1664525u + 1013904223u;
-                float t = i / 100.f;
-                float noise = float(seed >> 16) / 65535.f;
-                float note = std::fmod(t, n == 1 ? 1.25f : .625f);
-                float phrase = .52f + .29f * std::sin(t * (1.71f + .3f * n)) + .15f * std::cos(t * 5.2f);
-                float env = n == 0   ? .19f + .81f * std::exp(-note * 18)
-                            : n == 1 ? .17f + .76f * std::exp(-note * 2)
-                            : n == 3 ? .48f + .18f * std::sin(t * 1.2f)
-                                     : std::max(.04f, phrase);
-                clip.peaks.push_back(env * (.2f + .8f * noise));
+                return float(seed >> 16) / 65535.f;
+            };
+            // Deterministic envelopes with independent attacks, rests and phrase lengths.
+            float accent = 1;
+            for (int i = 0; i < int(length * resolution); ++i) {
+                float t = float(i) / resolution;
+                float beat = t / .625f;
+                float note = beat - std::floor(beat);
+                float bar = std::fmod(beat, 4.f);
+                float phrase = .5f + .25f * std::sin(.87f * t + float(n)) + .25f * std::sin(2.93f * t);
+                float strength = .65f + .16f * std::sin(std::floor(beat) * 5.4f) +
+                                 .15f * std::cos(std::floor(beat) * 1.87f);
+                float env = 0;
+                switch (n) {
+                case 0:
+                    env = (int(beat) % 2 ? .58f : .79f) * std::exp(-note * 12) +
+                          (.12f + .19f * phrase) * std::exp(-std::fmod(note, .5f) * 21) + .025f;
+                    if (bar > 3 && int(beat / 4) % 4 == 3)
+                        env += .54f * std::exp(-std::fmod(note, .25f) * 14);
+                    env *= .65f + .45f * strength;
+                    break;
+                case 1:
+                    env = strength * (.15f + .78f * std::exp(-note * 2.3f)) * (bar > 3.72f ? .04f : 1.f);
+                    break;
+                case 2:
+                    env = (.18f + .59f * phrase) * (.26f + .74f * std::exp(-std::fmod(note, .5f) * 5));
+                    if (bar > 2.8f && phrase < .55f)
+                        env *= .1f;
+                    break;
+                case 3:
+                    env = (.2f + .52f * phrase) * (.89f - .27f * std::cos(bar * 1.57f));
+                    break;
+                default:
+                    env = std::pow(std::max(0.f, std::sin(t * 2.25f + 1.4f * std::sin(t * 1.37f)) + .14f),
+                                   .55f) *
+                          (.22f + .56f * std::abs(std::sin(7.f * t + .8f * std::sin(t * 3)))) *
+                          (.55f + .45f * phrase);
+                }
+                if (i % 42 == 0)
+                    accent = .62f + .5f * noise();
+                env = std::min(env * accent, 1.f);
+                trace.bins.push_back({-env * (.32f + .56f * noise()), env * (.37f + .63f * noise())});
             }
+            trace.build();
             track.clips.push_back(std::move(clip));
         }
+        track.id = s.nextId++;
+        track.color = unsigned(n) % trackColors;
         s.tracks.push_back(std::move(track));
     };
     add("Drums", 0, {{0, 120}});
@@ -112,7 +191,7 @@ unsigned le(const unsigned char* b, unsigned count) {
     return v;
 }
 } // namespace
-// Read RIFF in bounded chunks on a worker. Only a downsampled magnitude envelope survives.
+// Read RIFF in bounded chunks on a worker. Retain only signed peak envelopes.
 Track readWave(const fs::path& file) {
     std::ifstream in(file, std::ios::binary);
     auto name = file.stem().u8string();
@@ -157,9 +236,15 @@ Track scanWave(std::istream& in, uint64_t fileBytes, string name) {
         throw std::runtime_error("Unsupported WAV format");
     Track track;
     track.name = std::move(name);
+    track.channels = channels;
     Clip clip;
     clip.length = double(size / stride) / rate;
-    clip.peaks.resize(size_t(std::min(500000., std::ceil(clip.length * 120))));
+    size_t count =
+        std::min<size_t>(size / stride, size_t(std::clamp(std::ceil(clip.length * 1000), 1., 500000.)));
+    count = std::min<size_t>(count, 1000000 / channels);
+    clip.traces.resize(channels);
+    for (auto& trace : clip.traces)
+        trace.bins.resize(count);
     in.seekg(std::streamoff(data));
     std::array<unsigned char, 65536> buf;
     unsigned block = unsigned(buf.size()) / stride * stride;
@@ -167,18 +252,23 @@ Track scanWave(std::istream& in, uint64_t fileBytes, string name) {
         unsigned bytes = std::min(block, size - pos);
         in.read(reinterpret_cast<char*>(buf.data()), bytes);
         for (unsigned j = 0; j < bytes; j += stride) {
-            float& peak = clip.peaks[uint64_t(pos + j) * clip.peaks.size() / size];
+            size_t index = uint64_t(pos + j) * count / size;
             for (unsigned k = 0; k < stride; k += bits / 8) {
                 unsigned raw = le(buf.data() + j + k, bits / 8);
                 float x = encoding == 3 ? std::bit_cast<float>(raw)
                           : bits == 8 ? (float(raw) - 128) / 128
                                       : float(std::bit_cast<int32_t>(raw << (32 - bits))) / 2147483648.f;
-                if (std::isfinite(x))
-                    peak = std::max(peak, std::min(1.f, std::abs(x)));
+                if (std::isfinite(x)) {
+                    auto& trace = clip.traces[k / (bits / 8)];
+                    x = std::clamp(x, -1.f, 1.f);
+                    trace.bins[index].merge({x, x});
+                }
             }
         }
         pos += bytes;
     }
+    for (auto& trace : clip.traces)
+        trace.build();
     track.clips.push_back(std::move(clip));
     return track;
 }

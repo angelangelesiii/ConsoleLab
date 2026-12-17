@@ -5,32 +5,54 @@
 #include <iosfwd>
 
 namespace lab {
-// An offline peak overview, never a playback buffer.
+inline int64_t milliseconds(double time) {
+    return int64_t(std::floor(std::max(0., time) * 1000. + 1e-7));
+}
+using TrackId = uint64_t;
+constexpr unsigned trackColors = 16;
+// Offline envelopes only. Stereo retains two independent traces.
+struct Peak {
+    float low = 1, high = -1;
+    void merge(Peak p) {
+        low = std::min(low, p.low);
+        high = std::max(high, p.high);
+    }
+};
+struct Envelope {
+    std::vector<Peak> bins;
+    std::vector<std::vector<Peak>> overview;
+    void build();
+    Peak range(double from, double to) const;
+};
 struct Clip {
     double start = 0, length = 0;
-    std::vector<float> peaks;
-    float at(double seconds) const;
+    std::vector<Envelope> traces;
+    float at(double seconds, unsigned channel = 0) const;
 };
 struct Track {
     string name;
-    int input = -1;
     float gain = 0;
     bool mute = false, solo = false;
     std::vector<Clip> clips;
+    TrackId id = 0;
+    unsigned color = 0;
+    unsigned channels = 1;
 };
 
 struct Session {
     std::vector<Track> tracks;
+    TrackId nextId = 1;
+    uint64_t revision = 1;
     double cursor = 0, loopIn = 20, loopOut = 50;
-    bool playing = false, cycling = false, bars = true, demo = true;
+    bool playing = false, paused = false, cycling = false, bars = true, demo = true;
     int bpm = 96, beats = 4;
     double duration() const;
     double bar() const { return 60.0 * beats / bpm; }
     void play();
     void advance(double delta);
     void setLoop(double a, double b);
-    void append(std::vector<Track> added, int inputs);
-    std::vector<float> levels(size_t inputs) const;
+    void append(std::vector<Track> added);
+    float peak(const Track&, unsigned channel) const;
     static Session example();
 };
 Track scanWave(std::istream& input, uint64_t fileBytes, string name);

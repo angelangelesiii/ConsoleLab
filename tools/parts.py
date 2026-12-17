@@ -250,6 +250,18 @@ def relief(label, x, y, z, height, mat):
 def jack(kind):
     dark = finish("080809", 0.86)
     chrome = finish("e8e7e1", 0.19, 0.78)
+    if kind in ("sourceTS", "sourceTRS"):
+        # Black insulated flange, knurled nut and contact inside a 6.35 mm bore.
+        collar = finish("191a1f", 0.31, 0.17, grain=True)
+        insulator = finish("d4d0c2" if kind == "sourceTRS" else "222429", 0.44)
+        cylinder(11.8, 0.82, 1.58, collar, r=0.52)
+        cylinder(10.7, 1.58, 0.52, insulator, r=0.18)
+        cylinder(9.6, 1.89, 0.50, iron, r=0.16)
+        cylinder(8.7, 2.36, 1.56, nickel, n=6, r=0.32)
+        ring([(6.25, 3.1), (6.25, 3.42), (5.7, 3.8), (5.46, 4.38),
+              (5.18, 4.62), (4.12, 4.62), (3.175, 3.7), (3.175, 3.14)], chrome)
+        cylinder(3.18, 3.15, 0.05, dark, r=0.01)
+        return
     if kind == "trs":
         cylinder(9, 0.5, 0.94, iron)
         cylinder(8.5, 1, 1.65, nickel, n=6, r=0.28)
@@ -276,7 +288,11 @@ def jack(kind):
     gun = finish("28292b", 0.205, 0.57, grain=True)
     brass = finish("ffe2a6", 0.19, 0.64)
     bore = finish("030305", 0.63, 0.79)
-    if kind == "out":
+    if kind == "sourceXlr":
+        ring([(11.1, 0.05), (16.8, 0.05), (17, 0.21), (16.85, 0.44),
+              (16.4, 0.67), (15.85, 0.7), (15.7, 0.4), (11.1, 0.4)], gun)
+        ring([(10.7, 0.08), (10.7, 0.47), (15.6, 0.47), (15.85, 0.26)], resin)
+    if kind in ("out", "sourceXlr"):
         # A real opening in the shadow catcher lets the cup extend behind the panel.
         ground.hide_render = True
         ring([(10.5, 0), (40, 0)], white).is_shadow_catcher = True
@@ -366,7 +382,7 @@ def make(name, fn, size=26, cells=1):
             )
     cam.data.ortho_scale = size * cells
     scene.render.resolution_x = scene.render.resolution_y = (
-        128 if draft else (512 if name in ("out", "xlr", "trs", "walnut", "tape") else 256)
+        128 if draft else (512 if name in ("out", "xlr", "trs", "sourceXlr", "sourceTS", "sourceTRS", "walnut", "tape") else 256)
     ) * cells
     # AUX is a reserved device name on Windows.
     stem = "aux-knob" if name == "aux" else name
@@ -517,6 +533,38 @@ for name, color in [
     ("red", "b9372f"),
 ]:
     make(name, lambda: saddle(color), 36)
+def plug(large):
+    # Top view of the seated shell, strain relief and cable entry.
+    body = finish("303137", 0.37, 0.14, grain=True)
+    boot = finish("17181b", 0.5, grain=True)
+    a = 9.5 if large else 6.3
+    cylinder(a, 1.3, 2.5, nickel, r=0.5)
+    cylinder(a * .94, 3, 2, black)
+    cylinder(a * .91, 4.9, 3.4, body, r=.72)
+    for j in range(24):
+        angle = j * m.pi / 12
+        box((a*.87*m.sin(angle), a*.87*m.cos(angle), 5), (.76, 1.2, 2.9), boot, .26).rotation_euler.z = -angle
+    cylinder(a*.78, 6.5, .65, iron)
+    cylinder(a*.71, 7.4, 1.6, boot, r=.65)
+    for j in range(3):
+        cylinder(a*.63-j*.47, 8.2+j*.63, .8, body, r=.24)
+    cylinder(3.56, 10, .85, black)
+    cylinder(2.85, 10.5, .52, rubber)
+
+
+def grip():
+    for x in (-1.85, 1.85):
+        for j in range(6):
+            y = (j-2.5)*3.65
+            cylinder(1.36, .1, .2, black, x, y)
+            cylinder(1.19, .57, 1.1, iron, x, y, r=.52)
+
+
+make("plugXlr", lambda: plug(True), 32)
+make("plugJack", lambda: plug(False), 24)
+make("grip", grip, 24)
+for name in ["sourceXlr", "sourceTRS", "sourceTS"]:
+    make(name, lambda: jack(name), 42 if name == "sourceXlr" else 32)
 for name in ["xlr", "trs", "out"]:
     make(name, lambda: jack(name), 22 if name == "trs" else 38)
 for on in [False, True]:

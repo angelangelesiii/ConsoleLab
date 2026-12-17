@@ -1,6 +1,6 @@
 # ConsoleLab AM2442 teaching desk
 
-The simulator opens directly on the hardware. It is silent and uses deterministic signal envelopes. The timeline previews imported waveform envelopes. There is no audible playback, recording or external audio routing. The previous GUI study in `prototypes/` is independent history.
+The simulator opens on the desk and Source Cloud. It is silent and uses deterministic signal envelopes. The timeline previews imported waveform envelopes. There is no audible playback, recording or external audio routing. The previous GUI study in `prototypes/` is independent history.
 
 See [architecture](ARCHITECTURE.md), [definition and routing](CONSOLES.md), [visual standards](UI_UX_DESIGN.md) and the [Cycles workflow](GUI_PROTOTYPE_PIPELINE.md) for the implementation contract.
 
@@ -15,22 +15,45 @@ You can open `build/ConsoleLab.exe` directly. Keep `Lato-Regular.ttf` beside it 
 | Drag up or down | Adjust a knob or move a fader. Shift slows the change. Double-click returns to its calibrated position. |
 | Click a switch | Latch or release. Amber means active. MUTE and +48V use red. |
 | Click tape, type, Enter | Name the input for the session. Escape cancels. Limit 12 characters. |
-| Wheel, middle drag or Space + drag | Zoom towards the pointer or pan across the surface. |
+| Wheel, middle drag, Space + drag or Ctrl + Space + drag | Zoom towards the pointer or pan across the surface. |
 | 1, 2, 3, 4 | Full console, four inputs around the last selection, fader bank, master controls. Pan vertically to inspect the rest of a channel. |
-| F2 | Choose input count, stereo composition and aux count. Each pair replaces two mono inputs. Apply or cancel. |
+| 5, 6 | Fit the whole workspace or focus the Source Cloud. |
+| F2 | Choose input count, stereo composition, aux count and simulated live inputs (0–64). Each pair replaces two mono inputs. Apply or cancel. |
 | T, F5, F11 | Toggle engineering readouts, force a reload, or toggle fullscreen on Windows. Other platforms use maximize and resize. |
 | R, Enter | Restore neutral controls and lower all long faders. Escape cancels. |
+
+## Source Cloud
+
+There is one movable output per audio channel. Each colored playback tag carries a play triangle, track number and name. A stereo track creates separate L and R sources. A live tag has a white dot and a red background. The ten initial live inputs are simulated. No device is opened.
+
+- Drag the cloud header to move the collection. Drag the grip tab or either wooden cheek to move the desk. Hold Ctrl + Space and drag with the hand to pan the whole workspace. Middle drag and Space + drag still work. A tap of Space alone controls playback.
+- Drag a label or connector to move it. Drag a rectangle from blank cloud space to select several sources. Shift or Ctrl/Cmd toggles membership. Drag the selection as a group. Resize from the right edge, bottom edge or lower-right corner. The cloud preserves manually placed sources and stops at their bounds.
+- **Arrange** restores automatic reflow on resize. Number puts equal track and input numbers together. Type separates playback from live inputs. Name uses the parent name to keep stereo partners together. Moving any source returns to manual placement. Adding a source uses a vacant position or expands the cloud.
+- Right-click a connector to choose a preset or change its signal type, output connector, balance, microphone type and nominal output. Select Mic to expose Dynamic and Condenser. The slider and step keys cover −80 to +24 dBu in 1 dB increments. Preset levels are illustrative.
+- Playback starts as balanced line on TRS. Live starts as a dynamic mic on XLR. Choosing TS selects unbalanced operation and choosing TRS selects balanced operation. The source settings and positions last for this session. The round grille means dynamic, and the rectangular grille means condenser.
+
+### Patching
+
+Start unpatched. Click a connector and then an input, or start at the jack. A playback source needs a playing track. For an immediate signal, click a red live connector then an XLR input with MIC selected. For a condenser, enable that strip’s +48V in the simulator. When using a playback TRS source, plug it into LINE and release MIC. A channel can have both wired. The switch selects one feed. An empty right jack duplicates L on a stereo strip.
+
+Each output drives one jack and each jack accepts one lead. The dialog asks before replacing a connection or using a mismatched connector or signal. Click either end of a connected cable to move that end. Click empty workspace to disconnect or press Escape to put it back. Inserts and output jacks have no matching devices in this exercise.
+
+Hover over a lead to illuminate its path and both plugs. The bottom-left status bar fades after activity. **T** hides optional readouts. Confirmation dialogs stay interactive.
 
 ## Workspace and Tracks
 
 Press **F3** or **Tracks** to show or hide the separate arranger. Move it by its own title bar. The main title bar holds File, Edit, View, Transport and Help. View toggles dark mode and the dot grid. The shell defaults to light mode. Both themes preserve track identity by hue and number. The stationary transport sits above the workspace, inset from the bottom right.
 
+- Use the chevron at the right end of the player to collapse or expand it. Compact mode keeps the millisecond clock, transport and Tracks icon. The play symbol pulses while running. The loop symbol lights when the loop is enabled.
+- Right-click a track header to rename it, select one of 16 colors or remove it. Double-click the name for inline editing. Enter saves and Escape cancels. Tab saves and selects the next name. Shift + Tab moves backward. The corresponding playback tags follow the name and color automatically.
 - **Space** toggles playback of the silent timeline. Space + drag still pans the desk. **K** stops at the current position, **Home** returns to the start and **L** toggles looping. Use the lower-right seek slider or click the timeline ruler. Green play and red stop indicate the shared state.
 - Try the five-track Night Session example first. Drop WAV files on either window or use **Ctrl+I** and select files to import. The first successful import replaces the example. Additional imports append tracks. Switch back with File → Load example. Edits live only in memory. Files are read locally and never modified.
-- The reader supports uncompressed RIFF WAV with 8/16/24/32-bit PCM or 32-bit float. The worker extracts a peak overview across channels and discards the samples. The overview feeds the silent meter simulation while playing. No audio device is opened.
-- Use the header dropdown to assign a strip, drag its source level, double-click for unity or use **M** and **S**. Destinations follow the current physical strip order. Tracks beyond the available inputs start unassigned. Mute wins over solo.
-- Drag across the top ruler to set a range, then drag either handle. Use Bars & Beats or Seconds, the tempo and meter menus and the zoom buttons. Scroll vertically for more tracks, Ctrl + wheel to zoom and Shift + wheel to scroll through time. Move clips within the arrangement where space permits. Select a header or clip to reveal Remove for the selected track.
-- **F1** shows shortcuts. Launch with `--preview` for both windows. Use `--workspace-shots build/workspace` for reproducible native workspace images and interaction checks. The hardware-only camera captures remain available for component review.
+- The reader supports uncompressed RIFF WAV with 8/16/24/32-bit PCM or 32-bit float. The worker keeps signed minimum and maximum levels per time bin and discards the samples. Stereo files have two lanes inside their clip. Multichannel files retain an independent envelope per channel. These previews are for arrangement and metering, not sample editing. The overview feeds the silent meter simulation while playing. No audio device is opened.
+- Use **M** and **S** beside a track name. Drag the level fader beneath it and double-click to return to unity. Mute wins over solo. Tracks has no routing controls. Only patched sources feed channel meters.
+- Click the numbered ruler to seek. Drag vertically there or roll the wheel over it to zoom around the pointer. Over tracks, use the wheel to scroll, **Shift + wheel** to pan in time, **Ctrl + wheel** to resize lanes and **Ctrl + Shift + wheel** for horizontal zoom. On Mac use Command in place of Ctrl. **E / W** zoom in and out, **Shift + E / W** adjust lane height, **Alt + Z** shows the full duration and **Fit** resets both axes.
+- Drag an empty part of the lane above the ruler to make a loop. Drag an end to resize it or the center to slide it. **Shift + drag** inside a loop replaces it. Dragging inside a full-length loop also draws a new range. Double-click the center or press **L** to toggle playback looping. **Shift + L** zooms to the range. The loop turns blue when enabled. The shared display stacks IN over OUT beside the elapsed clock. At narrow widths TOTAL hides first.
+- Click the blue timebase, tempo and meter fields inside the Tracks display to open their menus. The same display shows playback state, loop state, track count and import status. Move clips within the arrangement where space permits. Select a header or clip to reveal Remove for the selected track.
+- **F1** shows shortcuts. Launch with `--preview` for both windows. Use `--workspace-shots build/workspace` for 1080p native workspace images and interaction checks. Use `--workspace-4k build/workspace` for 3840 × 2160 images of both themes and separate 1080p Tracks views. The hardware-only camera captures remain available for component review.
 
 ## Console definition
 
@@ -90,10 +113,14 @@ From a built Windows worktree, run these checks with the shipping definitions an
 
 ```powershell
 ctest --test-dir build --output-on-failure
+Start-Process ./build/ConsoleLab.exe -ArgumentList '--workspace-shots','build/workspace' -Wait
+Get-Content build/workspace/workspace-checks.txt
 Start-Process ./build/ConsoleLab.exe -ArgumentList '--capture','build/shots' -Wait
 Start-Process ./build/ConsoleLab.exe -ArgumentList '--capture-4k','build/shots' -Wait
 Start-Process ./build/ConsoleLab.exe -ArgumentList '--verify','build/perf' -Wait
 Get-Content build/perf/checks.txt
 ```
+
+The workspace checks also capture `patch.png`, `trace.png`, `side.png` and `confirm.png` using test-only connections. The normal workspace always opens unpatched.
 
 The `--capture-4k` option saves a 4096 × 3168 full desk as `ConsoleLab-AM2442-4K.png`. Views 9 and 16 cover the spring-retained MIC and main output sockets. The first four numbered PNGs correspond to the camera keys at a fixed simulation time. Views 10 and 19 show the PAD and polarity controls. Views 20 and 21 compare the control room and phones switches. Views 25 and 26 show both ends of the tape. Views 27 and 28 show the effects unit and monitor bay. Views 29 and 31 compare the pressed and raised control room mute. Views 22–24 show the AM2442 branding, paired output faders and input assignments. Views 6 and 12–14 show the send masters, EQ, processor and return assignments. Views 11 and 17 compare PFL and MAIN metering. View 18 shows the shortest AUX configuration. Compare [reference views](UI_UX_DESIGN.md#review-the-result) before accepting visual changes. The timing loop measures windowless 1920 × 1080 throughput including a final readback. CPU submission percentiles exclude that readback. Monitor synchronization and screen-sharing overhead are outside the test.
