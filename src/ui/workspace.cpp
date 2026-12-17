@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <limits>
+#include <unordered_set>
 
 namespace lab::ui {
 using A = Action;
@@ -13,6 +14,8 @@ using Key = visage::KeyCode;
 namespace {
 constexpr unsigned white = 0xffffffff, graphite = 0xff242424;
 constexpr float header = 262, loopTop = 98, rulerY = loopTop + 21, lanes = rulerY + 31;
+constexpr float kOutUnityPos = 0.75f;
+constexpr float kOutCurveExp = 2.2f;
 #ifdef __APPLE__
 constexpr float leftPad = 84;
 #else
@@ -225,7 +228,8 @@ struct Draw {
         }
     }
     // A single smoked face for both windows. All state comes from the same session.
-    void display(Rect r, const Session& s, const string* status, double phase) {
+    void display(Rect r, const Session& s, const string* status, double phase, bool limiterOn,
+                 bool limActive) {
         fill({r.x, r.y + 1, r.w, r.h}, 0x80ffffff, 4);
         gradient(r, 0xff050506, 0xff505154, 4);
         Rect glass{r.x + 2, r.y + 2, r.w - 4, r.h - 4};
@@ -239,7 +243,7 @@ struct Draw {
             return;
         }
         // The mode lamps and time digits share the same piece of glass.
-        float cx = x + 48, cy = y - 15;
+        float cx = x + 44, cy = y - 15;
         if (s.playing) {
             unsigned alpha = unsigned(160 + 94 * std::cos(phase * 6.283185307));
             c.setColor((alpha << 24) | 0x65cdff);
@@ -249,14 +253,30 @@ struct Draw {
             fill({cx + 1, cy - 5, 3, 10}, blue);
         } else
             fill({cx - 4, cy - 4, 8, 8}, blue, 1);
-        for (int i = 0; i < 4; ++i)
-            fill({cx + 15 + i * 4.f, cy - 2, 2, 4}, 0xff2b4a60);
-        cx += 53;
+        // LIM status pill in the top strip between playback icon and loop icon.
+        Rect limPill{x + 58, cy - 6.5f, 29, 13};
+        if (limActive) {
+            fill({limPill.x - 2, limPill.y - 2, limPill.w + 4, limPill.h + 4}, 0x35ffaa2b, 5);
+            fill(limPill, 0xff472c0a, 3);
+            border(limPill, 0xffffb84d, 3);
+            label("LIM", limPill, 10.5f, 0xffffb84d);
+        } else if (limiterOn) {
+            fill(limPill, 0xff0c2132, 3);
+            border(limPill, 0xff2f556e, 3);
+            label("LIM", limPill, 10.5f, 0xff477694);
+        } else {
+            fill(limPill, 0xff07131e, 3);
+            border(limPill, 0xff152635, 3);
+            label("LIM", limPill, 10.5f, 0xff1e3345);
+        }
+        cx = x + 102;
         c.setColor(s.cycling ? blue : 0xff31526a);
         c.roundedRectangleBorder(cx - 8, cy - 4, 16, 8, 4, 1.5f);
         c.triangle(cx, cy - 7, cx, cy - 1, cx + 5, cy - 4);
         c.triangle(cx, cy + 7, cx, cy + 1, cx - 5, cy + 4);
         counter({x, y - 6, 151, 27}, s.cursor, 10.8f);
+        if (r.w < 285)
+            return;
         divider(151);
         for (int i = 0; i < 2; ++i) {
             float top = y - 22 + 22 * i;
@@ -292,6 +312,87 @@ struct Draw {
                   ? std::to_string(s.tracks.size()) + (s.tracks.size() == 1 ? " track" : " tracks")
                   : *status,
               {x + next + 4, y, space - 4, 22}, 12, dim);
+    }
+    void outputModule(Rect area, float outGainDb, const string& gainText, float peakL, float peakR,
+                      bool clipped, Rect& outSliderRect) {
+        panel.add(area, A::OutputMenu);
+        fill({area.x, area.y + 1, area.w, area.h}, 0x80ffffff, 4);
+        gradient(area, 0xff050506, 0xff505154, 4);
+        Rect glass{area.x + 2, area.y + 2, area.w - 4, area.h - 4};
+        gradient(glass, 0xff060a0f, 0xff111820, 3);
+        gradient({glass.x + 1, glass.y + 1, glass.w - 2, 10}, 0x18c0d6ff, 0x03e3f4ff, 2);
+
+        // Top row: OUT label, horizontal slider with 0 dB tick, live dB readout.
+        label("OUT", {glass.x + 3, glass.y + 2, 26, 20}, 11, 0xff9ec2d8, true);
+        unsigned readoutCol = outGainDb > 0.05f   ? 0xffffbf66
+                              : outGainDb <= -95.9f ? 0xff708c9e
+                                                    : 0xffcceaff;
+        label(gainText, {glass.x + glass.w - 51, glass.y + 2, 48, 20}, 11.5f, readoutCol);
+
+        float sx = glass.x + 32.f;
+        float sw = std::max(28.f, glass.w - 86.f);
+        outSliderRect = {sx - 4.f, glass.y + 1.f, sw + 8.f, 22.f};
+        panel.add(outSliderRect, A::OutputVolume);
+
+        float yMid = std::round(glass.y + 12.f);
+        float unityX = std::round(sx + kOutUnityPos * sw);
+        fill({unityX, yMid - 7.f, 1.f, 4.f}, 0xff9ecce6);
+        fill({unityX, yMid + 4.f, 1.f, 3.f}, 0xff56798f);
+        fill({sx, yMid - 1.5f, sw, 3.f}, 0xff030507, 1.5f);
+        fill({sx, yMid + 1.5f, sw, 1.f}, 0x33ffffff);
+
+        float norm = outGainDbToNorm(outGainDb);
+        float kx = sx + norm * sw;
+        if (kx > sx + 1.f)
+            fill({sx, yMid - 1.f, kx - sx, 2.f}, outGainDb > 0.05f ? 0xffffb84d : 0xff58bfff, 1);
+
+        fill({kx - 4.f, yMid - 6.f, 8.f, 12.f}, 0xff0b0c0e, 2);
+        gradient({kx - 3.f, yMid - 5.f, 6.f, 10.f}, 0xfff0f2f4, 0xff8a8f95, 1.5f);
+        fill({kx - .5f, yMid - 4.f, 1.f, 8.f}, 0xff1e2226);
+
+        fill({glass.x + 4.f, glass.y + 24.f, glass.w - 8.f, 1.f}, 0xff1d2b38);
+
+        // Bottom row: dBFS label, stereo L/R -60..0 dBFS segmented meter, clickable CLIP LED.
+        label("dBFS", {glass.x + 3, glass.y + 26, 22, 19}, 8.5f, 0xff7091a8, true);
+        label("L", {glass.x + 26, glass.y + 26, 8, 9}, 8.5f, 0xff8db3cc);
+        label("R", {glass.x + 26, glass.y + 36, 8, 9}, 8.5f, 0xff8db3cc);
+
+        Rect clipRect{glass.x + glass.w - 37.f, glass.y + 27.5f, 33.f, 16.5f};
+        panel.add(clipRect, A::ClearClip);
+        if (clipped) {
+            fill({clipRect.x - 1.5f, clipRect.y - 1.5f, clipRect.w + 3.f, clipRect.h + 3.f},
+                 0x48ff3b30, 4);
+            gradient(clipRect, 0xffff5449, 0xffcc2219, 3);
+            border(clipRect, 0xffff928a, 3);
+            label("CLIP", clipRect, 9.5f, white);
+        } else {
+            fill(clipRect, 0xff1d1012, 3);
+            border(clipRect, hover(clipRect) ? 0xff7d3a40 : 0xff3f2125, 3);
+            label("CLIP", clipRect, 9.5f, 0xff7f464b);
+        }
+
+        float mx = glass.x + 36.f;
+        float mw = std::max(40.f, clipRect.x - 5.f - mx);
+        constexpr int segs = 20; // 3 dB per segment over [-60, 0] dBFS
+        float step = mw / float(segs);
+        float segW = std::max(1.5f, step - 1.f);
+        auto peakToDb = [](float peak) {
+            return peak > 1e-6f ? 20.f * std::log10(peak) : -120.f;
+        };
+        const float dbL = peakToDb(peakL);
+        const float dbR = peakToDb(peakR);
+        for (int ch = 0; ch < 2; ++ch) {
+            float db = ch == 0 ? dbL : dbR;
+            float ry = glass.y + (ch == 0 ? 28.f : 37.5f);
+            for (int j = 0; j < segs; ++j) {
+                float thresh = -60.f + float(j) * 3.f;
+                bool lit = db >= thresh;
+                unsigned col = j >= 19   ? (lit ? 0xffff3b30 : 0xff2b1111)
+                               : j >= 16 ? (lit ? 0xffffb433 : 0xff2a1e0b)
+                                         : (lit ? 0xff3ee36b : 0xff0d2415);
+                fill({mx + float(j) * step, ry, segW, 6.5f}, col, .8f);
+            }
+        }
     }
     void playback(Session& s, float x, float y, float step, float keyHeight = 36) {
         Rect bank{x - 2, y - 2, step * 6 + 4, keyHeight + 4};
@@ -339,8 +440,10 @@ struct Command {
     int i = -1;
 };
 const std::array<std::vector<Command>, 5> menus{
-    {{{"Import WAV files…", "Ctrl+I", A::Import}, {"Load example", "", A::Demo}, {"Exit", "", A::Exit}},
-     {{"Console setup", "F2", A::Setup}, {"Zero board…", "R", A::Reset}},
+    {{{"Import audio files…", "Ctrl+I", A::Import}, {"Load example", "", A::Demo}, {"Exit", "", A::Exit}},
+     {{"Console setup", "F2", A::Setup},
+      {"Audio settings…", "", A::AudioSettings},
+      {"Zero board…", "R", A::Reset}},
      {{"Full console", "1", A::Camera, 1},
       {"Four strips", "2", A::Camera, 2},
       {"Faders", "3", A::Camera, 3},
@@ -363,6 +466,70 @@ Rect menuRect(int i) {
     return {leftPad + edges[i], 0, edges[i + 1] - edges[i], 34};
 }
 } // namespace
+float normToOutGainDb(float u) {
+    u = clamp(u);
+    if (u <= 0.f)
+        return -96.f;
+    if (u >= kOutUnityPos) {
+        float db = ((u - kOutUnityPos) / (1.f - kOutUnityPos)) * 18.f;
+        return db < 0.25f ? 0.f : std::round(db * 10.f) / 10.f;
+    }
+    float t = 1.f - u / kOutUnityPos;
+    float db = -96.f * std::pow(t, kOutCurveExp);
+    if (db > -0.25f)
+        return 0.f;
+    return db <= -95.95f ? -96.f : std::round(db * 10.f) / 10.f;
+}
+float outGainDbToNorm(float db) {
+    if (!std::isfinite(db) || db <= -96.f)
+        return 0.f;
+    if (db >= 18.f)
+        return 1.f;
+    if (db >= 0.f)
+        return std::clamp(kOutUnityPos + (1.f - kOutUnityPos) * (db / 18.f), kOutUnityPos, 1.f);
+    return std::clamp(kOutUnityPos * (1.f - std::pow(-db / 96.f, 1.f / kOutCurveExp)), 0.f,
+                      kOutUnityPos);
+}
+size_t sessionAudioBytes(const Session& s) {
+    std::unordered_set<const audio::DecodedAudio*> seen;
+    size_t total = 0;
+    for (const auto& track : s.tracks) {
+        for (const auto& clip : track.clips) {
+            if (!clip.audio)
+                continue;
+            const auto* decoded = static_cast<const audio::DecodedAudio*>(clip.audio.get());
+            if (seen.insert(decoded).second)
+                total += decoded->memoryBytes();
+        }
+    }
+    return total;
+}
+float Shell::barWidth(float windowWidth) const {
+    float full = std::min(1040.f, std::max(418.f, windowWidth - 36.f));
+    return std::lerp(full, 418.f, transportView.amount);
+}
+string Shell::outputGainLabel() const {
+    if (outGainDb <= -95.95f)
+        return "−∞ dB";
+    if (std::abs(outGainDb) < 0.05f)
+        return "0.0 dB";
+    char buf[24];
+    std::snprintf(buf, sizeof(buf), "%+.1f dB", double(outGainDb));
+    return buf;
+}
+void Shell::openOutputMenu(Point pos) {
+    outputMenuPos = pos;
+    outputMenuOpen = true;
+    menu = -1;
+}
+void Shell::notifySessionChanged() const {
+    if (onSessionChanged)
+        onSessionChanged();
+}
+void Shell::notifyTransportChanged(bool doSeek) const {
+    if (onTransportChanged)
+        onTransportChanged(session.playing, session.cursor, doSeek);
+}
 Hit Panel::find(Point pt) const {
     for (auto i = zones.rbegin(); i != zones.rend(); ++i)
         if (i->box.contains(pt.x, pt.y))
@@ -417,21 +584,39 @@ void Shell::move(Point pt) {
                 menu = i;
 }
 void Shell::drag(float x) {
-    if (seek) {
+    if (seek && rail.w > 0) {
         follow = true;
         session.cursor = clamp((x - rail.x) / rail.w) * session.duration();
+    }
+    if (draggingOutput && outSliderRect.w > 8) {
+        float trackX = outSliderRect.x + 4.f;
+        float trackW = std::max(1.f, outSliderRect.w - 8.f);
+        outGainDb = normToOutGainDb(clamp((x - trackX) / trackW));
     }
 }
 Hit Shell::click(Point pt) {
     Hit h = panel.held = panel.find(pt);
     if (h.action == A::Menu) {
+        outputMenuOpen = false;
         menu = menu == h.index ? -1 : h.index;
         return h;
     }
     if (menu >= 0 && (h.action == A::None || pt.y < 34))
         h.action = A::Surface;
     menu = -1;
+    if (outputMenuOpen) {
+        const bool inOutputPop = outputMenuRect.contains(pt.x, pt.y);
+        outputMenuOpen = false;
+        if (!inOutputPop) {
+            seek = false;
+            draggingOutput = false;
+            h.action = A::Surface;
+            return h;
+        }
+        return h;
+    }
     seek = h.action == A::Seek;
+    draggingOutput = h.action == A::OutputVolume;
     drag(pt.x);
     return h;
 }
@@ -452,9 +637,9 @@ void Shell::draw(Canvas& c, Paint& paint, float w, float h, bool showTracks, boo
         d.label(session.demo ? "Night Session" : "Multitrack session",
                 {std::max(w / 2 - 93, leftPad + 428), 0, 186, 34}, 14, 0xffd2d2d2);
     float f = transportView.amount;
-    float full = std::min(868.f, w - 36);
-    float width = std::lerp(full, 418.f, f), height = std::lerp(64.f, 38.f, f);
+    float width = barWidth(w), height = std::lerp(64.f, 38.f, f);
     Rect bar{w - width - 18, h - height - 20, width, height};
+    barRect = bar;
     panel.add(bar, A::Surface);
     float x = bar.x, y = bar.y, cy = y + height / 2;
     d.shadow(bar);
@@ -462,19 +647,35 @@ void Shell::draw(Canvas& c, Paint& paint, float w, float h, bool showTracks, boo
     d.gradient({x, y + 1, width, height + 1}, d.t.rim, d.t.foot, 8);
     d.plate({x + 1, y + 1, width - 2, height - 2}, 7);
     bool small = f > .08f;
-    float pitch = small ? 30.f : std::clamp(std::floor((width - 536) / 6), 27.f, 38.f);
-    float inset = small ? 7.f : 12.f;
+    float inset = small ? 7.f : 10.f;
+    float openW = small ? 36.f : (width >= 820.f ? 78.f : 36.f);
+    float outW = small ? 0.f : (width >= 900.f ? 196.f : 182.f);
+    float pitch = small ? 30.f : std::clamp(std::floor((width - 670.f) / 6.f), 27.f, 36.f);
     d.playback(session, x + inset, cy - (small ? 13 : 18), pitch, small ? 26.f : 36.f);
-    float displayX = x + inset + pitch * 6 + (small ? 9 : 13);
-    float screen = small ? 126.f : (width >= 830 ? 404.f : 293.f);
-    d.display({displayX, cy - (small ? 15 : 26), screen, small ? 30.f : 52.f}, session, nullptr, phase);
-    Rect open{bar.x + bar.w - (small ? 75 : 116), cy - (small ? 13 : 18), small ? 36.f : 80.f,
-              small ? 26.f : 36.f};
+    float displayX = x + inset + pitch * 6 + (small ? 9 : 10);
+    Rect collapse{x + width - 34, cy - 13, 26, 26};
+    Rect open{collapse.x - 4 - openW, cy - (small ? 13 : 18), openW, small ? 26.f : 36.f};
+    float screen = 126.f;
     if (!small) {
-        rail = {displayX + screen + 13, cy - 16, open.x - displayX - screen - 26, 32};
-        d.range(rail, session.cursor / std::max(.001, session.duration()));
-        panel.add({rail.x - 7, rail.y, rail.w + 14, rail.h}, A::Seek);
+        outAreaRect = {open.x - 8 - outW, cy - 26, outW, 52.f};
+        float avail = outAreaRect.x - 8 - displayX;
+        screen = avail >= 454.f ? 404.f : avail >= 334.f ? 292.f : 154.f;
+        rail = {displayX + screen + 10, cy - 16, outAreaRect.x - displayX - screen - 20, 32};
+        if (rail.w >= 18.f) {
+            d.range(rail, session.cursor / std::max(.001, session.duration()));
+            panel.add({rail.x - 7, rail.y, rail.w + 14, rail.h}, A::Seek);
+        } else {
+            rail = {};
+        }
+        d.outputModule(outAreaRect, outGainDb, outputGainLabel(), outPeakL, outPeakR, clipped,
+                       outSliderRect);
+    } else {
+        rail = {};
+        outAreaRect = {};
+        outSliderRect = {};
     }
+    displayRect = {displayX, cy - (small ? 15 : 26), screen, small ? 30.f : 52.f};
+    d.display(displayRect, session, nullptr, phase, limiterEnabled, isLimitingActive());
     panel.add(open, A::Tracks);
     auto ink = d.key(open, showTracks);
     float dy = cy + (showTracks ? 1 : -1);
@@ -482,26 +683,58 @@ void Shell::draw(Canvas& c, Paint& paint, float w, float h, bool showTracks, boo
         d.fill({open.x + 10, dy - 6 + i * 5.f, 3, 3}, ink);
         d.fill({open.x + 14, dy - 6 + i * 5.f, 11 - i * 2.f, 3}, ink);
     }
-    if (!small)
-        d.label("Tracks", {open.x + 26, dy - 18, 50, 36}, 15, ink);
-    Rect collapse{x + width - 34, cy - 13, 26, 26};
+    if (openW > 50.f)
+        d.label("Tracks", {open.x + 26, dy - 18, 49, 36}, 15, ink);
     panel.add(collapse, A::Collapse);
     if (d.hover(collapse))
         d.fill(collapse, d.t.hot, 4);
     float mid = collapse.x + 13, dir = transportView.minimized ? -1.f : 1.f;
     d.line(mid - 5, cy - dir * 2, mid, cy + dir * 3, d.t.text, 2);
     d.line(mid, cy + dir * 3, mid + 5, cy - dir * 2, d.t.text, 2);
+
+    if (outputMenuOpen && !small) {
+        float mw = 242.f, mh = 141.f;
+        float mx = std::clamp(outputMenuPos.x - mw * .5f, 8.f, std::max(8.f, w - mw - 8.f));
+        float my = std::max(40.f, bar.y - mh - 8.f);
+        outputMenuRect = {mx, my, mw, mh};
+        d.shadow(outputMenuRect);
+        d.fill(outputMenuRect, graphite, 7);
+        d.border(outputMenuRect, 0xff565656, 7);
+        panel.add(outputMenuRect, A::Surface);
+        float top = my + 5.f;
+        auto entry = [&](A action, const string& text, bool activeDot = false) {
+            Rect row{mx + 5.f, top, mw - 10.f, 31.f};
+            panel.add(row, action);
+            if (d.hover(row))
+                d.fill(row, 0xff494949, 4);
+            if (activeDot) {
+                c.setColor(0xffffb84d);
+                c.circle(row.x + 7.f, top + 11.5f, 7.f);
+            }
+            d.label(text, {row.x + 19.f, top, row.w - 24.f, 31.f}, 14.5f, white, true);
+            top += 31.f;
+        };
+        entry(A::ToggleLimiter, "Safety Limiter (−0.5 dBFS)", limiterEnabled);
+        entry(A::ClearClip, "Clear Clip Indicator");
+        entry(A::ResetOutputVolume, "Reset Output Volume (0 dB)");
+        d.fill({mx + 12.f, top + 3.f, mw - 24.f, 1.f}, 0xff505256);
+        top += 7.f;
+        entry(A::AudioSettings, "Audio Settings…");
+    } else {
+        outputMenuRect = {};
+    }
+
     if (menu < 0)
         return;
     auto& items = menus[menu];
-    Rect pop{menuRect(menu).x, 33, 224, 10 + float(items.size()) * 31};
+    Rect pop{menuRect(menu).x, 33, 240, 10 + float(items.size()) * 31};
     d.shadow(pop);
     d.fill(pop, graphite, 6);
     d.border(pop, 0xff565656, 6);
     panel.add(pop, A::Surface);
     float top = pop.y + 5;
     for (auto item : items) {
-        Rect r{pop.x + 5, top, 214, 31};
+        Rect r{pop.x + 5, top, 230, 31};
         panel.add(r, item.action, item.i);
         if (d.hover(r))
             d.fill(r, 0xff494949, 4);
@@ -512,8 +745,8 @@ void Shell::draw(Canvas& c, Paint& paint, float w, float h, bool showTracks, boo
             c.setColor(white);
             c.circle(r.x + 7, top + 13, 5);
         }
-        d.label(item.text, {r.x + 19, top, 138, 31}, 15, white, true);
-        d.label(item.hint, {r.x + 154, top, 56, 31}, 13, 0xffcacaca);
+        d.label(item.text, {r.x + 19, top, 152, 31}, 15, white, true);
+        d.label(item.hint, {r.x + 170, top, 56, 31}, 13, 0xffcacaca);
         top += 31;
     }
 }
@@ -578,7 +811,8 @@ void Tracks::draw(Canvas& c) {
     float displayWidth = std::min(w - 116 - 6 * pitch, 606.f);
     float displayX = w - displayWidth - 10;
     d.playback(s, displayX - 11 - 6 * pitch, 48, pitch);
-    d.display({displayX, 40, displayWidth, 52}, s, &status, shell.phase);
+    d.display({displayX, 40, displayWidth, 52}, s, &status, shell.phase, shell.limiterEnabled,
+              shell.isLimitingActive());
     d.gradient({0, loopTop, w, lanes - loopTop}, t.face, t.shade);
     d.grain({0, loopTop, w, lanes - loopTop});
     d.fill({0, loopTop, w, 1}, t.line);
@@ -777,7 +1011,7 @@ void Tracks::draw(Canvas& c) {
         d.fill({head - 4, lanes - 9, 9, 2}, 0xffeeeeee);
     }
     d.plate({0, bottom, w, 30});
-    d.label("Silent preview   /   Drop WAV files here", {14, bottom, header - 22, 29}, 13, t.soft, true);
+    d.label("Drop WAV / FLAC / MP3 files here", {14, bottom, header - 22, 29}, 13, t.soft, true);
     if (zoom > 1) {
         d.fill({header, bottom + 9, laneWidth, 12}, 0xff101112, 4);
         float thumb = std::max(18.f, laneWidth / float(zoom));
@@ -1007,7 +1241,10 @@ void Tracks::mouseDown(const Mouse& e) {
         popup = active = {};
         return;
     }
+    double prevCursor = s.cursor;
     if (shell.transport(hit.action)) {
+        shell.notifyTransportChanged(hit.action == A::Home || hit.action == A::Next ||
+                                     s.cursor != prevCursor);
         redraw();
         return;
     }
@@ -1016,14 +1253,17 @@ void Tracks::mouseDown(const Mouse& e) {
         switch (hit.action) {
         case A::Mute:
             tr.mute = !tr.mute;
+            shell.notifySessionChanged();
             break;
         case A::Solo:
             tr.solo = !tr.solo;
+            shell.notifySessionChanged();
             break;
         case A::Gain:
             if (e.repeatClickCount() == 2) {
                 tr.gain = 0;
                 active = {};
+                shell.notifySessionChanged();
             } else
                 mouseDrag(e);
             break;
@@ -1033,8 +1273,10 @@ void Tracks::mouseDown(const Mouse& e) {
             selected = i;
             anchor = e.position.x;
             clipStart = tr.clips[hit.clip].start;
-            if (e.repeatClickCount() == 2)
+            if (e.repeatClickCount() == 2) {
                 s.cursor = seconds(float(anchor));
+                shell.notifyTransportChanged(true);
+            }
             break;
         case A::Name:
             selected = i;
@@ -1069,8 +1311,11 @@ void Tracks::mouseDown(const Mouse& e) {
         break;
     case A::Brace:
         anchor = seconds(e.position.x) - s.loopIn;
-        if (e.repeatClickCount() == 2)
+        if (e.repeatClickCount() == 2) {
+            double bracePrev = s.cursor;
             shell.transport(A::Loop);
+            shell.notifyTransportChanged(s.cursor != bracePrev);
+        }
         break;
     case A::Zoom:
         scale(i < 0 ? .5 : 2);
@@ -1083,6 +1328,7 @@ void Tracks::mouseDown(const Mouse& e) {
     case A::Range:
         anchor = seconds(e.position.x);
         s.cursor = anchor;
+        shell.notifyTransportChanged(true);
         break;
     case A::Import:
         browse(folder);
@@ -1095,6 +1341,9 @@ void Tracks::mouseDown(const Mouse& e) {
             s.setLoop(s.loopIn, s.loopOut);
             s.cursor = std::min(s.cursor, s.duration());
             scale(1);
+            shell.loadedAudioBytes = sessionAudioBytes(s);
+            shell.notifySessionChanged();
+            shell.notifyTransportChanged(true);
         }
         break;
     default:
@@ -1108,7 +1357,10 @@ void Tracks::mouseDrag(const Mouse& e) {
     double at = seconds(x);
     if (active.action == A::Seek) {
         shell.follow = true;
+        double prev = s.cursor;
         s.cursor = at;
+        if (s.cursor != prev)
+            shell.notifyTransportChanged(true);
     }
     if (active.action == A::Scroll) {
         float thumb = std::max(18.f, laneWidth / float(zoom));
@@ -1131,6 +1383,7 @@ void Tracks::mouseDrag(const Mouse& e) {
         double len = s.loopOut - s.loopIn;
         double start = std::clamp(at - anchor, 0., std::max(0., s.duration() - len));
         s.setLoop(start, start + len);
+        shell.notifyTransportChanged(false);
     }
     if (active.action == A::Range || active.action == A::Start || active.action == A::End) {
         if (active.action == A::Start)
@@ -1140,14 +1393,20 @@ void Tracks::mouseDrag(const Mouse& e) {
         if (active.action == A::Range)
             s.setLoop(anchor, at);
         s.cycling = true;
+        shell.notifyTransportChanged(false);
     }
     if (size_t(active.index) >= s.tracks.size())
         return;
     auto& tr = s.tracks[active.index];
-    if (active.action == A::Gain)
+    if (active.action == A::Gain) {
+        float prevGain = tr.gain;
         tr.gain = std::round((clamp((x - active.box.x - 7) / (active.box.w - 14)) * 48 - 36) * 10) / 10;
+        if (tr.gain != prevGain)
+            shell.notifySessionChanged();
+    }
     if (active.action == A::Move && size_t(active.clip) < tr.clips.size()) {
         auto& clip = tr.clips[active.clip];
+        double prevStart = clip.start;
         double left =
             active.clip ? tr.clips[active.clip - 1].start + tr.clips[active.clip - 1].length : 0.;
         double right = size_t(active.clip + 1) < tr.clips.size()
@@ -1155,6 +1414,8 @@ void Tracks::mouseDrag(const Mouse& e) {
                            : s.duration() - clip.length;
         clip.start = std::clamp(clipStart + (x - anchor) * s.duration() / zoom / laneWidth, left,
                                 std::max(left, right));
+        if (clip.start != prevStart)
+            shell.notifySessionChanged();
     }
     redraw();
 }
@@ -1217,15 +1478,21 @@ bool Tracks::keyPress(const visage::KeyEvent& e) {
         scale(0);
     else if (k == Key::I && e.isMainModifier())
         browse(folder);
-    else if (k == Key::Space)
+    else if (k == Key::Space) {
+        double prev = shell.session.cursor;
         shell.transport(A::Play);
-    else if (k == Key::Home)
+        shell.notifyTransportChanged(shell.session.cursor != prev);
+    } else if (k == Key::Home) {
         shell.transport(A::Home);
-    else if (k == Key::L)
+        shell.notifyTransportChanged(true);
+    } else if (k == Key::L) {
+        double prev = shell.session.cursor;
         shell.transport(A::Loop);
-    else if (k == Key::K)
+        shell.notifyTransportChanged(shell.session.cursor != prev);
+    } else if (k == Key::K) {
         shell.transport(A::Stop);
-    else if (k == Key::F3)
+        shell.notifyTransportChanged(false);
+    } else if (k == Key::F3)
         hide();
     else
         return false;
@@ -1265,11 +1532,8 @@ void Tracks::browse(fs::path dir) {
         if (name.starts_with("."))
             continue;
         std::error_code ignored;
-        auto ext = utf8(path.extension());
-        for (auto& ch : ext)
-            if (ch >= 'A' && ch <= 'Z')
-                ch = char(ch + 32);
-        if (it->is_directory(ignored) || (ext == ".wav" && it->is_regular_file(ignored)))
+        if (it->is_directory(ignored) ||
+            (audio::isSupportedAudioExtension(path) && it->is_regular_file(ignored)))
             entries.push_back(path);
     }
     std::sort(entries.begin(), entries.end());
@@ -1288,7 +1552,7 @@ void Tracks::drawBrowser(Canvas& c) {
     d.label(folder.empty() ? "Volumes" : utf8(folder), {x + 84, y + 12, 478, 28}, 16, t.text, true);
     fileTop = std::clamp(fileTop, 0, std::max(0, int(entries.size()) - n));
     if (entries.empty())
-        d.label("No WAV files or folders here", {x, y + 60, 580, 30}, 15, t.soft);
+        d.label("No audio files or folders here", {x, y + 60, 580, 30}, 15, t.soft);
     for (int i = fileTop; i < std::min(fileTop + n, int(entries.size())); i++) {
         Rect row{x + 12, y + 47 + (i - fileTop) * 30.f, 556, 29};
         auto& path = entries[i];
@@ -1303,8 +1567,8 @@ void Tracks::drawBrowser(Canvas& c) {
                 t.text, true);
     }
     float bottom = modal.y + modal.h - 47;
-    d.label(std::to_string(chosen.size()) + " selected   /   WAV files", {x + 19, bottom, 280, 32}, 14,
-            t.soft, true);
+    d.label(std::to_string(chosen.size()) + " selected   /   WAV / FLAC / MP3",
+            {x + 19, bottom, 305, 32}, 14, t.soft, true);
     d.button({x + 336, bottom, 98, 32}, A::Cancel, "Cancel");
     d.button({x + 444, bottom, 118, 32}, A::Load, "Import", 0, !chosen.empty());
 }
@@ -1320,14 +1584,26 @@ void Tracks::loadWaves(std::vector<fs::path> paths) {
     if (job.valid() || paths.empty())
         return;
     files = false;
-    status = "Reading WAV…";
-    job = std::async(std::launch::async, [paths = std::move(paths)] {
+    status = "Decoding audio…";
+    const unsigned targetRate = shell.audioSampleRate > 0 ? shell.audioSampleRate : 48000u;
+    const size_t usedBytes = sessionAudioBytes(shell.session);
+    shell.loadedAudioBytes = usedBytes;
+    job = std::async(std::launch::async, [paths = std::move(paths), targetRate, usedBytes] {
         ImportResult result;
-        for (auto& path : paths) {
+        size_t budgetUsed = usedBytes;
+        for (const auto& path : paths) {
             try {
-                result.tracks.push_back(readWave(path));
-            } catch (const std::exception&) {
+                auto decoded = audio::decodeAudioFile(path, targetRate, budgetUsed);
+                if (decoded.audio)
+                    budgetUsed += decoded.audio->memoryBytes();
+                result.tracks.push_back(std::move(decoded.track));
+            } catch (const std::exception& e) {
                 ++result.failed;
+                const string msg = e.what();
+                if (msg.find("budget") != string::npos)
+                    result.budgetExceeded = true;
+                if (result.error.empty())
+                    result.error = msg;
             }
         }
         return result;
@@ -1340,7 +1616,20 @@ void Tracks::poll() {
     if (!result.tracks.empty()) {
         shell.session.append(std::move(result.tracks));
         resetView();
+        shell.loadedAudioBytes = sessionAudioBytes(shell.session);
+        shell.notifySessionChanged();
+        shell.notifyTransportChanged(true);
+    } else {
+        shell.loadedAudioBytes = sessionAudioBytes(shell.session);
     }
-    status = result.failed ? std::to_string(result.failed) + " failed" : "";
+    if (result.budgetExceeded && result.failed > 0)
+        status = result.failed > 1 ? "Memory limit (" + std::to_string(result.failed) + " failed)"
+                                   : "Memory limit";
+    else if (result.failed > 0)
+        status = result.failed == 1 && !result.error.empty()
+                     ? (result.error.size() > 18 ? "Import failed" : result.error)
+                     : std::to_string(result.failed) + " failed";
+    else
+        status.clear();
 }
 } // namespace lab::ui

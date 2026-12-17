@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "paint.hpp"
+#include "audio/audio_decoder.hpp"
 #include "core/session.hpp"
+#include <functional>
 #include <future>
 
 namespace lab {
@@ -14,6 +16,7 @@ enum class Action {
     Demo,
     Exit,
     Setup,
+    AudioSettings,
     Reset,
     Camera,
     Tracks,
@@ -29,6 +32,11 @@ enum class Action {
     Next,
     Loop,
     Seek,
+    OutputVolume,
+    ClearClip,
+    ToggleLimiter,
+    ResetOutputVolume,
+    OutputMenu,
     Zoom,
     Fit,
     Timeline,
@@ -77,6 +85,9 @@ struct TransportViewState {
         amount = clamp(amount + (minimized ? delta : -delta));
     }
 };
+float normToOutGainDb(float u);
+float outGainDbToNorm(float db);
+size_t sessionAudioBytes(const Session&);
 struct Shell {
     TransportViewState transportView;
     double phase = 0;
@@ -85,6 +96,23 @@ struct Shell {
     bool dark = false, grid = true, seek = false, follow = true;
     Rect rail{};
     int menu = -1;
+    unsigned audioSampleRate = 48000;
+    size_t loadedAudioBytes = 0;
+    float outGainDb = 0.f;
+    float outPeakL = 0.f, outPeakR = 0.f;
+    bool limiterEnabled = true, limiting = false, clipped = false;
+    double limHoldUntil = 0;
+    bool draggingOutput = false, outputMenuOpen = false;
+    Rect outSliderRect{}, outAreaRect{}, outputMenuRect{}, barRect{}, displayRect{};
+    visage::Point outputMenuPos{};
+    std::function<void()> onSessionChanged;
+    std::function<void(bool playing, double seekSec, bool doSeek)> onTransportChanged;
+    float barWidth(float windowWidth) const;
+    bool isLimitingActive() const { return limiting || phase < limHoldUntil; }
+    string outputGainLabel() const;
+    void openOutputMenu(visage::Point pos);
+    void notifySessionChanged() const;
+    void notifyTransportChanged(bool doSeek) const;
     bool transport(Action action);
     void draw(Canvas&, Paint&, float w, float h, bool showTracks, bool values);
     Hit click(visage::Point);
@@ -95,6 +123,8 @@ struct Shell {
 struct ImportResult {
     std::vector<Track> tracks;
     int failed = 0;
+    bool budgetExceeded = false;
+    string error;
 };
 struct Tracks : visage::ApplicationWindow {
     Tracks(Shell&, Paint&);
