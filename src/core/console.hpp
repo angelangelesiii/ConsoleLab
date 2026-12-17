@@ -143,4 +143,17 @@ struct Camera {
     void frame(Rect r, float width, float height);
     void zoom(float dx, float dy, float factor);
 };
+enum class AuditionBus { None, Main, Room, Phones, SubA, SubB, Aux1, Aux2, Aux3, Aux4, Fx };
+enum class AuditionLegs { Stereo, LeftOnly, RightOnly };
+struct AuditionTarget {
+    AuditionBus bus = AuditionBus::Main;
+    AuditionLegs legs = AuditionLegs::Stereo;
+    bool operator==(const AuditionTarget&) const = default;
+};
+bool isOutputSocket(const string& id);
+bool isStereoOutputSocket(const string& id);
+bool socketMatchesAudition(const string& socketId, AuditionTarget target);
+AuditionTarget auditionFromSocket(const string& socketId, bool singleLeg);
+AuditionTarget reconcileAudition(AuditionTarget target, const Spec& spec);
+string outputSocketLabel(const string& socketId);
 } // namespace lab

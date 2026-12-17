@@ -19,13 +19,14 @@ struct Properties {
     Connector connector = Connector::Trs;
     bool balanced = true, condenser = false;
     float dbu = 4;
+    bool requiresPhantom = false;
 };
 inline constexpr std::array<Properties, 5> presets{
-    {{Signal::Microphone, Connector::Xlr, true, false, -50},
-     {Signal::Microphone, Connector::Xlr, true, true, -36},
+    {{Signal::Microphone, Connector::Xlr, true, false, -50, false},
+     {Signal::Microphone, Connector::Xlr, true, true, -36, true},
      {},
-     {Signal::Line, Connector::Ts, false, false, -8},
-     {Signal::Instrument, Connector::Ts, false, false, -20}}};
+     {Signal::Line, Connector::Ts, false, false, -8, false},
+     {Signal::Instrument, Connector::Ts, false, false, -20, false}}};
 enum class Icon { Auto, Dynamic, Condenser, Ribbon, Electric, Bass, Acoustic, Drums, Keys };
 using SourceLevels = std::map<SourceId, float>;
 inline constexpr std::array sourceDb{-48, -24, -12, -6, 0};

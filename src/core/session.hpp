@@ -3,6 +3,7 @@
 #include "console.hpp"
 #include <cstdint>
 #include <iosfwd>
+#include <memory>
 
 namespace lab {
 inline int64_t milliseconds(double time) {
@@ -27,6 +28,7 @@ struct Envelope {
 struct Clip {
     double start = 0, length = 0;
     std::vector<Envelope> traces;
+    std::shared_ptr<const void> audio;
     float at(double seconds, unsigned channel = 0) const;
 };
 struct Track {

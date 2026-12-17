@@ -28,17 +28,18 @@ string inputLabel(const string& input) {
 }
 string mismatch(const Properties& p, const string& input) {
     bool mic = input.ends_with(".xlr");
+    if (p.requiresPhantom && !mic)
+        return "LINE supplies no phantom power. This source requires +48V.";
+    if (p.requiresPhantom && !p.balanced)
+        return "Unbalanced wiring cannot carry +48V phantom power.";
     if (p.signal == Signal::Microphone && !mic)
-        return p.condenser ? "LINE supplies no phantom power. This condenser will be silent."
-                           : "Mic level is low for LINE. Use the XLR preamp for more gain.";
+        return "Mic level is low for LINE. Use the XLR preamp for more gain.";
     if (p.signal == Signal::Line && mic)
         return "Line level can overload the mic preamp. Use LINE instead.";
     if (p.signal == Signal::Instrument)
         return "No high impedance input. An instrument may lose level and tone.";
     if ((p.connector == Connector::Xlr) != mic)
         return "Different connectors require an adapter. Check level and wiring.";
-    if (p.signal == Signal::Microphone && p.condenser && !p.balanced)
-        return "Unbalanced wiring cannot power this simulated condenser.";
     return {};
 }
 bool PatchBay::connect(const Cable& cable, const SourceRegistry& registry, const Layout& l,
@@ -119,7 +120,7 @@ std::vector<Feed> PatchBay::feeds(const SourceRegistry& registry, const SourceLe
             if (it == registry.sources.end())
                 return 0.f;
             const auto& p = it->second.properties;
-            if (p.signal == Signal::Microphone && p.condenser &&
+            if (p.requiresPhantom &&
                 (!mic || !p.balanced || p.connector != Connector::Xlr || !v.at(key + ".phantom")))
                 return 0.f;
             auto level = levels.find(id);

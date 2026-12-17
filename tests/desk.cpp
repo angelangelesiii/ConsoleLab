@@ -324,6 +324,20 @@ void checkPhysicalLayout(Spec spec, Theme theme) {
                     check(mainOutputs == 2 &&
                               outputs == int(spec.groups.size()) * 2 + aux + 1 + 2 + 2 + 1,
                           "Output count");
+                    auto hasSocket = [&](const string& id) {
+                        return std::any_of(board.items.begin(), board.items.end(), [&](const Item& item) {
+                            return item.type == Part::Socket && item.id == id;
+                        });
+                    };
+                    for (const auto& group : spec.groups)
+                        check(hasSocket("sub" + group + ".l") && hasSocket("sub" + group + ".r"),
+                              "Subgroup output socket IDs");
+                    for (int a = 0; a < aux; ++a)
+                        check(hasSocket(auxName(a) + ".out"), "Aux output socket ID");
+                    check(!hasSocket(auxName(aux) + ".out") && hasSocket("fx.out") &&
+                              hasSocket("main.l") && hasSocket("main.r") && hasSocket("room.l") &&
+                              hasSocket("room.r") && hasSocket("phones.jack"),
+                          "Master and monitor output socket IDs");
                     for (int index = 0; index <= aux; ++index) {
                         auto id = index == aux ? string("fx") : auxName(index);
                         float y = board.firstSend + index * theme.row;
@@ -603,6 +617,154 @@ void checkStage() {
     stage.sync(registry);
     check(pos.size() == 10 && !registry.sync(s, 0), "Live inputs removed and unchanged sync skipped");
 }
+void checkAudioCoreContracts(const Spec& spec, const Layout& board) {
+    std::vector<string> expectedSockets{"main.l", "main.r", "room.l", "room.r", "fx.out", "phones.jack"};
+    for (const auto& group : spec.groups) {
+        expectedSockets.push_back("sub" + group + ".l");
+        expectedSockets.push_back("sub" + group + ".r");
+    }
+    for (int a = 0; a < spec.aux; ++a)
+        expectedSockets.push_back(auxName(a) + ".out");
+
+    for (const auto& outId : expectedSockets) {
+        bool found = std::any_of(board.items.begin(), board.items.end(), [&](const Item& item) {
+            return item.type == Part::Socket && item.id == outId;
+        });
+        check(found, "Missing output socket " + outId);
+        check(isOutputSocket(outId), "Expected output socket " + outId);
+        check(!outputSocketLabel(outId).empty(), "Expected label for " + outId);
+    }
+    check(!isOutputSocket("") && !isOutputSocket("ch1.xlr") && !isOutputSocket("ch1.line") &&
+              !isOutputSocket("aux5.out") && outputSocketLabel("ch1.xlr").empty(),
+          "Non-output socket classification");
+    check(isStereoOutputSocket("main.l") && isStereoOutputSocket("main.r") &&
+              isStereoOutputSocket("room.l") && isStereoOutputSocket("room.r") &&
+              isStereoOutputSocket("subA.l") && isStereoOutputSocket("subA.r") &&
+              isStereoOutputSocket("subB.l") && isStereoOutputSocket("subB.r") &&
+              !isStereoOutputSocket("phones.jack") && !isStereoOutputSocket("aux1.out") &&
+              !isStereoOutputSocket("fx.out") && !isStereoOutputSocket("ch1.xlr"),
+          "Stereo-pair output socket classification");
+
+    Session s = Session::example();
+    SourceRegistry reg;
+    reg.sync(s, 2);
+    PatchBay bay;
+    SourceId live{0, 0};
+    for (const auto& outId : expectedSockets)
+        check(!bay.connect({live, outId}, reg, board, true), "PatchBay rejects output socket " + outId);
+
+    check(auditionFromSocket("main.l", false) == AuditionTarget{AuditionBus::Main, AuditionLegs::Stereo} &&
+              auditionFromSocket("main.l", true) ==
+                  AuditionTarget{AuditionBus::Main, AuditionLegs::LeftOnly} &&
+              auditionFromSocket("main.r", true) ==
+                  AuditionTarget{AuditionBus::Main, AuditionLegs::RightOnly} &&
+              auditionFromSocket("subB.r", true) ==
+                  AuditionTarget{AuditionBus::SubB, AuditionLegs::RightOnly} &&
+              auditionFromSocket("room.l", true) ==
+                  AuditionTarget{AuditionBus::Room, AuditionLegs::LeftOnly} &&
+              auditionFromSocket("phones.jack", true) ==
+                  AuditionTarget{AuditionBus::Phones, AuditionLegs::Stereo} &&
+              auditionFromSocket("aux2.out", false) ==
+                  AuditionTarget{AuditionBus::Aux2, AuditionLegs::Stereo} &&
+              auditionFromSocket("aux2.out", true) ==
+                  AuditionTarget{AuditionBus::Aux2, AuditionLegs::Stereo} &&
+              auditionFromSocket("fx.out", false) ==
+                  AuditionTarget{AuditionBus::Fx, AuditionLegs::Stereo} &&
+              auditionFromSocket("ch1.xlr", false) ==
+                  AuditionTarget{AuditionBus::None, AuditionLegs::Stereo},
+          "auditionFromSocket contracts");
+
+    check(socketMatchesAudition("main.l", {AuditionBus::Main, AuditionLegs::Stereo}) &&
+              socketMatchesAudition("main.r", {AuditionBus::Main, AuditionLegs::Stereo}) &&
+              socketMatchesAudition("main.l", {AuditionBus::Main, AuditionLegs::LeftOnly}) &&
+              !socketMatchesAudition("main.r", {AuditionBus::Main, AuditionLegs::LeftOnly}) &&
+              socketMatchesAudition("main.r", {AuditionBus::Main, AuditionLegs::RightOnly}) &&
+              socketMatchesAudition("phones.jack", {AuditionBus::Phones, AuditionLegs::Stereo}) &&
+              socketMatchesAudition("aux1.out", {AuditionBus::Aux1, AuditionLegs::Stereo}) &&
+              !socketMatchesAudition("main.l", {AuditionBus::None, AuditionLegs::Stereo}) &&
+              !socketMatchesAudition("subA.l", {AuditionBus::Main, AuditionLegs::Stereo}),
+          "socketMatchesAudition contracts");
+
+    Spec specWith2Aux = spec;
+    specWith2Aux.aux = 2;
+    check(reconcileAudition({AuditionBus::Aux4, AuditionLegs::Stereo}, specWith2Aux) ==
+                  AuditionTarget{AuditionBus::Main, AuditionLegs::Stereo} &&
+              reconcileAudition({AuditionBus::Aux3, AuditionLegs::Stereo}, specWith2Aux) ==
+                  AuditionTarget{AuditionBus::Main, AuditionLegs::Stereo} &&
+              reconcileAudition({AuditionBus::Aux2, AuditionLegs::Stereo}, specWith2Aux) ==
+                  AuditionTarget{AuditionBus::Aux2, AuditionLegs::Stereo} &&
+              reconcileAudition({AuditionBus::SubA, AuditionLegs::RightOnly}, specWith2Aux) ==
+                  AuditionTarget{AuditionBus::SubA, AuditionLegs::RightOnly} &&
+              reconcileAudition({AuditionBus::None, AuditionLegs::Stereo}, specWith2Aux) ==
+                  AuditionTarget{AuditionBus::None, AuditionLegs::Stereo},
+          "reconcileAudition contracts");
+
+    check(!presets[0].requiresPhantom && presets[1].requiresPhantom && !presets[2].requiresPhantom &&
+              !presets[3].requiresPhantom && !presets[4].requiresPhantom,
+          "Preset requiresPhantom defaults");
+
+    Properties di{};
+    di.signal = Signal::Instrument;
+    di.connector = Connector::Xlr;
+    di.balanced = true;
+    di.condenser = false;
+    di.dbu = -20;
+    di.requiresPhantom = true;
+    check(!mismatch(di, "ch1.line").empty(), "mismatch warns when requiresPhantom && !mic");
+    di.balanced = false;
+    check(!mismatch(di, "ch1.xlr").empty(), "mismatch warns when requiresPhantom && !balanced");
+    di.balanced = true;
+
+    Properties customDi = di;
+    customDi.signal = Signal::Custom;
+    check(mismatch(customDi, "ch1.xlr").empty(), "Balanced XLR custom phantom source has no mismatch");
+    check(!mismatch(customDi, "ch1.line").empty(), "Custom phantom source warns on LINE");
+    customDi.balanced = false;
+    check(!mismatch(customDi, "ch1.xlr").empty(), "Custom phantom source warns when unbalanced");
+
+    reg.sources.at(live).properties = di;
+    check(bay.connect({live, "ch1.xlr"}, reg, board, true), "Patch phantom DI to XLR");
+    auto controls = board.defaults();
+    controls["ch1.mic"] = 1;
+    controls["ch1.phantom"] = 0;
+    auto levels = reg.levels(s, 1);
+    check(bay.feeds(reg, levels, board, controls).at(0).left == 0, "requiresPhantom silent with +48V off");
+    controls["ch1.phantom"] = 1;
+    check(bay.feeds(reg, levels, board, controls).at(0).left > 0, "requiresPhantom active with +48V on");
+    reg.sources.at(live).properties.balanced = false;
+    check(bay.feeds(reg, levels, board, controls).at(0).left == 0, "requiresPhantom silent when unbalanced");
+    reg.sources.at(live).properties.balanced = true;
+    reg.sources.at(live).properties.connector = Connector::Trs;
+    check(bay.feeds(reg, levels, board, controls).at(0).left == 0,
+          "requiresPhantom silent when connector != XLR");
+    reg.sources.at(live).properties.connector = Connector::Xlr;
+    check(bay.connect({live, "ch1.line"}, reg, board, true), "Patch phantom DI to LINE");
+    controls["ch1.mic"] = 0;
+    check(bay.feeds(reg, levels, board, controls).at(0).left == 0, "requiresPhantom silent when mic == 0");
+
+    auto gainIt = std::find_if(board.items.begin(), board.items.end(),
+                               [](const Item& item) { return item.id == "ch1.gain"; });
+    check(gainIt != board.items.end(), "Missing ch1.gain");
+    Values stateWithMic0 = board.defaults();
+    stateWithMic0["ch1.mic"] = 0.f;
+    Values stateWithMic1 = board.defaults();
+    stateWithMic1["ch1.mic"] = 1.f;
+    check(readout(*gainIt, 0.4f, spec, stateWithMic0) == "+0.0 dB" &&
+              readout(*gainIt, 0.0f, spec, stateWithMic0) == "-20.0 dB" &&
+              readout(*gainIt, 1.0f, spec, stateWithMic0) == "+30.0 dB" &&
+              readout(*gainIt, 0.3999f, spec, stateWithMic0) == "+0.0 dB" &&
+              readout(*gainIt, 0.4f, spec, stateWithMic1) == "+20.0 dB" &&
+              readout(*gainIt, 0.0f, spec, stateWithMic1) == "+0.0 dB" &&
+              readout(*gainIt, 1.0f, spec, stateWithMic1) == "+50.0 dB" &&
+              readout(*gainIt, 0.4f, spec, {}) == "+20.0 dB",
+          "Mode-aware dual-scale gain readout");
+
+    Clip clip;
+    check(clip.audio == nullptr, "Clip::audio defaults to null");
+    auto payload = std::make_shared<int>(42);
+    clip.audio = payload;
+    check(clip.audio == payload, "Clip::audio attaches opaque payload");
+}
 int main(int argc, char** argv) {
 
     try {
@@ -614,6 +776,7 @@ int main(int argc, char** argv) {
         checkTimeline(spec, compose(spec, k.theme));
         checkStage();
         checkInputAndMonitoring(spec, compose(spec, k.theme));
+        checkAudioCoreContracts(spec, compose(spec, k.theme));
         check(sendGain(0) == 0 && sendGain(sendUnity) == 1 && sendUnity > .7f &&
                   std::abs(sendGain(1) - std::sqrt(10.f)) < .00001f,
               "Send calibration");
