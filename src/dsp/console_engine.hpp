@@ -152,6 +152,8 @@ class ConsoleEngine {
     AuditionTarget audition() const noexcept;
     void setOutputGainDb(float db) noexcept;
     void setLimiterEnabled(bool on) noexcept;
+    void setTestTone(bool on) noexcept;
+    bool testToneEnabled() const noexcept;
     void clearClip() noexcept;
     void setTransport(bool playing, int64_t seekFrame, bool doSeek, bool looping, int64_t loopIn,
                       int64_t loopOut) noexcept;
@@ -224,6 +226,7 @@ class ConsoleEngine {
     // Final output stage.
     std::atomic<float> requestedOutputLinear_{1.0f};
     SmoothParam outputGain_;
+    TestToneGenerator testTone_;
     BrickwallLimiter limiter_;
     std::atomic<bool> outputClipLatched_{false};
 

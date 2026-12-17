@@ -16,6 +16,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "audio/asio_formats.hpp"
 #include "audio/audio_backend.hpp"
 #include "audio/audio_decoder.hpp"
 #include "audio/audio_engine.hpp"
@@ -2045,6 +2046,16 @@ class NullAudioBackend final : public lab::audio::AudioBackend {
         std::vector<float> right;
     };
 
+    explicit NullAudioBackend(std::string driver = "WASAPI", bool controlPanel = false)
+        : driverName_(std::move(driver)), supportsControlPanel_(controlPanel) {
+        status_.driverName = driverName_;
+        status_.supportsControlPanel = supportsControlPanel_;
+        status_.outputPairs = {{0, "Out 1 + 2"}, {1, "Out 3 + 4"}, {2, "Out 5 + 6"}};
+        status_.inputChannels = {{0, "In 1"}, {1, "In 2"}, {2, "In 3"}};
+        status_.supportedSampleRates = {44100u, 48000u, 88200u, 96000u};
+        status_.supportedBufferSizes = {64u, 128u, 256u, 512u, 1024u};
+    }
+
     void setDeviceConfig(unsigned sampleRate, unsigned bufferSize = 256) {
         configuredSampleRate_ = sampleRate;
         configuredBufferSize_ = bufferSize;
@@ -2052,6 +2063,9 @@ class NullAudioBackend final : public lab::audio::AudioBackend {
 
     void setFailDeviceId(std::string id) { failDeviceId_ = std::move(id); }
     void setFailAll(bool failAll) { failAll_ = failAll; }
+    int controlPanelOpenedCount() const { return controlPanelOpened_; }
+
+    std::string driverName() const override { return driverName_; }
 
     std::vector<lab::audio::AudioDeviceInfo> enumerateOutputDevices() const override {
         return {
@@ -2060,10 +2074,12 @@ class NullAudioBackend final : public lab::audio::AudioBackend {
         };
     }
 
-    bool start(const std::string& deviceId, unsigned bufferSize,
-               lab::audio::AudioCallback callback) override {
+    bool start(const std::string& deviceId, unsigned sampleRate, unsigned bufferSize,
+               int outputPairIndex, lab::audio::AudioCallback callback) override {
         stop();
         status_.error.clear();
+        status_.driverName = driverName_;
+        status_.supportsControlPanel = supportsControlPanel_;
         if (failAll_ || (!deviceId.empty() && deviceId == failDeviceId_)) {
             status_.running = false;
             status_.deviceId = deviceId;
@@ -2076,8 +2092,9 @@ class NullAudioBackend final : public lab::audio::AudioBackend {
         status_.running = true;
         status_.deviceId = deviceId;
         status_.deviceName = deviceId.empty() ? "System Default" : deviceId;
-        status_.sampleRate = configuredSampleRate_;
+        status_.sampleRate = sampleRate > 0 ? sampleRate : configuredSampleRate_;
         status_.bufferSize = bufferSize > 0 ? bufferSize : configuredBufferSize_;
+        status_.outputPairIndex = std::max(0, outputPairIndex);
         return true;
     }
 
@@ -2089,6 +2106,14 @@ class NullAudioBackend final : public lab::audio::AudioBackend {
     lab::audio::AudioStatus status() const override { return status_; }
 
     void resetXruns() override { status_.xrunCount = 0; }
+    bool supportsControlPanel() const override { return supportsControlPanel_; }
+    bool openControlPanel(void* /*parentHwnd*/ = nullptr) override {
+        if (!supportsControlPanel_) {
+            return false;
+        }
+        ++controlPanelOpened_;
+        return true;
+    }
 
     CapturedAudio pumpBlocks(size_t blocks) {
         check(status_.running && callback_, "NullAudioBackend must be running before pumpBlocks");
@@ -2109,6 +2134,9 @@ class NullAudioBackend final : public lab::audio::AudioBackend {
     }
 
   private:
+    std::string driverName_ = "WASAPI";
+    bool supportsControlPanel_ = false;
+    int controlPanelOpened_ = 0;
     unsigned configuredSampleRate_ = 48000;
     unsigned configuredBufferSize_ = 256;
     std::string failDeviceId_;
@@ -2549,6 +2577,160 @@ void testAudioEngineResampleFailureSafety(const lab::Kit& kit) {
     check(engine.status().error.empty(),
           "pollTelemetry() must not synchronously retry failed async resample clips");
 }
+
+void testTestToneGenerator() {
+    lab::dsp::TestToneGenerator tone;
+    tone.prepare(48000.0);
+    std::vector<float> l(512, 0.0f), r(512, 0.0f);
+    {
+        ScopedNoAlloc noAlloc;
+        tone.addStereo(l.data(), r.data(), l.size());
+        check(noAlloc.allocations() == 0, "Disabled TestToneGenerator must allocate zero bytes");
+    }
+    check(peakAbs(l) == 0.0f && peakAbs(r) == 0.0f, "Disabled TestToneGenerator must output silence");
+
+    tone.setEnabled(true);
+    check(tone.enabled(), "enabled() must reflect true");
+    std::fill(l.begin(), l.end(), 0.0f);
+    std::fill(r.begin(), r.end(), 0.0f);
+    {
+        ScopedNoAlloc noAlloc;
+        tone.addStereo(l.data(), r.data(), l.size());
+        check(noAlloc.allocations() == 0, "Active TestToneGenerator must allocate zero bytes");
+    }
+    // Check smooth fade-in (first sample near 0) and steady-state calibrated -18 dBFS amplitude (~0.1259).
+    check(std::abs(l[0]) < 0.01f, "TestToneGenerator must fade in smoothly without step click");
+    std::fill(l.begin(), l.end(), 0.0f);
+    std::fill(r.begin(), r.end(), 0.0f);
+    tone.addStereo(l.data(), r.data(), l.size());
+    const float pkL = peakAbs(l);
+    const float pkR = peakAbs(r);
+    check(std::abs(pkL - lab::dsp::TestToneGenerator::amplitude) < 0.002f &&
+              std::abs(pkR - lab::dsp::TestToneGenerator::amplitude) < 0.002f,
+          "TestToneGenerator must hit calibrated -18 dBFS (0.1259) peak on L and R");
+
+    tone.setEnabled(false);
+    std::fill(l.begin(), l.end(), 0.0f);
+    std::fill(r.begin(), r.end(), 0.0f);
+    tone.addStereo(l.data(), r.data(), l.size());
+    std::fill(l.begin(), l.end(), 0.0f);
+    std::fill(r.begin(), r.end(), 0.0f);
+    tone.addStereo(l.data(), r.data(), l.size());
+    check(peakAbs(l) == 0.0f && peakAbs(r) == 0.0f, "TestToneGenerator must fade smoothly back to silence");
+}
+
+void testConsoleEngineTestTone(const lab::Kit& kit) {
+    const auto board = lab::compose(kit.spec, kit.theme);
+    const auto v = quietDeskDefaults(board);
+    auto graph = lab::dsp::compileGraph(kit.spec, board, v, 48000.0, 256);
+    lab::dsp::ConsoleEngine engine;
+    engine.prepare(graph, 48000.0, 256);
+    engine.setLimiterEnabled(false);
+    engine.setAudition({lab::AuditionBus::None, lab::AuditionLegs::Stereo});
+
+    std::vector<float> outL(256, 0.0f), outR(256, 0.0f);
+    engine.setTestTone(true);
+    check(engine.testToneEnabled(), "ConsoleEngine::testToneEnabled must be true");
+    {
+        ScopedNoAlloc noAlloc;
+        pumpBlocks(engine, outL, outR, 6);
+        check(noAlloc.allocations() == 0, "ConsoleEngine::process with TestTone must allocate zero bytes");
+    }
+    const auto tel = engine.readTelemetry();
+    check(std::abs(peakAbs(outL) - lab::dsp::TestToneGenerator::amplitude) < 0.005f &&
+              std::abs(tel.outPeakL - lab::dsp::TestToneGenerator::amplitude) < 0.005f,
+          "TestTone must emit calibrated -18 dBFS tone to hardware output and move output meter even when unpatched");
+
+    engine.setTestTone(false);
+    pumpBlocks(engine, outL, outR, 6);
+    check(peakAbs(outL) == 0.0f && peakAbs(outR) == 0.0f, "Disabling TestTone must return to silence");
+}
+
+void testAsioSampleFormatPacking() {
+    const std::array<float, 6> src{0.0f, 1.0f, -1.0f, 0.5f, 2.5f, std::numeric_limits<float>::quiet_NaN()};
+
+    std::array<int32_t, 6> i32{};
+    std::array<unsigned char, 18> i24{};
+    std::array<int16_t, 6> i16{};
+    std::array<float, 6> f32{};
+    {
+        ScopedNoAlloc noAlloc;
+        lab::audio::asio_fmt::writeFloatToInt32LSB(src.data(), i32.data(), src.size());
+        lab::audio::asio_fmt::writeFloatToInt24LSB(src.data(), i24.data(), src.size());
+        lab::audio::asio_fmt::writeFloatToInt16LSB(src.data(), i16.data(), src.size());
+        lab::audio::asio_fmt::writeFloatToFloat32LSB(src.data(), f32.data(), src.size());
+        check(noAlloc.allocations() == 0, "ASIO sample format packing must allocate zero bytes");
+    }
+
+    check(i32[0] == 0 && i32[1] == 2147483647 && i32[2] == -2147483647 &&
+              std::abs(i32[3] - 1073741824) <= 1 && i32[4] == 2147483647 && i32[5] == 0,
+          "Int32LSB packing and NaN/clamping must be exact");
+
+    auto unpack24 = [&](size_t idx) -> int32_t {
+        const uint32_t b0 = i24[idx * 3 + 0];
+        const uint32_t b1 = i24[idx * 3 + 1];
+        const uint32_t b2 = i24[idx * 3 + 2];
+        uint32_t u = b0 | (b1 << 8) | (b2 << 16);
+        if (u & 0x800000u)
+            u |= 0xff000000u;
+        return static_cast<int32_t>(u);
+    };
+    check(unpack24(0) == 0 && unpack24(1) == 8388607 && unpack24(2) == -8388607 &&
+              std::abs(unpack24(3) - 4194304) <= 1 && unpack24(4) == 8388607 && unpack24(5) == 0,
+          "Int24LSB packing and NaN/clamping must be exact");
+
+    check(i16[0] == 0 && i16[1] == 32767 && i16[2] == -32767 && std::abs(i16[3] - 16384) <= 1 &&
+              i16[4] == 32767 && i16[5] == 0,
+          "Int16LSB packing and NaN/clamping must be exact");
+
+    check(f32[0] == 0.0f && f32[1] == 1.0f && f32[2] == -1.0f && f32[3] == 0.5f && f32[4] == 1.0f &&
+              f32[5] == 0.0f,
+          "Float32LSB packing and NaN/clamping must be exact");
+}
+
+void testMultiDriverBackendAndSettingsConfig(const lab::Kit& kit) {
+    const auto board = lab::compose(kit.spec, kit.theme);
+    const auto v = quietDeskDefaults(board);
+
+    auto wasapi = std::make_unique<NullAudioBackend>("WASAPI", false);
+    wasapi->setDeviceConfig(48000, 256);
+    auto asio = std::make_unique<NullAudioBackend>("ASIO", true);
+    asio->setDeviceConfig(48000, 128);
+    auto* rawAsio = asio.get();
+
+    std::vector<std::unique_ptr<lab::audio::AudioBackend>> drivers;
+    drivers.push_back(std::move(wasapi));
+    drivers.push_back(std::move(asio));
+    auto multi = std::make_unique<lab::audio::MultiDriverBackend>(std::move(drivers));
+
+    lab::audio::AudioEngine engine(std::move(multi));
+    const auto names = engine.availableDrivers();
+    check(names.size() == 2 && names[0] == "WASAPI" && names[1] == "ASIO",
+          "AudioEngine must expose all registered drivers");
+    check(engine.start(kit.spec, board, v, "", 256), "Start on default WASAPI driver");
+    check(engine.status().driverName == "WASAPI" && !engine.status().supportsControlPanel,
+          "Initial status must reflect WASAPI without control panel");
+
+    lab::audio::AudioSettingsConfig cfg;
+    cfg.driver = "ASIO";
+    cfg.deviceId = "usb-interface";
+    cfg.sampleRate = 96000;
+    cfg.bufferSize = 128;
+    cfg.outputPairIndex = 2;
+    check(engine.reconfigureAudio(cfg), "Switch driver to ASIO with 96 kHz, 128 buf, pair 2");
+    const auto st = engine.status();
+    check(st.running && st.driverName == "ASIO" && st.sampleRate == 96000 && st.bufferSize == 128 &&
+              st.outputPairIndex == 2 && st.supportsControlPanel,
+          "Status must reflect active ASIO driver, rate, buffer size, and output pair");
+    check(engine.openControlPanel(), "ASIO driver control panel must open");
+    check(rawAsio->controlPanelOpenedCount() == 1, "Control panel call must reach active ASIO backend");
+
+    engine.setTestTone(true);
+    const auto out = rawAsio->pumpBlocks(14);
+    check(std::abs(peakAbs(out.left) - lab::dsp::TestToneGenerator::amplitude) < 0.005f,
+          "AudioEngine::setTestTone must drive calibrated -18 dBFS tone through active driver");
+    engine.setTestTone(false);
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2580,6 +2762,10 @@ int main(int argc, char** argv) {
         testAudioEngineStereoLiveBreakNormalization(kit);
         testAudioEngineNanOutputGainPreservesUnity(kit);
         testAudioEngineResampleFailureSafety(kit);
+        testTestToneGenerator();
+        testConsoleEngineTestTone(kit);
+        testAsioSampleFormatPacking();
+        testMultiDriverBackendAndSettingsConfig(kit);
         std::cout << "All DSP primitives, ConsoleGraph, ConsoleEngine, AudioDecoder, and AudioEngine tests passed\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

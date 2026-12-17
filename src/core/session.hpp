@@ -54,6 +54,7 @@ struct Session {
     void advance(double delta);
     void setLoop(double a, double b);
     void append(std::vector<Track> added);
+    void appendAt(std::vector<Track> added, double startSeconds, int targetTrackIndex = -1);
     float peak(const Track&, unsigned channel) const;
     static Session example();
 };

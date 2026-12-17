@@ -1093,6 +1093,73 @@ int main(int argc, char** argv) {
         Camera cam{5, 8, 2};
         cam.zoom(10, 20, 2);
         check(cam.x + 10 / cam.z == 10 && cam.y + 20 / cam.z == 18, "Zoom anchor");
+
+        // Studio One-style drop-at-timestamp placement via Session::appendAt.
+        {
+            Session drop = Session::example();
+            Track t1;
+            t1.name = "Kick";
+            t1.channels = 1;
+            Clip c1;
+            c1.start = 0.0;
+            c1.length = 4.0;
+            t1.clips.push_back(c1);
+            drop.appendAt({t1}, 12.5, 0);
+            check(!drop.demo && drop.tracks.size() == 1 && drop.tracks[0].clips.size() == 1 &&
+                      std::abs(drop.tracks[0].clips[0].start - 12.5) < 1e-6 &&
+                      std::abs(drop.duration() - 16.5) < 1e-6,
+                  "First drop replaces demo and places clip at exact drop time");
+
+            // Drop another mono clip onto lane 0 at non-overlapping time 20.0 -> inserts into lane 0.
+            Track t2;
+            t2.name = "Kick2";
+            t2.channels = 1;
+            Clip c2;
+            c2.start = 0.0;
+            c2.length = 3.0;
+            t2.clips.push_back(c2);
+            drop.appendAt({t2}, 20.0, 0);
+            check(drop.tracks.size() == 1 && drop.tracks[0].clips.size() == 2 &&
+                      std::abs(drop.tracks[0].clips[1].start - 20.0) < 1e-6,
+                  "Non-overlapping drop onto compatible lane inserts clip into that track");
+
+            // Drop overlapping clip onto lane 0 at time 14.0 -> falls back to creating a new track at 14.0.
+            Track t3;
+            t3.name = "Snare";
+            t3.channels = 1;
+            Clip c3;
+            c3.start = 0.0;
+            c3.length = 5.0;
+            t3.clips.push_back(c3);
+            drop.appendAt({t3}, 14.0, 0);
+            check(drop.tracks.size() == 2 && std::abs(drop.tracks[1].clips[0].start - 14.0) < 1e-6,
+                  "Overlapping drop creates a new track at exact drop time");
+
+            // Drop stereo clip onto mono lane 0 at non-overlapping time 30.0 -> channel mismatch creates new track.
+            Track t4;
+            t4.name = "Keys";
+            t4.channels = 2;
+            Clip c4;
+            c4.start = 0.0;
+            c4.length = 6.0;
+            t4.clips.push_back(c4);
+            drop.appendAt({t4}, 30.0, 0);
+            check(drop.tracks.size() == 3 && drop.tracks[2].channels == 2 &&
+                      std::abs(drop.tracks[2].clips[0].start - 30.0) < 1e-6,
+                  "Channel-mismatched drop creates a new track at exact drop time");
+
+            // Negative drop time clamps cleanly to 0.0.
+            Track t5;
+            t5.name = "Lead";
+            t5.channels = 1;
+            Clip c5;
+            c5.start = 0.0;
+            c5.length = 2.0;
+            t5.clips.push_back(c5);
+            drop.appendAt({t5}, -5.0, -1);
+            check(drop.tracks.size() == 4 && drop.tracks[3].clips[0].start == 0.0,
+                  "Negative drop time clamps to 0.0");
+        }
         std::cout << "15 layouts, calibrated faders, hit regions, routing and validation passed\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

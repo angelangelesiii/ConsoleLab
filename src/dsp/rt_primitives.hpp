@@ -197,4 +197,61 @@ inline float softClipAnalog(float x) noexcept {
     return (x < 0.0f) ? -shaped : shaped;
 }
 
+// Calibrated -18 dBFS (0 dB VU) 1 kHz stereo test oscillator with click-free 10 ms fade.
+class TestToneGenerator {
+  public:
+    static constexpr float amplitude = 0.12589254f; // 10^(-18 / 20)
+    static constexpr double frequencyHz = 1000.0;
+
+    void prepare(double sampleRate) noexcept {
+        sampleRate_ = (std::isfinite(sampleRate) && sampleRate >= 8000.0) ? sampleRate : 48000.0;
+        phaseInc_ = 6.28318530717958647692 * frequencyHz / sampleRate_;
+        fadeStep_ = 1.0f / std::max(1.0f, static_cast<float>(sampleRate_ * 0.01)); // 10 ms linear fade
+        phase_ = 0.0;
+        gain_ = 0.0f;
+        enabled_.store(false, std::memory_order_relaxed);
+    }
+
+    void setEnabled(bool on) noexcept { enabled_.store(on, std::memory_order_release); }
+
+    bool enabled() const noexcept { return enabled_.load(std::memory_order_acquire); }
+
+    void addStereo(float* outL, float* outR, size_t frames) noexcept {
+        if (outL == nullptr || outR == nullptr || frames == 0) {
+            return;
+        }
+        const bool wantOn = enabled_.load(std::memory_order_acquire);
+        if (!wantOn && gain_ <= 0.0f) {
+            return;
+        }
+        constexpr double kTwoPi = 6.28318530717958647692;
+        for (size_t i = 0; i < frames; ++i) {
+            if (wantOn) {
+                gain_ = std::min(1.0f, gain_ + fadeStep_);
+            } else {
+                gain_ = std::max(0.0f, gain_ - fadeStep_);
+                if (gain_ <= 0.0f) {
+                    phase_ = 0.0;
+                    break;
+                }
+            }
+            const float sample = static_cast<float>(std::sin(phase_)) * amplitude * gain_;
+            outL[i] += sample;
+            outR[i] += sample;
+            phase_ += phaseInc_;
+            if (phase_ >= kTwoPi) {
+                phase_ -= kTwoPi;
+            }
+        }
+    }
+
+  private:
+    double sampleRate_ = 48000.0;
+    double phase_ = 0.0;
+    double phaseInc_ = 6.28318530717958647692 * frequencyHz / 48000.0;
+    float fadeStep_ = 1.0f / 480.0f;
+    float gain_ = 0.0f;
+    std::atomic<bool> enabled_{false};
+};
+
 } // namespace lab::dsp

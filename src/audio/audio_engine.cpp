@@ -25,7 +25,8 @@ AudioEngine::~AudioEngine() {
     stop();
 }
 
-bool AudioEngine::openBackendWithFallback(const std::string& deviceId, unsigned bufferSize) {
+bool AudioEngine::openBackendWithFallback(const std::string& deviceId, unsigned sampleRate,
+                                          unsigned bufferSize, int outputPairIndex) {
     fallbackWarning_.clear();
     audioProcessingEnabled_.store(false, std::memory_order_release);
 
@@ -43,13 +44,13 @@ bool AudioEngine::openBackendWithFallback(const std::string& deviceId, unsigned 
         engine_.process(outL, outR, frames);
     };
 
-    if (backend_->start(deviceId, bufferSize, callback)) {
+    if (backend_->start(deviceId, sampleRate, bufferSize, outputPairIndex, callback)) {
         return true;
     }
 
     if (!deviceId.empty()) {
         const std::string firstError = backend_->status().error;
-        if (backend_->start("", bufferSize, callback)) {
+        if (backend_->start("", sampleRate, bufferSize, 0, callback)) {
             fallbackWarning_ = "Audio device '" + deviceId + "' unavailable" +
                                (firstError.empty() ? "" : " (" + firstError + ")") +
                                "; using System Default";
@@ -256,7 +257,7 @@ bool AudioEngine::start(const Spec& spec, const Layout& layout, const Values& va
         lastPatchLayout_ = layout;
     }
 
-    const bool opened = openBackendWithFallback(deviceId, bufferSize);
+    const bool opened = openBackendWithFallback(deviceId, 0, bufferSize, 0);
     const AudioStatus st = backend_->status();
 
     activeSampleRate_ = (opened && st.sampleRate > 0) ? st.sampleRate : 48000u;
@@ -293,9 +294,27 @@ void AudioEngine::stop() {
 }
 
 bool AudioEngine::reconfigureDevice(const std::string& deviceId, unsigned bufferSize) {
+    AudioSettingsConfig cfg;
+    cfg.driver = backend_->driverName();
+    cfg.deviceId = deviceId;
+    cfg.sampleRate = 0;
+    cfg.bufferSize = bufferSize;
+    cfg.outputPairIndex = 0;
+    cfg.outputGainDb = outputGainDb_;
+    cfg.limiterEnabled = limiterEnabled_;
+    return reconfigureAudio(cfg);
+}
+
+bool AudioEngine::reconfigureAudio(const AudioSettingsConfig& config) {
     joinResampleJob(true);
-    backend_->stop();
     audioProcessingEnabled_.store(false, std::memory_order_release);
+    backend_->stop();
+
+    if (!config.driver.empty()) {
+        if (auto* multi = dynamic_cast<MultiDriverBackend*>(backend_.get())) {
+            multi->selectDriver(config.driver);
+        }
+    }
 
     const unsigned prevSampleRate = activeSampleRate_;
     const uint64_t processedBlocks = audioBlockCount_.load(std::memory_order_acquire);
@@ -310,14 +329,15 @@ bool AudioEngine::reconfigureDevice(const std::string& deviceId, unsigned buffer
                    : static_cast<double>(tel.playheadFrame) / static_cast<double>(prevSampleRate));
     const bool hadSeek = transportDoSeek_ || (resumeSec > 0.0);
 
-    if (!openBackendWithFallback(deviceId, bufferSize)) {
+    if (!openBackendWithFallback(config.deviceId, config.sampleRate, config.bufferSize,
+                                 config.outputPairIndex)) {
         return false;
     }
 
     const AudioStatus st = backend_->status();
     const unsigned newSampleRate = (st.sampleRate > 0) ? st.sampleRate : 48000u;
     const unsigned newBufferSize =
-        (st.bufferSize > 0) ? st.bufferSize : (bufferSize > 0 ? bufferSize : 256u);
+        (st.bufferSize > 0) ? st.bufferSize : (config.bufferSize > 0 ? config.bufferSize : 256u);
 
     if (newSampleRate != prevSampleRate) {
         activeSampleRate_ = newSampleRate;
@@ -353,6 +373,25 @@ bool AudioEngine::reconfigureDevice(const std::string& deviceId, unsigned buffer
 
     audioProcessingEnabled_.store(true, std::memory_order_release);
     return true;
+}
+
+std::vector<std::string> AudioEngine::availableDrivers() const {
+    if (const auto* multi = dynamic_cast<const MultiDriverBackend*>(backend_.get())) {
+        return multi->availableDrivers();
+    }
+    return {backend_->driverName()};
+}
+
+bool AudioEngine::openControlPanel(void* parentHwnd) {
+    return backend_->openControlPanel(parentHwnd);
+}
+
+void AudioEngine::setTestTone(bool on) {
+    engine_.setTestTone(on);
+}
+
+bool AudioEngine::testToneEnabled() const {
+    return engine_.testToneEnabled();
 }
 
 std::vector<AudioDeviceInfo> AudioEngine::outputDevices() const {

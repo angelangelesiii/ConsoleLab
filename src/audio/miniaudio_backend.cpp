@@ -155,9 +155,24 @@ struct MiniaudioBackend::Impl {
     }
 };
 
-MiniaudioBackend::MiniaudioBackend() : impl_(std::make_unique<Impl>()) {}
+MiniaudioBackend::MiniaudioBackend() : impl_(std::make_unique<Impl>()) {
+    impl_->status.driverName = driverName();
+    impl_->status.outputPairs = {{0, "Output 1 + 2"}};
+    impl_->status.supportedSampleRates = {44100u, 48000u, 88200u, 96000u};
+    impl_->status.supportedBufferSizes = {64u, 128u, 256u, 512u, 1024u};
+}
 
 MiniaudioBackend::~MiniaudioBackend() = default;
+
+std::string MiniaudioBackend::driverName() const {
+#if defined(_WIN32)
+    return "WASAPI";
+#elif defined(__APPLE__)
+    return "CoreAudio";
+#else
+    return "ALSA";
+#endif
+}
 
 std::vector<AudioDeviceInfo> MiniaudioBackend::enumerateOutputDevices() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -186,13 +201,20 @@ std::vector<AudioDeviceInfo> MiniaudioBackend::enumerateOutputDevices() const {
     return devices;
 }
 
-bool MiniaudioBackend::start(const std::string& deviceId, unsigned bufferSize,
-                             AudioCallback callback) {
+bool MiniaudioBackend::start(const std::string& deviceId, unsigned sampleRate, unsigned bufferSize,
+                             int outputPairIndex, AudioCallback callback) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->stopLocked();
     impl_->status.error.clear();
+    impl_->status.driverName = driverName();
     impl_->status.deviceId = deviceId;
     impl_->status.deviceName.clear();
+    impl_->status.outputPairIndex = 0;
+    impl_->status.supportsControlPanel = false;
+    impl_->status.outputPairs = {{0, "Output 1 + 2"}};
+    impl_->status.supportedSampleRates = {44100u, 48000u, 88200u, 96000u};
+    impl_->status.supportedBufferSizes = {64u, 128u, 256u, 512u, 1024u};
+    (void)outputPairIndex;
 
     if (!callback) {
         impl_->status.error = "Audio callback must not be null";
@@ -240,7 +262,7 @@ bool MiniaudioBackend::start(const std::string& deviceId, unsigned bufferSize,
     impl_->scratchR.assign(initialScratchCap, 0.0f);
 
     ma_device_config cfg = ma_device_config_init(ma_device_type_playback);
-    cfg.sampleRate = 0; // Native OS device rate.
+    cfg.sampleRate = sampleRate; // 0 = Native OS device rate; >0 requests specific sample rate.
     cfg.periodSizeInFrames = reqBufferSize;
     cfg.playback.pDeviceID = pDeviceId;
     cfg.playback.format = ma_format_f32;
@@ -251,7 +273,11 @@ bool MiniaudioBackend::start(const std::string& deviceId, unsigned bufferSize,
     impl_->callback = std::move(callback);
     impl_->hasCallback = true;
 
-    const ma_result initRes = ma_device_init(&impl_->context, &cfg, &impl_->device);
+    ma_result initRes = ma_device_init(&impl_->context, &cfg, &impl_->device);
+    if (initRes != MA_SUCCESS && sampleRate > 0) {
+        cfg.sampleRate = 0;
+        initRes = ma_device_init(&impl_->context, &cfg, &impl_->device);
+    }
     if (initRes != MA_SUCCESS) {
         impl_->hasCallback = false;
         impl_->callback = {};
@@ -294,6 +320,19 @@ bool MiniaudioBackend::start(const std::string& deviceId, unsigned bufferSize,
     }
     impl_->status.sampleRate = actualSampleRate;
     impl_->status.bufferSize = reqBufferSize;
+    impl_->status.driverName = driverName();
+    impl_->status.outputPairIndex = 0;
+    impl_->status.outputPairs = {{0, impl_->status.deviceName + " 1 + 2"}};
+    impl_->status.inputChannels.clear();
+    ma_device_info* captureInfos = nullptr;
+    ma_uint32 captureCount = 0;
+    if (ma_context_get_devices(&impl_->context, nullptr, nullptr, &captureInfos, &captureCount) ==
+            MA_SUCCESS &&
+        captureInfos != nullptr) {
+        for (ma_uint32 i = 0; i < captureCount; ++i) {
+            impl_->status.inputChannels.push_back({static_cast<int>(i), captureInfos[i].name});
+        }
+    }
     impl_->status.error.clear();
     return true;
 }
@@ -315,6 +354,90 @@ AudioStatus MiniaudioBackend::status() const {
 
 void MiniaudioBackend::resetXruns() {
     impl_->xrunCount.store(0, std::memory_order_relaxed);
+}
+
+MultiDriverBackend::MultiDriverBackend(std::vector<std::unique_ptr<AudioBackend>> drivers)
+    : drivers_(std::move(drivers)) {}
+
+MultiDriverBackend::~MultiDriverBackend() {
+    stop();
+}
+
+AudioBackend* MultiDriverBackend::active() const {
+    if (drivers_.empty() || activeIndex_ >= drivers_.size()) {
+        return nullptr;
+    }
+    return drivers_[activeIndex_].get();
+}
+
+std::vector<std::string> MultiDriverBackend::availableDrivers() const {
+    std::vector<std::string> names;
+    names.reserve(drivers_.size());
+    for (const auto& d : drivers_) {
+        if (d) {
+            names.push_back(d->driverName());
+        }
+    }
+    return names;
+}
+
+bool MultiDriverBackend::selectDriver(const std::string& name) {
+    for (size_t i = 0; i < drivers_.size(); ++i) {
+        if (drivers_[i] && drivers_[i]->driverName() == name) {
+            if (i != activeIndex_) {
+                if (auto* cur = active()) {
+                    cur->stop();
+                }
+                activeIndex_ = i;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string MultiDriverBackend::activeDriverName() const {
+    auto* cur = active();
+    return cur ? cur->driverName() : std::string{};
+}
+
+std::vector<AudioDeviceInfo> MultiDriverBackend::enumerateOutputDevices() const {
+    auto* cur = active();
+    return cur ? cur->enumerateOutputDevices() : std::vector<AudioDeviceInfo>{};
+}
+
+bool MultiDriverBackend::start(const std::string& deviceId, unsigned sampleRate,
+                               unsigned bufferSize, int outputPairIndex, AudioCallback callback) {
+    auto* cur = active();
+    return cur ? cur->start(deviceId, sampleRate, bufferSize, outputPairIndex, std::move(callback))
+               : false;
+}
+
+void MultiDriverBackend::stop() {
+    if (auto* cur = active()) {
+        cur->stop();
+    }
+}
+
+AudioStatus MultiDriverBackend::status() const {
+    auto* cur = active();
+    return cur ? cur->status() : AudioStatus{};
+}
+
+void MultiDriverBackend::resetXruns() {
+    if (auto* cur = active()) {
+        cur->resetXruns();
+    }
+}
+
+bool MultiDriverBackend::supportsControlPanel() const {
+    auto* cur = active();
+    return cur ? cur->supportsControlPanel() : false;
+}
+
+bool MultiDriverBackend::openControlPanel(void* parentHwnd) {
+    auto* cur = active();
+    return cur ? cur->openControlPanel(parentHwnd) : false;
 }
 
 } // namespace lab::audio

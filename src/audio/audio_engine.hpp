@@ -31,10 +31,16 @@ class AudioEngine {
                const std::string& deviceId = "", unsigned bufferSize = 256);
     void stop();
     bool reconfigureDevice(const std::string& deviceId, unsigned bufferSize);
+    bool reconfigureAudio(const AudioSettingsConfig& config);
 
+    std::vector<std::string> availableDrivers() const;
     std::vector<AudioDeviceInfo> outputDevices() const;
     AudioStatus status() const;
     void resetXruns();
+    bool openControlPanel(void* parentHwnd = nullptr);
+
+    void setTestTone(bool on);
+    bool testToneEnabled() const;
 
     void syncTopology(const Spec& spec, const Layout& layout, const Values& values);
     void setControl(const std::string& id, float value);
@@ -76,7 +82,8 @@ class AudioEngine {
         std::vector<std::pair<const DecodedAudio*, std::shared_ptr<const DecodedAudio>>> clips;
     };
 
-    bool openBackendWithFallback(const std::string& deviceId, unsigned bufferSize);
+    bool openBackendWithFallback(const std::string& deviceId, unsigned sampleRate,
+                                 unsigned bufferSize, int outputPairIndex);
     void joinResampleJob(bool harvestIfMatching);
     void publishSessionAndPatch(
         const Layout& patchLayout,

@@ -198,6 +198,7 @@ void ConsoleEngine::prepare(std::shared_ptr<ConsoleGraph> graph, double sampleRa
     auditionQueue_.clear();
 
     limiter_.prepare(sampleRate_, maxBlockSize_);
+    testTone_.prepare(sampleRate_);
     outputGain_.reset(requestedOutputLinear_.load(std::memory_order_relaxed));
 
     playheadFrame_ = 0;
@@ -261,6 +262,14 @@ void ConsoleEngine::setOutputGainDb(float db) noexcept {
 
 void ConsoleEngine::setLimiterEnabled(bool on) noexcept {
     limiter_.setEnabled(on);
+}
+
+void ConsoleEngine::setTestTone(bool on) noexcept {
+    testTone_.setEnabled(on);
+}
+
+bool ConsoleEngine::testToneEnabled() const noexcept {
+    return testTone_.enabled();
 }
 
 void ConsoleEngine::clearClip() noexcept {
@@ -1123,7 +1132,10 @@ void ConsoleEngine::processSubBlock(ConsoleGraph& g, const AudioSessionSnapshot*
         telemetry.phonesR = phonesPkR;
     }
 
-    // 6. Safety Brickwall Limiter (-0.5 dBFS) + Honest Clip Latch + Sanitize/Clamp.
+    // 6. Calibrated -18 dBFS Test Tone (straight to hardware output before safety limiter & meters).
+    testTone_.addStereo(outL, outR, n);
+
+    // 7. Safety Brickwall Limiter (-0.5 dBFS) + Honest Clip Latch + Sanitize/Clamp.
     if (limiter_.process(outL, outR, n)) {
         telemetry.limitingActive = true;
     }

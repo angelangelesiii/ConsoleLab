@@ -85,19 +85,55 @@ void Session::setLoop(double a, double b) {
     loopOut = std::min(end, std::max({a, b, loopIn + gap}));
 }
 void Session::append(std::vector<Track> added) {
+    appendAt(std::move(added), 0.0, -1);
+}
+void Session::appendAt(std::vector<Track> added, double startSeconds, int targetTrackIndex) {
     if (added.empty())
         return;
+    const double offset = std::isfinite(startSeconds) ? std::max(0.0, startSeconds) : 0.0;
     if (demo) {
         tracks.clear();
         demo = false;
         cursor = 0;
         cycling = playing = paused = false;
+        targetTrackIndex = -1;
+    }
+    if (targetTrackIndex >= 0 && targetTrackIndex < int(tracks.size()) && added.size() == 1 &&
+        added[0].channels == tracks[targetTrackIndex].channels && !added[0].clips.empty()) {
+        auto& target = tracks[targetTrackIndex];
+        bool overlaps = false;
+        for (const auto& incoming : added[0].clips) {
+            const double a0 = incoming.start + offset;
+            const double a1 = a0 + incoming.length;
+            for (const auto& existing : target.clips) {
+                const double b0 = existing.start;
+                const double b1 = b0 + existing.length;
+                if (a0 < b1 - 1e-6 && b0 < a1 - 1e-6) {
+                    overlaps = true;
+                    break;
+                }
+            }
+            if (overlaps)
+                break;
+        }
+        if (!overlaps) {
+            ++revision;
+            for (auto& clip : added[0].clips) {
+                clip.start += offset;
+                target.clips.push_back(std::move(clip));
+            }
+            std::sort(target.clips.begin(), target.clips.end(),
+                      [](const Clip& a, const Clip& b) { return a.start < b.start; });
+            return;
+        }
     }
     bool empty = tracks.empty();
     ++revision;
     for (auto& t : added) {
         t.id = nextId++;
         t.color = unsigned(tracks.size() % trackColors);
+        for (auto& clip : t.clips)
+            clip.start += offset;
         tracks.push_back(std::move(t));
     }
     if (empty)
