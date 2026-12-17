@@ -4,7 +4,7 @@ The root CMake project builds a C++20 console core (`console_core`), a lock-free
 
 ## Workspace and timeline
 
-The optional native Tracks window and the desk share a single session and playhead. The UI dispatches play, seek, loop and track edits. The core reads local WAV peak envelopes on a worker and computes illustrative source levels by strip before the existing gain stage. The first import replaces the example. Neither window owns audio buffers. No hardware audio callback is started.
+The optional native Tracks window and the desk share a single session and playhead. The UI dispatches play, seek, loop and track edits. Imported audio files (`WAV`, `FLAC`, `MP3`, `AIFF`, `OGG`) decode on a background worker into peak envelopes and immutable playback PCM buffers managed by `console_audio`. The first import replaces the example. Neither UI window processes DSP directly; in interactive mode `AudioEngine` drives the lock-free real-time audio callback, while the Night Session demo and headless verification modes use the deterministic silent simulator.
 
 Each clip keeps signed peak bins for one independent trace per source channel. The reader targets one bin per millisecond, capped at 500,000 bins per trace, one million across channels and at the frame count. It reduces complete groups of eight recursively on the import worker. The view queries each visible pixel interval with coarse blocks in the middle and finer bins at either edge. The meter simulation uses absolute extrema at the playhead. Waveforms remain illustrative below bin resolution. Changing zoom never reopens a source file.
 
@@ -42,8 +42,7 @@ strip ID and input role. Reconcile both sides on imports, removals and desk chan
 The session supplies independent silent channel envelopes. The patch model applies
 nominal level, simulated phantom requirements, MIC/LINE selection and L/mono
 normalization before the existing strip processing. A right plug breaks normalization
-even when silent. The hardware-only art preview retains its synthetic test signals.
-No device or audio callback is opened.
+even when silent. The hardware-only art preview retains its synthetic test signals, and headless capture/verification runs never open an OS audio device.
 
 ## Source activity and identity
 

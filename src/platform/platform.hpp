@@ -24,4 +24,7 @@ class ComStaGuard {
 // (.wav, .flac, .mp3). Returns an empty vector if cancelled or unavailable.
 std::vector<std::filesystem::path> openAudioFilesDialog(void* ownerWindow = nullptr);
 
+// Returns the directory containing the running executable, falling back to argv0.
+std::filesystem::path executableDirectory(const char* argv0);
+
 } // namespace lab::platform

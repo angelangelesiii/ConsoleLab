@@ -177,7 +177,9 @@ ConsoleEngine::ConsoleEngine() {
     outputGain_.reset(1.0f);
     playGain_.reset(0.0f);
     auditionFade_.reset(1.0f);
-    publishedAudition_.store(packAudition(currentAudition_), std::memory_order_relaxed);
+    const uint32_t packed = packAudition(currentAudition_);
+    desiredAudition_.store(packed, std::memory_order_relaxed);
+    publishedAudition_.store(packed, std::memory_order_relaxed);
 }
 
 ConsoleEngine::~ConsoleEngine() = default;
@@ -195,7 +197,7 @@ void ConsoleEngine::prepare(std::shared_ptr<ConsoleGraph> graph, double sampleRa
     pendingParam_ = {};
     paramQueue_.clear();
     transportQueue_.clear();
-    auditionQueue_.clear();
+    auditionDirty_.store(false, std::memory_order_relaxed);
 
     limiter_.prepare(sampleRate_, maxBlockSize_);
     testTone_.prepare(sampleRate_);
@@ -219,8 +221,11 @@ void ConsoleEngine::prepare(std::shared_ptr<ConsoleGraph> graph, double sampleRa
         currentAudition_ = reconcileAudition(currentAudition_, graph->spec);
         prevAudition_ = currentAudition_;
         auditionFade_.reset(1.0f);
-        publishedAudition_.store(packAudition(currentAudition_), std::memory_order_release);
+        const uint32_t packed = packAudition(currentAudition_);
+        desiredAudition_.store(packed, std::memory_order_relaxed);
+        publishedAudition_.store(packed, std::memory_order_release);
     }
+    prepared_.store(true, std::memory_order_release);
 }
 
 void ConsoleEngine::swapGraph(std::shared_ptr<ConsoleGraph> nextGraph) {
@@ -232,11 +237,26 @@ void ConsoleEngine::swapGraph(std::shared_ptr<ConsoleGraph> nextGraph) {
 }
 
 void ConsoleEngine::setSessionSnapshot(std::shared_ptr<const AudioSessionSnapshot> snap) {
-    sessionSlot_.publish(std::move(snap));
+    std::lock_guard<std::mutex> lock(uiSnapshotMutex_);
+    uiSession_ = std::move(snap);
+    auto combined = std::make_shared<SessionPatchSnapshot>(SessionPatchSnapshot{uiSession_, uiPatch_});
+    sessionPatchSlot_.publish(std::move(combined));
 }
 
 void ConsoleEngine::setPatchSnapshot(std::shared_ptr<const PatchSnapshot> snap) {
-    patchSlot_.publish(std::move(snap));
+    std::lock_guard<std::mutex> lock(uiSnapshotMutex_);
+    uiPatch_ = std::move(snap);
+    auto combined = std::make_shared<SessionPatchSnapshot>(SessionPatchSnapshot{uiSession_, uiPatch_});
+    sessionPatchSlot_.publish(std::move(combined));
+}
+
+void ConsoleEngine::setSessionAndPatch(std::shared_ptr<const AudioSessionSnapshot> session,
+                                       std::shared_ptr<const PatchSnapshot> patch) {
+    std::lock_guard<std::mutex> lock(uiSnapshotMutex_);
+    uiSession_ = std::move(session);
+    uiPatch_ = std::move(patch);
+    auto combined = std::make_shared<SessionPatchSnapshot>(SessionPatchSnapshot{uiSession_, uiPatch_});
+    sessionPatchSlot_.publish(std::move(combined));
 }
 
 void ConsoleEngine::setParam(uint32_t paramIndex, float value) noexcept {
@@ -244,7 +264,8 @@ void ConsoleEngine::setParam(uint32_t paramIndex, float value) noexcept {
 }
 
 void ConsoleEngine::setAudition(AuditionTarget target) noexcept {
-    auditionQueue_.push(target);
+    desiredAudition_.store(packAudition(target), std::memory_order_release);
+    auditionDirty_.store(true, std::memory_order_release);
 }
 
 AuditionTarget ConsoleEngine::audition() const noexcept {
@@ -283,8 +304,7 @@ void ConsoleEngine::setTransport(bool playing, int64_t seekFrame, bool doSeek, b
 
 void ConsoleEngine::reclaimRetired() {
     graphSlot_.reclaim();
-    sessionSlot_.reclaim();
-    patchSlot_.reclaim();
+    sessionPatchSlot_.reclaim();
 }
 
 TelemetryFrame ConsoleEngine::readTelemetry() const noexcept {
@@ -341,11 +361,9 @@ void ConsoleEngine::drainCommands(ConsoleGraph* graph, uint64_t activeGraphGen,
     // 2. Drain audition target updates and reconcile against active topology.
     {
         AuditionTarget nextTarget = currentAudition_;
-        bool hadUpdate = false;
-        AuditionTarget item{};
-        while (auditionQueue_.pop(item)) {
-            nextTarget = item;
-            hadUpdate = true;
+        const bool hadUpdate = auditionDirty_.exchange(false, std::memory_order_acq_rel);
+        if (hadUpdate) {
+            nextTarget = unpackAudition(desiredAudition_.load(std::memory_order_acquire));
         }
         if (graph != nullptr) {
             nextTarget = reconcileAudition(nextTarget, graph->spec);
@@ -506,11 +524,11 @@ void ConsoleEngine::readTracksSubBlock(const AudioSessionSnapshot* session, size
                 xfadeRemaining_ = fadeLen;
             }
             playheadFrame_ = loopIn_;
-        } else if (!validLoop && session->durationFrames > 0 &&
-                   playheadFrame_ >= session->durationFrames) {
+        } else if (!validLoop &&
+                   (session->durationFrames <= 0 || playheadFrame_ >= session->durationFrames)) {
             playingActive_ = false;
             requestedPlaying_ = false;
-            playheadFrame_ = session->durationFrames;
+            playheadFrame_ = std::max<int64_t>(0, session->durationFrames);
             break;
         }
 
@@ -605,11 +623,11 @@ void ConsoleEngine::readTracksSubBlock(const AudioSessionSnapshot* session, size
                 xfadeRemaining_ = fadeLen;
             }
             playheadFrame_ = loopIn_;
-        } else if (!validLoop && session->durationFrames > 0 &&
-                   playheadFrame_ >= session->durationFrames) {
+        } else if (!validLoop &&
+                   (session->durationFrames <= 0 || playheadFrame_ >= session->durationFrames)) {
             playingActive_ = false;
             requestedPlaying_ = false;
-            playheadFrame_ = session->durationFrames;
+            playheadFrame_ = std::max<int64_t>(0, session->durationFrames);
             break;
         }
     }
@@ -940,50 +958,113 @@ void ConsoleEngine::processSubBlock(ConsoleGraph& g, const AudioSessionSnapshot*
         float retPeakL = telemetry.returnL;
         float retPeakR = telemetry.returnR;
 
-        for (size_t k = 0; k < n; ++k) {
+        bool fxSettled = paramSettled(g, fxr.fxLevel) && paramSettled(g, fxr.retLevel) &&
+                         !st.fxMuteGain.active() && !st.fxAflGain.active() &&
+                         !st.retMuteGain.active() && !st.retAflGain.active() &&
+                         !st.retMainAssign.active();
+        for (size_t grp = 0; grp < groupCount && fxSettled; ++grp)
+            if (st.retSubAssign[grp].active())
+                fxSettled = false;
+        for (size_t a = 0; a < auxCount && fxSettled; ++a)
+            if (!paramSettled(g, fxr.retAux[a]))
+                fxSettled = false;
+
+        if (fxSettled) {
             const float fxGain =
-                st.fxMuteGain.next() * sendTaper(paramAt(g, fxr.fxLevel, sendUnity, 0));
-            const float fxS = g.fxBus[k] * fxGain;
-            g.fxOut[k] = fxS;
-            fxPeak = std::max(fxPeak, std::abs(fxS));
-
-            const float fxAfl = st.fxAflGain.next();
-            if (fxAfl > 0.0f) {
-                g.aflBusL[k] += fxS * fxAfl;
-                g.aflBusR[k] += fxS * fxAfl;
-            }
-
+                st.fxMuteGain.current() * sendTaper(paramSettledVal(g, fxr.fxLevel, sendUnity, n));
+            const float fxAfl = st.fxAflGain.current();
             const float retGain =
-                st.retMuteGain.next() * faderTaper(paramAt(g, fxr.retLevel, unity, 0));
-            const float rL = fxS * retGain;
-            const float rR = fxS * retGain;
-            g.retL[k] = rL;
-            g.retR[k] = rR;
-            retPeakL = std::max(retPeakL, std::abs(rL));
-            retPeakR = std::max(retPeakR, std::abs(rR));
+                st.retMuteGain.current() * faderTaper(paramSettledVal(g, fxr.retLevel, unity, n));
+            const float retAfl = st.retAflGain.current();
+            const float retMain = st.retMainAssign.current();
+            std::array<float, ConsoleGraph::maxGroups> retSubVal{};
+            for (size_t grp = 0; grp < groupCount; ++grp)
+                retSubVal[grp] = st.retSubAssign[grp].current();
+            std::array<float, ConsoleGraph::maxAux> retAuxVal{};
+            for (size_t a = 0; a < auxCount; ++a)
+                retAuxVal[a] = sendTaper(paramSettledVal(g, fxr.retAux[a], 0.0f, n));
 
-            const float retAfl = st.retAflGain.next();
-            if (retAfl > 0.0f) {
-                g.aflBusL[k] += rL * retAfl;
-                g.aflBusR[k] += rR * retAfl;
-            }
-
-            const float retMain = st.retMainAssign.next();
-            if (retMain > 0.0f) {
-                g.mainBusL[k] += rL * retMain;
-                g.mainBusR[k] += rR * retMain;
-            }
-            for (size_t grp = 0; grp < groupCount; ++grp) {
-                const float retSub = st.retSubAssign[grp].next();
-                if (retSub > 0.0f) {
-                    g.subBusL[grp][k] += rL * retSub;
-                    g.subBusR[grp][k] += rR * retSub;
+            for (size_t k = 0; k < n; ++k) {
+                const float fxS = g.fxBus[k] * fxGain;
+                g.fxOut[k] = fxS;
+                fxPeak = std::max(fxPeak, std::abs(fxS));
+                if (fxAfl > 0.0f) {
+                    g.aflBusL[k] += fxS * fxAfl;
+                    g.aflBusR[k] += fxS * fxAfl;
+                }
+                const float rL = fxS * retGain;
+                const float rR = rL;
+                g.retL[k] = rL;
+                g.retR[k] = rR;
+                const float absR = std::abs(rL);
+                retPeakL = std::max(retPeakL, absR);
+                retPeakR = std::max(retPeakR, absR);
+                if (retAfl > 0.0f) {
+                    g.aflBusL[k] += rL * retAfl;
+                    g.aflBusR[k] += rR * retAfl;
+                }
+                if (retMain > 0.0f) {
+                    g.mainBusL[k] += rL * retMain;
+                    g.mainBusR[k] += rR * retMain;
+                }
+                for (size_t grp = 0; grp < groupCount; ++grp) {
+                    if (retSubVal[grp] > 0.0f) {
+                        g.subBusL[grp][k] += rL * retSubVal[grp];
+                        g.subBusR[grp][k] += rR * retSubVal[grp];
+                    }
+                }
+                for (size_t a = 0; a < auxCount; ++a) {
+                    if (retAuxVal[a] > 0.0f) {
+                        g.auxBus[a][k] += rL * retAuxVal[a];
+                    }
                 }
             }
-            const float retMono = 0.5f * (rL + rR);
-            for (size_t a = 0; a < auxCount; ++a) {
-                const float send = sendTaper(paramAt(g, fxr.retAux[a], 0.0f, 0));
-                g.auxBus[a][k] += retMono * send;
+        } else {
+            for (size_t k = 0; k < n; ++k) {
+                const float fxGain =
+                    st.fxMuteGain.next() * sendTaper(paramAt(g, fxr.fxLevel, sendUnity, 0));
+                const float fxS = g.fxBus[k] * fxGain;
+                g.fxOut[k] = fxS;
+                fxPeak = std::max(fxPeak, std::abs(fxS));
+
+                const float fxAfl = st.fxAflGain.next();
+                if (fxAfl > 0.0f) {
+                    g.aflBusL[k] += fxS * fxAfl;
+                    g.aflBusR[k] += fxS * fxAfl;
+                }
+
+                const float retGain =
+                    st.retMuteGain.next() * faderTaper(paramAt(g, fxr.retLevel, unity, 0));
+                const float rL = fxS * retGain;
+                const float rR = fxS * retGain;
+                g.retL[k] = rL;
+                g.retR[k] = rR;
+                retPeakL = std::max(retPeakL, std::abs(rL));
+                retPeakR = std::max(retPeakR, std::abs(rR));
+
+                const float retAfl = st.retAflGain.next();
+                if (retAfl > 0.0f) {
+                    g.aflBusL[k] += rL * retAfl;
+                    g.aflBusR[k] += rR * retAfl;
+                }
+
+                const float retMain = st.retMainAssign.next();
+                if (retMain > 0.0f) {
+                    g.mainBusL[k] += rL * retMain;
+                    g.mainBusR[k] += rR * retMain;
+                }
+                for (size_t grp = 0; grp < groupCount; ++grp) {
+                    const float retSub = st.retSubAssign[grp].next();
+                    if (retSub > 0.0f) {
+                        g.subBusL[grp][k] += rL * retSub;
+                        g.subBusR[grp][k] += rR * retSub;
+                    }
+                }
+                const float retMono = 0.5f * (rL + rR);
+                for (size_t a = 0; a < auxCount; ++a) {
+                    const float send = sendTaper(paramAt(g, fxr.retAux[a], 0.0f, 0));
+                    g.auxBus[a][k] += retMono * send;
+                }
             }
         }
         telemetry.fxSig = fxPeak;
@@ -998,26 +1079,53 @@ void ConsoleEngine::processSubBlock(ConsoleGraph& g, const AudioSessionSnapshot*
         float peakL = telemetry.subL[grp];
         float peakR = telemetry.subR[grp];
 
-        for (size_t k = 0; k < n; ++k) {
-            const float muteLin = st.muteGain.next();
-            const float lGain = muteLin * faderTaper(paramAt(g, sbi.leftLevel, unity, 0));
-            const float rGain = muteLin * faderTaper(paramAt(g, sbi.rightLevel, unity, 0));
-            const float sL = g.subBusL[grp][k] * lGain;
-            const float sR = g.subBusR[grp][k] * rGain;
-            g.subOutL[grp][k] = sL;
-            g.subOutR[grp][k] = sR;
-            peakL = std::max(peakL, std::abs(sL));
-            peakR = std::max(peakR, std::abs(sR));
-
-            const float subAfl = st.aflGain.next();
-            if (subAfl > 0.0f) {
-                g.aflBusL[k] += sL * subAfl;
-                g.aflBusR[k] += sR * subAfl;
+        const bool subSettled = paramSettled(g, sbi.leftLevel) && paramSettled(g, sbi.rightLevel) &&
+                                !st.muteGain.active() && !st.aflGain.active() &&
+                                !st.mainAssign.active();
+        if (subSettled) {
+            const float muteLin = st.muteGain.current();
+            const float lGain = muteLin * faderTaper(paramSettledVal(g, sbi.leftLevel, unity, n));
+            const float rGain = muteLin * faderTaper(paramSettledVal(g, sbi.rightLevel, unity, n));
+            const float subAfl = st.aflGain.current();
+            const float subMain = st.mainAssign.current();
+            for (size_t k = 0; k < n; ++k) {
+                const float sL = g.subBusL[grp][k] * lGain;
+                const float sR = g.subBusR[grp][k] * rGain;
+                g.subOutL[grp][k] = sL;
+                g.subOutR[grp][k] = sR;
+                peakL = std::max(peakL, std::abs(sL));
+                peakR = std::max(peakR, std::abs(sR));
+                if (subAfl > 0.0f) {
+                    g.aflBusL[k] += sL * subAfl;
+                    g.aflBusR[k] += sR * subAfl;
+                }
+                if (subMain > 0.0f) {
+                    g.mainBusL[k] += sL * subMain;
+                    g.mainBusR[k] += sR * subMain;
+                }
             }
-            const float subMain = st.mainAssign.next();
-            if (subMain > 0.0f) {
-                g.mainBusL[k] += sL * subMain;
-                g.mainBusR[k] += sR * subMain;
+        } else {
+            for (size_t k = 0; k < n; ++k) {
+                const float muteLin = st.muteGain.next();
+                const float lGain = muteLin * faderTaper(paramAt(g, sbi.leftLevel, unity, 0));
+                const float rGain = muteLin * faderTaper(paramAt(g, sbi.rightLevel, unity, 0));
+                const float sL = g.subBusL[grp][k] * lGain;
+                const float sR = g.subBusR[grp][k] * rGain;
+                g.subOutL[grp][k] = sL;
+                g.subOutR[grp][k] = sR;
+                peakL = std::max(peakL, std::abs(sL));
+                peakR = std::max(peakR, std::abs(sR));
+
+                const float subAfl = st.aflGain.next();
+                if (subAfl > 0.0f) {
+                    g.aflBusL[k] += sL * subAfl;
+                    g.aflBusR[k] += sR * subAfl;
+                }
+                const float subMain = st.mainAssign.next();
+                if (subMain > 0.0f) {
+                    g.mainBusL[k] += sL * subMain;
+                    g.mainBusR[k] += sR * subMain;
+                }
             }
         }
         telemetry.subL[grp] = peakL;
@@ -1029,17 +1137,34 @@ void ConsoleEngine::processSubBlock(ConsoleGraph& g, const AudioSessionSnapshot*
         const auto& ai = g.auxes[a];
         auto& st = g.auxStates[a];
         float peak = telemetry.auxSig[a];
-        for (size_t k = 0; k < n; ++k) {
+        const bool auxSettled =
+            paramSettled(g, ai.level) && !st.muteGain.active() && !st.aflGain.active();
+        if (auxSettled) {
             const float auxGain =
-                st.muteGain.next() * sendTaper(paramAt(g, ai.level, sendUnity, 0));
-            const float val = g.auxBus[a][k] * auxGain;
-            g.auxOut[a][k] = val;
-            peak = std::max(peak, std::abs(val));
+                st.muteGain.current() * sendTaper(paramSettledVal(g, ai.level, sendUnity, n));
+            const float afl = st.aflGain.current();
+            for (size_t k = 0; k < n; ++k) {
+                const float val = g.auxBus[a][k] * auxGain;
+                g.auxOut[a][k] = val;
+                peak = std::max(peak, std::abs(val));
+                if (afl > 0.0f) {
+                    g.aflBusL[k] += val * afl;
+                    g.aflBusR[k] += val * afl;
+                }
+            }
+        } else {
+            for (size_t k = 0; k < n; ++k) {
+                const float auxGain =
+                    st.muteGain.next() * sendTaper(paramAt(g, ai.level, sendUnity, 0));
+                const float val = g.auxBus[a][k] * auxGain;
+                g.auxOut[a][k] = val;
+                peak = std::max(peak, std::abs(val));
 
-            const float afl = st.aflGain.next();
-            if (afl > 0.0f) {
-                g.aflBusL[k] += val * afl;
-                g.aflBusR[k] += val * afl;
+                const float afl = st.aflGain.next();
+                if (afl > 0.0f) {
+                    g.aflBusL[k] += val * afl;
+                    g.aflBusR[k] += val * afl;
+                }
             }
         }
         telemetry.auxSig[a] = peak;
@@ -1058,70 +1183,135 @@ void ConsoleEngine::processSubBlock(ConsoleGraph& g, const AudioSessionSnapshot*
         float phonesPkL = telemetry.phonesL;
         float phonesPkR = telemetry.phonesR;
 
-        for (size_t k = 0; k < n; ++k) {
+        const bool masterSettled =
+            paramSettled(g, m.mainLevel) && paramSettled(g, m.room) && paramSettled(g, m.phones) &&
+            !st.mainMuteGain.active() && !st.mainAflGain.active() && !st.aflMonitorMix.active() &&
+            !st.pflMonitorMix.active() && !st.roomMonoMix.active() && !st.roomDimGain.active() &&
+            !st.roomMuteGain.active() && !st.phonesMonoMix.active() && !auditionFade_.active() &&
+            (outputGain_.current() == outputGain_.target());
+
+        if (masterSettled) {
             const float mainGain =
-                st.mainMuteGain.next() * faderTaper(paramAt(g, m.mainLevel, unity, 0));
-            const float mL = g.mainBusL[k] * mainGain;
-            const float mR = g.mainBusR[k] * mainGain;
-            g.mainOutL[k] = mL;
-            g.mainOutR[k] = mR;
-            mainPkL = std::max(mainPkL, std::abs(mL));
-            mainPkR = std::max(mainPkR, std::abs(mR));
+                st.mainMuteGain.current() * faderTaper(paramSettledVal(g, m.mainLevel, unity, n));
+            const float mainAfl = st.mainAflGain.current();
+            const float aflMix = st.aflMonitorMix.current();
+            const float pflMix = st.pflMonitorMix.current();
+            const float rMono = st.roomMonoMix.current();
+            const float rGain = monTaper(paramSettledVal(g, m.room, 0.48f, n)) *
+                                st.roomDimGain.current() * st.roomMuteGain.current();
+            const float pMono = st.phonesMonoMix.current();
+            const float pGain = monTaper(paramSettledVal(g, m.phones, 0.4f, n));
+            const float trim = outputGain_.target();
 
-            const float mainAfl = st.mainAflGain.next();
-            if (mainAfl > 0.0f) {
-                g.aflBusL[k] += mL * mainAfl;
-                g.aflBusR[k] += mR * mainAfl;
+            for (size_t k = 0; k < n; ++k) {
+                const float mL = g.mainBusL[k] * mainGain;
+                const float mR = g.mainBusR[k] * mainGain;
+                g.mainOutL[k] = mL;
+                g.mainOutR[k] = mR;
+                mainPkL = std::max(mainPkL, std::abs(mL));
+                mainPkR = std::max(mainPkR, std::abs(mR));
+
+                if (mainAfl > 0.0f) {
+                    g.aflBusL[k] += mL * mainAfl;
+                    g.aflBusR[k] += mR * mainAfl;
+                }
+
+                const float underL = mL + aflMix * (g.aflBusL[k] - mL);
+                const float underR = mR + aflMix * (g.aflBusR[k] - mR);
+                const float monL = underL + pflMix * (g.pflBusL[k] - underL);
+                const float monR = underR + pflMix * (g.pflBusR[k] - underR);
+                g.monL[k] = monL;
+                g.monR[k] = monR;
+                monPkL = std::max(monPkL, std::abs(monL));
+                monPkR = std::max(monPkR, std::abs(monR));
+
+                const float monMid = 0.5f * (monL + monR);
+                const float rL = (monL + rMono * (monMid - monL)) * rGain;
+                const float rR = (monR + rMono * (monMid - monR)) * rGain;
+                g.roomL[k] = rL;
+                g.roomR[k] = rR;
+                roomPkL = std::max(roomPkL, std::abs(rL));
+                roomPkR = std::max(roomPkR, std::abs(rR));
+
+                const float pL = (monL + pMono * (monMid - monL)) * pGain;
+                const float pR = (monR + pMono * (monMid - monR)) * pGain;
+                g.phonesL[k] = pL;
+                g.phonesR[k] = pR;
+                phonesPkL = std::max(phonesPkL, std::abs(pL));
+                phonesPkR = std::max(phonesPkR, std::abs(pR));
+
+                float audL = 0.0f;
+                float audR = 0.0f;
+                selectAuditionSample(currentAudition_, g, k, audL, audR);
+                outL[k] = audL * trim;
+                outR[k] = audR * trim;
             }
+        } else {
+            for (size_t k = 0; k < n; ++k) {
+                const float mainGain =
+                    st.mainMuteGain.next() * faderTaper(paramAt(g, m.mainLevel, unity, 0));
+                const float mL = g.mainBusL[k] * mainGain;
+                const float mR = g.mainBusR[k] * mainGain;
+                g.mainOutL[k] = mL;
+                g.mainOutR[k] = mR;
+                mainPkL = std::max(mainPkL, std::abs(mL));
+                mainPkR = std::max(mainPkR, std::abs(mR));
 
-            const float aflMix = st.aflMonitorMix.next();
-            const float pflMix = st.pflMonitorMix.next();
-            const float underL = mL + aflMix * (g.aflBusL[k] - mL);
-            const float underR = mR + aflMix * (g.aflBusR[k] - mR);
-            const float monL = underL + pflMix * (g.pflBusL[k] - underL);
-            const float monR = underR + pflMix * (g.pflBusR[k] - underR);
-            g.monL[k] = monL;
-            g.monR[k] = monR;
-            monPkL = std::max(monPkL, std::abs(monL));
-            monPkR = std::max(monPkR, std::abs(monR));
+                const float mainAfl = st.mainAflGain.next();
+                if (mainAfl > 0.0f) {
+                    g.aflBusL[k] += mL * mainAfl;
+                    g.aflBusR[k] += mR * mainAfl;
+                }
 
-            const float monMid = 0.5f * (monL + monR);
-            const float rMono = st.roomMonoMix.next();
-            const float rGain = monTaper(paramAt(g, m.room, 0.48f, 0)) *
-                                st.roomDimGain.next() * st.roomMuteGain.next();
-            const float rL = (monL + rMono * (monMid - monL)) * rGain;
-            const float rR = (monR + rMono * (monMid - monR)) * rGain;
-            g.roomL[k] = rL;
-            g.roomR[k] = rR;
-            roomPkL = std::max(roomPkL, std::abs(rL));
-            roomPkR = std::max(roomPkR, std::abs(rR));
+                const float aflMix = st.aflMonitorMix.next();
+                const float pflMix = st.pflMonitorMix.next();
+                const float underL = mL + aflMix * (g.aflBusL[k] - mL);
+                const float underR = mR + aflMix * (g.aflBusR[k] - mR);
+                const float monL = underL + pflMix * (g.pflBusL[k] - underL);
+                const float monR = underR + pflMix * (g.pflBusR[k] - underR);
+                g.monL[k] = monL;
+                g.monR[k] = monR;
+                monPkL = std::max(monPkL, std::abs(monL));
+                monPkR = std::max(monPkR, std::abs(monR));
 
-            const float pMono = st.phonesMonoMix.next();
-            const float pGain = monTaper(paramAt(g, m.phones, 0.4f, 0));
-            const float pL = (monL + pMono * (monMid - monL)) * pGain;
-            const float pR = (monR + pMono * (monMid - monR)) * pGain;
-            g.phonesL[k] = pL;
-            g.phonesR[k] = pR;
-            phonesPkL = std::max(phonesPkL, std::abs(pL));
-            phonesPkR = std::max(phonesPkR, std::abs(pR));
+                const float monMid = 0.5f * (monL + monR);
+                const float rMono = st.roomMonoMix.next();
+                const float rGain = monTaper(paramAt(g, m.room, 0.48f, 0)) *
+                                    st.roomDimGain.next() * st.roomMuteGain.next();
+                const float rL = (monL + rMono * (monMid - monL)) * rGain;
+                const float rR = (monR + rMono * (monMid - monR)) * rGain;
+                g.roomL[k] = rL;
+                g.roomR[k] = rR;
+                roomPkL = std::max(roomPkL, std::abs(rL));
+                roomPkR = std::max(roomPkR, std::abs(rR));
 
-            float audL = 0.0f;
-            float audR = 0.0f;
-            selectAuditionSample(currentAudition_, g, k, audL, audR);
-            if (auditionFade_.active()) {
-                float prevL = 0.0f;
-                float prevR = 0.0f;
-                selectAuditionSample(prevAudition_, g, k, prevL, prevR);
-                const float t = auditionFade_.next();
-                audL = prevL + t * (audL - prevL);
-                audR = prevR + t * (audR - prevR);
+                const float pMono = st.phonesMonoMix.next();
+                const float pGain = monTaper(paramAt(g, m.phones, 0.4f, 0));
+                const float pL = (monL + pMono * (monMid - monL)) * pGain;
+                const float pR = (monR + pMono * (monMid - monR)) * pGain;
+                g.phonesL[k] = pL;
+                g.phonesR[k] = pR;
+                phonesPkL = std::max(phonesPkL, std::abs(pL));
+                phonesPkR = std::max(phonesPkR, std::abs(pR));
+
+                float audL = 0.0f;
+                float audR = 0.0f;
+                selectAuditionSample(currentAudition_, g, k, audL, audR);
+                if (auditionFade_.active()) {
+                    float prevL = 0.0f;
+                    float prevR = 0.0f;
+                    selectAuditionSample(prevAudition_, g, k, prevL, prevR);
+                    const float t = auditionFade_.next();
+                    audL = prevL + t * (audL - prevL);
+                    audR = prevR + t * (audR - prevR);
+                }
+
+                const float trim = (outputGain_.current() == outputGain_.target())
+                                       ? outputGain_.target()
+                                       : outputGain_.next();
+                outL[k] = audL * trim;
+                outR[k] = audR * trim;
             }
-
-            const float trim = (outputGain_.current() == outputGain_.target())
-                                   ? (outputGain_.skip(1), outputGain_.target())
-                                   : outputGain_.next();
-            outL[k] = audL * trim;
-            outR[k] = audR * trim;
         }
 
         telemetry.mainL = mainPkL;
@@ -1173,13 +1363,13 @@ void ConsoleEngine::process(float* outL, float* outR, size_t frames) noexcept {
     DenormalGuard denormalGuard;
 
     const auto* graphEntry = graphSlot_.acquireForAudio();
-    const auto* sessionEntry = sessionSlot_.acquireForAudio();
-    const auto* patchEntry = patchSlot_.acquireForAudio();
+    const auto* spEntry = sessionPatchSlot_.acquireForAudio();
 
     ConsoleGraph* graph = graphEntry ? graphEntry->raw : nullptr;
     const uint64_t activeGraphGen = graphEntry ? graphEntry->gen : 0;
-    const AudioSessionSnapshot* session = sessionEntry ? sessionEntry->raw : nullptr;
-    const PatchSnapshot* patch = patchEntry ? patchEntry->raw : nullptr;
+    const SessionPatchSnapshot* spSnap = spEntry ? spEntry->raw : nullptr;
+    const AudioSessionSnapshot* session = spSnap ? spSnap->session.get() : nullptr;
+    const PatchSnapshot* patch = spSnap ? spSnap->patch.get() : nullptr;
 
     drainCommands(graph, activeGraphGen, session);
 
@@ -1187,8 +1377,7 @@ void ConsoleEngine::process(float* outL, float* outR, size_t frames) noexcept {
         std::fill_n(outL, frames, 0.0f);
         std::fill_n(outR, frames, 0.0f);
         graphSlot_.releaseFromAudio(graphEntry);
-        sessionSlot_.releaseFromAudio(sessionEntry);
-        patchSlot_.releaseFromAudio(patchEntry);
+        sessionPatchSlot_.releaseFromAudio(spEntry);
         return;
     }
 
@@ -1209,8 +1398,7 @@ void ConsoleEngine::process(float* outL, float* outR, size_t frames) noexcept {
     publishTelemetry(telemetry);
 
     graphSlot_.releaseFromAudio(graphEntry);
-    sessionSlot_.releaseFromAudio(sessionEntry);
-    patchSlot_.releaseFromAudio(patchEntry);
+    sessionPatchSlot_.releaseFromAudio(spEntry);
 }
 
 } // namespace lab::dsp

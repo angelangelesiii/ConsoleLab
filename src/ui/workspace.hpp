@@ -138,6 +138,7 @@ struct Shell {
 };
 struct ImportResult {
     std::vector<Track> tracks;
+    uint64_t generation = 0;
     double dropSeconds = 0.0;
     int targetTrack = -1;
     int failed = 0;
@@ -185,9 +186,12 @@ struct Tracks : visage::ApplicationWindow {
     bool fileDragActive = false;
     float fileDragX = 0.f, fileDragY = 0.f;
     int fileDragCount = 0;
+    int fileDragSupported = 0;
     std::function<std::vector<fs::path>(void*)> fileDialogFn;
     std::future<ImportResult> job;
+    uint64_t importGen = 0;
     string status;
+    void cancelImport();
     std::vector<size_t> selectedTrackIndices() const;
     std::vector<TrackId> selectedTrackIds() const;
     void openSourcePropertiesForSelected(visage::Point pos);

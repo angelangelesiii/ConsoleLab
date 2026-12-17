@@ -143,9 +143,12 @@ class ConsoleEngine {
     ConsoleEngine& operator=(const ConsoleEngine&) = delete;
 
     void prepare(std::shared_ptr<ConsoleGraph> graph, double sampleRate, size_t maxBlockSize);
+    bool isPrepared() const noexcept { return prepared_.load(std::memory_order_acquire); }
     void swapGraph(std::shared_ptr<ConsoleGraph> nextGraph);
     void setSessionSnapshot(std::shared_ptr<const AudioSessionSnapshot> snap);
     void setPatchSnapshot(std::shared_ptr<const PatchSnapshot> snap);
+    void setSessionAndPatch(std::shared_ptr<const AudioSessionSnapshot> session,
+                            std::shared_ptr<const PatchSnapshot> patch);
 
     void setParam(uint32_t paramIndex, float value) noexcept;
     void setAudition(AuditionTarget target) noexcept;
@@ -187,18 +190,27 @@ class ConsoleEngine {
                          TelemetryFrame& telemetry) noexcept;
     void publishTelemetry(const TelemetryFrame& frame) noexcept;
 
+    struct SessionPatchSnapshot {
+        std::shared_ptr<const AudioSessionSnapshot> session;
+        std::shared_ptr<const PatchSnapshot> patch;
+    };
+
     double sampleRate_ = 48000.0;
     size_t maxBlockSize_ = 256;
     size_t fadeSamples_ = 240;
+    std::atomic<bool> prepared_{false};
 
     detail::SnapshotSlot<ConsoleGraph> graphSlot_;
-    detail::SnapshotSlot<const AudioSessionSnapshot> sessionSlot_;
-    detail::SnapshotSlot<const PatchSnapshot> patchSlot_;
+    detail::SnapshotSlot<const SessionPatchSnapshot> sessionPatchSlot_;
+    std::mutex uiSnapshotMutex_;
+    std::shared_ptr<const AudioSessionSnapshot> uiSession_;
+    std::shared_ptr<const PatchSnapshot> uiPatch_;
     std::atomic<uint64_t> uiGraphGen_{0};
 
     SpscQueue<ParamCmd, 4096> paramQueue_;
     SpscQueue<TransportCmd, 64> transportQueue_;
-    SpscQueue<AuditionTarget, 64> auditionQueue_;
+    std::atomic<uint32_t> desiredAudition_{0};
+    std::atomic<bool> auditionDirty_{false};
     bool hasPendingParam_ = false;
     ParamCmd pendingParam_{};
 

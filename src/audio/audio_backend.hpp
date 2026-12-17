@@ -71,6 +71,8 @@ class AudioBackend {
     virtual void resetXruns() = 0;
     virtual bool supportsControlPanel() const { return false; }
     virtual bool openControlPanel(void* /*parentHwnd*/ = nullptr) { return false; }
+    virtual bool consumeResetRequest() { return false; }
+    virtual void setOwnerWindow(void* /*hwnd*/) {}
 };
 
 class MiniaudioBackend final : public AudioBackend {
@@ -118,6 +120,8 @@ class MultiDriverBackend final : public AudioBackend {
     void resetXruns() override;
     bool supportsControlPanel() const override;
     bool openControlPanel(void* parentHwnd = nullptr) override;
+    bool consumeResetRequest() override;
+    void setOwnerWindow(void* hwnd) override;
 
   private:
     AudioBackend* active() const;

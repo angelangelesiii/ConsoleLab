@@ -25,6 +25,9 @@ class LinearRamp {
     }
 
     void setTarget(float target, double sampleRate, float timeMs) noexcept {
+        if (!std::isfinite(target)) {
+            target = 0.0f;
+        }
         if (target == target_ && current_ == target_) {
             return;
         }

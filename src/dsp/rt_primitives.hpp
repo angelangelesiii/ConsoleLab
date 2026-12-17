@@ -61,11 +61,9 @@ class SpscQueue {
 
   private:
     static constexpr size_t kCacheLineBytes = 64;
-    struct CacheLineIndex {
+    struct alignas(kCacheLineBytes) CacheLineIndex {
         std::atomic<size_t> value{0};
-        unsigned char pad[kCacheLineBytes > sizeof(std::atomic<size_t>)
-                              ? kCacheLineBytes - sizeof(std::atomic<size_t>)
-                              : 1]{};
+        char pad_[kCacheLineBytes - sizeof(std::atomic<size_t>)]{};
     };
 
     CacheLineIndex write_;

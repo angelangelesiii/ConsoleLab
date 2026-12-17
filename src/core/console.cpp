@@ -235,9 +235,12 @@ void restore(Values& fresh, const Values& old) {
 void Camera::frame(Rect r, float width, float height) {
     x = r.x + r.w / 2;
     y = r.y + r.h / 2;
-    z = std::min(width / r.w, height / r.h);
+    if (r.w > 0.f && r.h > 0.f && width > 0.f && height > 0.f)
+        z = std::min(width / r.w, height / r.h);
 }
 void Camera::zoom(float dx, float dy, float factor) {
+    if (!std::isfinite(factor) || factor <= 0.f || z <= 0.f)
+        return;
     float old = z;
     z = std::clamp(z * factor, .15f, 17.f);
     x += dx * (1 / old - 1 / z);
@@ -254,13 +257,19 @@ float approach(float brightness, float target, float elapsedMs, float riseMs, fl
     // Traverse 90 percent of the remaining optical change in the specified time.
     if (brightness == target)
         return target;
-    float delta = (brightness - target) *
-                  std::exp(-2.302585f * elapsedMs / (target > brightness ? riseMs : fallMs));
+    if (!std::isfinite(elapsedMs) || elapsedMs <= 0.f)
+        return brightness;
+    const float tau = target > brightness ? riseMs : fallMs;
+    if (!std::isfinite(tau) || tau <= 0.f)
+        return target;
+    float delta = (brightness - target) * std::exp(-2.302585f * elapsedMs / tau);
     return std::abs(delta) < .002f ? target : target + delta;
 }
 float Spec::frequency(float v) const {
-    float x = clamp(v) * 4;
-    int i = std::min(int(x), 3);
+    if (midHz.size() < 5)
+        return midHz.empty() ? 1000.f : float(midHz.front());
+    float x = (std::isfinite(v) ? clamp(v) : 0.f) * 4.f;
+    int i = std::clamp(int(x), 0, 3);
     return midHz[i] * std::pow(float(midHz[i + 1]) / midHz[i], x - i);
 }
 string frequencyLabel(float hz) {
@@ -286,9 +295,12 @@ string readout(const Item& it, float v, const Spec& spec, const Values& state) {
     };
     const string& id = it.id;
     if (id == "fx.select")
-        return spec.effects[spec.program(v)].name;
-    if (id == "fx.value")
-        return spec.parameter(state.at("fx.select"), v);
+        return spec.effects.empty() ? string{} : spec.effects[spec.program(v)].name;
+    if (id == "fx.value") {
+        auto itSel = state.find("fx.select");
+        return spec.effects.empty() ? string{}
+                                    : spec.parameter(itSel == state.end() ? 0.f : itSel->second, v);
+    }
     if (id.ends_with(".pad"))
         return v ? padLegend() : "OFF";
     if (id == "room.dim")
@@ -346,9 +358,6 @@ AuditionTarget auditionFromSocket(const string& socketId, bool singleLeg) {
     return {m->bus, (m->stereoPair && singleLeg) ? m->leg : AuditionLegs::Stereo};
 }
 AuditionTarget reconcileAudition(AuditionTarget target, const Spec& spec) {
-    auto hasGroup = [&](const char* g) {
-        return std::find(spec.groups.begin(), spec.groups.end(), g) != spec.groups.end();
-    };
     switch (target.bus) {
     case AuditionBus::None:
         return {AuditionBus::None, AuditionLegs::Stereo};
@@ -359,9 +368,11 @@ AuditionTarget reconcileAudition(AuditionTarget target, const Spec& spec) {
     case AuditionBus::Fx:
         return {target.bus, AuditionLegs::Stereo};
     case AuditionBus::SubA:
-        return hasGroup("A") ? target : AuditionTarget{AuditionBus::Main, AuditionLegs::Stereo};
+        return spec.groups.size() >= 1 ? target
+                                       : AuditionTarget{AuditionBus::Main, AuditionLegs::Stereo};
     case AuditionBus::SubB:
-        return hasGroup("B") ? target : AuditionTarget{AuditionBus::Main, AuditionLegs::Stereo};
+        return spec.groups.size() >= 2 ? target
+                                       : AuditionTarget{AuditionBus::Main, AuditionLegs::Stereo};
     case AuditionBus::Aux1:
     case AuditionBus::Aux2:
     case AuditionBus::Aux3:

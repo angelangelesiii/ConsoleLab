@@ -110,39 +110,42 @@ void AudioEngine::publishSessionAndPatch(
             if (!clip.audio) {
                 continue;
             }
-            auto srcAudio = std::static_pointer_cast<const DecodedAudio>(clip.audio);
+            const auto& srcAudio = clip.audio;
             hasDecodedClip = true;
 
-            auto& entry = resampleCache_[srcAudio.get()];
-            if (entry.sourceToken.lock().get() != srcAudio.get()) {
-                entry.sourceToken = srcAudio;
-                entry.byRate.clear();
-            }
-            entry.byRate[srcAudio->targetSampleRate] = srcAudio;
-
             std::shared_ptr<const DecodedAudio> reader;
-            if (const auto rateIt = entry.byRate.find(activeSampleRate_);
-                rateIt != entry.byRate.end()) {
-                reader = rateIt->second;
-            } else if (missingOut != nullptr) {
-                const bool alreadyQueued = std::any_of(
-                    missingOut->begin(), missingOut->end(),
-                    [&](const auto& item) { return item.first == srcAudio.get(); });
-                if (!alreadyQueued) {
-                    missingOut->emplace_back(srcAudio.get(), srcAudio);
+            if (srcAudio->targetSampleRate == activeSampleRate_) {
+                reader = srcAudio;
+            } else {
+                auto& entry = resampleCache_[srcAudio.get()];
+                if (entry.sourceToken.lock().get() != srcAudio.get()) {
+                    entry.sourceToken = srcAudio;
+                    entry.byRate.clear();
                 }
-            } else if (allowSyncResample) {
-                try {
-                    auto resampled = resampleDecodedAudio(*srcAudio, activeSampleRate_);
-                    entry.byRate[activeSampleRate_] = resampled;
-                    reader = std::move(resampled);
-                } catch (const std::exception& e) {
-                    const std::string warn =
-                        std::string("Audio resample failed: ") + e.what();
-                    if (fallbackWarning_.empty()) {
-                        fallbackWarning_ = warn;
-                    } else if (fallbackWarning_.find(warn) == std::string::npos) {
-                        fallbackWarning_ += "; " + warn;
+
+                if (const auto rateIt = entry.byRate.find(activeSampleRate_);
+                    rateIt != entry.byRate.end()) {
+                    reader = rateIt->second;
+                } else if (missingOut != nullptr) {
+                    const bool alreadyQueued = std::any_of(
+                        missingOut->begin(), missingOut->end(),
+                        [&](const auto& item) { return item.first == srcAudio.get(); });
+                    if (!alreadyQueued) {
+                        missingOut->emplace_back(srcAudio.get(), srcAudio);
+                    }
+                } else if (allowSyncResample) {
+                    try {
+                        auto resampled = resampleDecodedAudio(*srcAudio, activeSampleRate_);
+                        entry.byRate[activeSampleRate_] = resampled;
+                        reader = std::move(resampled);
+                    } catch (const std::exception& e) {
+                        const std::string warn =
+                            std::string("Audio resample failed: ") + e.what();
+                        if (fallbackWarning_.empty()) {
+                            fallbackWarning_ = warn;
+                        } else if (fallbackWarning_.find(warn) == std::string::npos) {
+                            fallbackWarning_ += "; " + warn;
+                        }
                     }
                 }
             }
@@ -171,7 +174,7 @@ void AudioEngine::publishSessionAndPatch(
         }
     }
 
-    const int64_t sessionDurFrames = secondsToFrames(lastSession_.duration(), activeSampleRate_);
+    const int64_t sessionDurFrames = secondsToFrames(lastSession_.durationSec, activeSampleRate_);
     sessionSnap->durationFrames = std::max(maxClipEndFrame, sessionDurFrames);
 
     auto patchSnap = std::make_shared<dsp::PatchSnapshot>();
@@ -217,8 +220,7 @@ void AudioEngine::publishSessionAndPatch(
         }
     }
 
-    engine_.setSessionSnapshot(std::move(sessionSnap));
-    engine_.setPatchSnapshot(std::move(patchSnap));
+    engine_.setSessionAndPatch(std::move(sessionSnap), std::move(patchSnap));
 }
 
 void AudioEngine::kickOffAsyncResample(
@@ -345,7 +347,10 @@ bool AudioEngine::reconfigureAudio(const AudioSettingsConfig& config) {
     const unsigned newBufferSize =
         (st.bufferSize > 0) ? st.bufferSize : (config.bufferSize > 0 ? config.bufferSize : 256u);
 
-    if (newSampleRate != prevSampleRate) {
+    setOutputGainDb(config.outputGainDb);
+    setLimiterEnabled(config.limiterEnabled);
+
+    if (newSampleRate != prevSampleRate || !engine_.isPrepared()) {
         activeSampleRate_ = newSampleRate;
         activeBufferSize_ = newBufferSize;
 
@@ -390,6 +395,14 @@ std::vector<std::string> AudioEngine::availableDrivers() const {
 
 bool AudioEngine::openControlPanel(void* parentHwnd) {
     return backend_->openControlPanel(parentHwnd);
+}
+
+void AudioEngine::setOwnerWindow(void* hwnd) {
+    backend_->setOwnerWindow(hwnd);
+}
+
+bool AudioEngine::consumeBackendResetRequest() {
+    return backend_->consumeResetRequest();
 }
 
 void AudioEngine::setTestTone(bool on) {
@@ -455,18 +468,54 @@ void AudioEngine::syncAllControls(const Values& values) {
 }
 
 void AudioEngine::syncSessionAndPatch(const Session& session, const SourceRegistry& registry,
-                                      const PatchBay& patchBay, const Layout& layout) {
+                                      const PatchBay& patchBay, const Layout& layout,
+                                      bool allowSyncResample) {
     engine_.reclaimRetired();
-    joinResampleJob(true);
-    ++resampleJobGen_;
+    if (allowSyncResample) {
+        joinResampleJob(true);
+        ++resampleJobGen_;
+    }
 
-    lastSession_ = session;
+    // Copy only lightweight audio references (never deep-copy waveform Envelope vectors).
+    CachedSession cached;
+    cached.durationSec = session.duration();
+    cached.tracks.reserve(session.tracks.size());
+    for (const auto& track : session.tracks) {
+        CachedTrack ct;
+        ct.id = track.id;
+        ct.gain = track.gain;
+        ct.on = track.on;
+        ct.channels = track.channels;
+        ct.clips.reserve(track.clips.size());
+        for (const auto& clip : track.clips) {
+            if (!clip.audio) {
+                continue;
+            }
+            ct.clips.push_back(CachedClip{
+                clip.start,
+                clip.length,
+                clip.sourceOffset,
+                std::static_pointer_cast<const DecodedAudio>(clip.audio),
+            });
+        }
+        cached.tracks.push_back(std::move(ct));
+    }
+
+    lastSession_ = std::move(cached);
     lastRegistry_ = registry;
     lastPatchBay_ = patchBay;
     lastPatchLayout_ = layout;
     hasSession_ = true;
 
-    publishSessionAndPatch(lastPatchLayout_, nullptr);
+    if (allowSyncResample) {
+        publishSessionAndPatch(lastPatchLayout_, nullptr, true);
+    } else {
+        std::vector<std::pair<const DecodedAudio*, std::shared_ptr<const DecodedAudio>>> missing;
+        publishSessionAndPatch(lastPatchLayout_, &missing, false);
+        if (!missing.empty() && !resampleFuture_.valid()) {
+            kickOffAsyncResample(std::move(missing));
+        }
+    }
 }
 
 void AudioEngine::sendTransport(bool playing, double seekSeconds, bool doSeek, bool looping,

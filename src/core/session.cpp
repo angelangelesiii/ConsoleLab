@@ -286,6 +286,12 @@ bool Session::trimClipRight(size_t trackIdx, size_t clipIdx, double newEnd) {
     if (std::abs(newLen - clip.length) < 1e-9)
         return false;
     clip.length = newLen;
+    const double end = duration();
+    if (end > 0.0) {
+        cursor = std::min(cursor, end);
+        if (loopOut > end || loopIn >= end)
+            setLoop(std::min(loopIn, end), std::min(loopOut, end));
+    }
     return true;
 }
 bool Session::duplicateClip(size_t trackIdx, size_t clipIdx) {
@@ -313,8 +319,8 @@ bool Session::deleteClip(size_t trackIdx, size_t clipIdx) {
         playing = paused = false;
     } else {
         cursor = std::min(cursor, end);
-        loopIn = std::min(loopIn, end);
-        loopOut = std::min(loopOut, end);
+        if (loopOut > end || loopIn >= end)
+            setLoop(std::min(loopIn, end), std::min(loopOut, end));
     }
     return true;
 }
@@ -494,7 +500,7 @@ Track scanWave(std::istream& in, uint64_t fileBytes, string name) {
         unsigned bytes = std::min(block, size - pos);
         in.read(reinterpret_cast<char*>(buf.data()), bytes);
         for (unsigned j = 0; j < bytes; j += stride) {
-            size_t index = uint64_t(pos + j) * count / size;
+            size_t index = (uint64_t(pos) + uint64_t(j)) * count / size;
             for (unsigned k = 0; k < stride; k += bits / 8) {
                 unsigned raw = le(buf.data() + j + k, bits / 8);
                 float x = encoding == 3 ? std::bit_cast<float>(raw)

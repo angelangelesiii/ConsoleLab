@@ -2,6 +2,11 @@
 #include "platform/platform.hpp"
 #include <cstdio>
 #include <string>
+#include <sys/wait.h>
+#include <unistd.h>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
 
 namespace lab::platform {
 
@@ -10,11 +15,17 @@ ComStaGuard::~ComStaGuard() = default;
 
 namespace {
 
-std::vector<std::filesystem::path> runPickerCommand(const char* cmd, char delim) {
-    std::vector<std::filesystem::path> out;
+struct PickerRun {
+    std::vector<std::filesystem::path> files;
+    bool commandMissing = false;
+};
+
+PickerRun runPickerCommand(const char* cmd, char delim) {
+    PickerRun result;
     FILE* pipe = popen(cmd, "r");
     if (!pipe) {
-        return out;
+        result.commandMissing = true;
+        return result;
     }
     std::string buf;
     char chunk[512];
@@ -23,7 +34,10 @@ std::vector<std::filesystem::path> runPickerCommand(const char* cmd, char delim)
     }
     const int rc = pclose(pipe);
     if (rc != 0) {
-        return {};
+        if (WIFEXITED(rc) && WEXITSTATUS(rc) == 127) {
+            result.commandMissing = true;
+        }
+        return result;
     }
     size_t start = 0;
     while (start < buf.size()) {
@@ -36,11 +50,11 @@ std::vector<std::filesystem::path> runPickerCommand(const char* cmd, char delim)
             item.pop_back();
         }
         if (!item.empty()) {
-            out.emplace_back(std::move(item));
+            result.files.emplace_back(std::move(item));
         }
         start = end + 1;
     }
-    return out;
+    return result;
 }
 
 } // namespace
@@ -48,28 +62,54 @@ std::vector<std::filesystem::path> runPickerCommand(const char* cmd, char delim)
 std::vector<std::filesystem::path> openAudioFilesDialog(void* /*ownerWindow*/) {
 #if defined(__APPLE__)
     return runPickerCommand(
-        "osascript -e 'set fs to choose file with prompt \"Import Audio Files\" "
-        "of type {\"wav\",\"flac\",\"mp3\"} with multiple selections allowed' "
-        "-e 'set out to \"\"' "
-        "-e 'repeat with f in fs' "
-        "-e 'set out to out & POSIX path of f & linefeed' "
-        "-e 'end repeat' "
-        "-e 'return out' 2>/dev/null",
-        '\n');
+               "osascript -e 'set fs to choose file with prompt \"Import Audio Files\" "
+               "of type {\"wav\",\"flac\",\"mp3\"} with multiple selections allowed' "
+               "-e 'set out to \"\"' "
+               "-e 'repeat with f in fs' "
+               "-e 'set out to out & POSIX path of f & linefeed' "
+               "-e 'end repeat' "
+               "-e 'return out' 2>/dev/null",
+               '\n')
+        .files;
 #else
-    auto files = runPickerCommand(
+    auto zenity = runPickerCommand(
         "zenity --file-selection --multiple --separator='\n' "
         "--title='Import Audio Files' "
         "--file-filter='Audio Files | *.wav *.flac *.mp3 *.WAV *.FLAC *.MP3' 2>/dev/null",
         '\n');
-    if (!files.empty()) {
-        return files;
+    if (!zenity.commandMissing) {
+        return zenity.files;
     }
     return runPickerCommand(
-        "kdialog --getopenfilename --multiple --separate-output . "
-        "'Audio Files (*.wav *.flac *.mp3)' 2>/dev/null",
-        '\n');
+               "kdialog --getopenfilename --multiple --separate-output . "
+               "'Audio Files (*.wav *.flac *.mp3)' 2>/dev/null",
+               '\n')
+        .files;
 #endif
+}
+
+std::filesystem::path executableDirectory(const char* argv0) {
+#if defined(__APPLE__)
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    if (size > 0) {
+        std::string buf(size, '\0');
+        if (_NSGetExecutablePath(buf.data(), &size) == 0) {
+            std::error_code ec;
+            auto canon = std::filesystem::weakly_canonical(buf.c_str(), ec);
+            if (!ec) {
+                return canon.parent_path();
+            }
+        }
+    }
+#elif defined(__linux__)
+    std::error_code ec;
+    auto exe = std::filesystem::read_symlink("/proc/self/exe", ec);
+    if (!ec && !exe.empty()) {
+        return exe.parent_path();
+    }
+#endif
+    return argv0 ? std::filesystem::absolute(argv0).parent_path() : std::filesystem::current_path();
 }
 
 } // namespace lab::platform

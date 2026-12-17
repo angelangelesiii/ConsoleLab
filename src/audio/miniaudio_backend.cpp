@@ -71,7 +71,7 @@ struct MiniaudioBackend::Impl {
     std::vector<float> scratchL;
     std::vector<float> scratchR;
     AudioCallback callback;
-    bool hasCallback = false;
+    std::atomic<bool> hasCallback{false};
 
     std::atomic<unsigned> activeSampleRate{48000};
     std::atomic<uint64_t> xrunCount{0};
@@ -105,7 +105,7 @@ struct MiniaudioBackend::Impl {
             ma_device_uninit(&device);
             deviceInitialized = false;
         }
-        hasCallback = false;
+        hasCallback.store(false, std::memory_order_release);
         callback = {};
         status.running = false;
     }
@@ -120,7 +120,7 @@ struct MiniaudioBackend::Impl {
 
         float* out = static_cast<float*>(pOutput);
         const size_t totalFrames = static_cast<size_t>(frameCount);
-        if (impl == nullptr || !impl->hasCallback) {
+        if (impl == nullptr || !impl->hasCallback.load(std::memory_order_acquire)) {
             std::fill_n(out, totalFrames * 2, 0.0f);
             return;
         }
@@ -170,6 +170,12 @@ std::string MiniaudioBackend::driverName() const {
 #elif defined(__APPLE__)
     return "CoreAudio";
 #else
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->contextInitialized) {
+        if (const char* name = ma_get_backend_name(impl_->context.backend); name && *name) {
+            return std::string(name);
+        }
+    }
     return "ALSA";
 #endif
 }
@@ -271,7 +277,7 @@ bool MiniaudioBackend::start(const std::string& deviceId, unsigned sampleRate, u
     cfg.pUserData = impl_.get();
 
     impl_->callback = std::move(callback);
-    impl_->hasCallback = true;
+    impl_->hasCallback.store(true, std::memory_order_release);
 
     ma_result initRes = ma_device_init(&impl_->context, &cfg, &impl_->device);
     if (initRes != MA_SUCCESS && sampleRate > 0) {
@@ -279,7 +285,7 @@ bool MiniaudioBackend::start(const std::string& deviceId, unsigned sampleRate, u
         initRes = ma_device_init(&impl_->context, &cfg, &impl_->device);
     }
     if (initRes != MA_SUCCESS) {
-        impl_->hasCallback = false;
+        impl_->hasCallback.store(false, std::memory_order_release);
         impl_->callback = {};
         impl_->status.error = formatMaError("Failed to open audio output device", initRes);
         return false;
@@ -303,7 +309,7 @@ bool MiniaudioBackend::start(const std::string& deviceId, unsigned sampleRate, u
     if (startRes != MA_SUCCESS) {
         ma_device_uninit(&impl_->device);
         impl_->deviceInitialized = false;
-        impl_->hasCallback = false;
+        impl_->hasCallback.store(false, std::memory_order_release);
         impl_->callback = {};
         impl_->status.error = formatMaError("Failed to start audio output device", startRes);
         return false;
@@ -438,6 +444,19 @@ bool MultiDriverBackend::supportsControlPanel() const {
 bool MultiDriverBackend::openControlPanel(void* parentHwnd) {
     auto* cur = active();
     return cur ? cur->openControlPanel(parentHwnd) : false;
+}
+
+bool MultiDriverBackend::consumeResetRequest() {
+    auto* cur = active();
+    return cur ? cur->consumeResetRequest() : false;
+}
+
+void MultiDriverBackend::setOwnerWindow(void* hwnd) {
+    for (const auto& d : drivers_) {
+        if (d) {
+            d->setOwnerWindow(hwnd);
+        }
+    }
 }
 
 } // namespace lab::audio

@@ -1388,6 +1388,46 @@ int main(int argc, char** argv) {
             const float maxAbs = std::max(-p.low, p.high);
             check(p.rms > 0.01f && p.rms <= maxAbs + 1e-4f,
                   "Envelope range returns valid RMS body bounded by peak amplitude");
+
+            // Regression: NaN / OOB guards in Spec & Camera (CRIT-05).
+            const float nanVal = std::numeric_limits<float>::quiet_NaN();
+            check(spec.program(nanVal) == 0 && spec.program(-2.f) == 0 &&
+                      spec.program(5.f) == int(spec.effects.size()) - 1,
+                  "Spec::program() clamps NaN and out-of-range values");
+            check(std::isfinite(spec.snap(nanVal)) && std::isfinite(spec.frequency(nanVal)) &&
+                      spec.frequency(-1.f) >= float(spec.midHz.front()) &&
+                      spec.frequency(2.f) <= float(spec.midHz.back()),
+                  "Spec::snap() and frequency() guard against NaN and OOB");
+            Camera guardCam{0.f, 0.f, 1.f};
+            guardCam.frame({0.f, 0.f, 0.f, -5.f}, 0.f, 0.f);
+            guardCam.zoom(0.f, 0.f, nanVal);
+            check(std::isfinite(guardCam.x) && std::isfinite(guardCam.y) &&
+                      std::isfinite(guardCam.z) && guardCam.z > 0.f,
+                  "Camera::frame() and zoom() remain finite on degenerate inputs");
+
+            // Regression: shrinking duration via deleteClip / trimClipRight clamps cursor and loop (HIGH-07).
+            auto shrink = Session::example();
+            shrink.setLoop(90.0, 120.0);
+            shrink.cursor = 115.0;
+            check(shrink.trimClipRight(0, 0, 40.0), "Trim rightmost Drums clip to 40s");
+            for (size_t ti = 1; ti < shrink.tracks.size(); ++ti)
+                while (!shrink.tracks[ti].clips.empty() &&
+                       shrink.tracks[ti].clips.back().start + shrink.tracks[ti].clips.back().length > 40.0)
+                    shrink.deleteClip(ti, shrink.tracks[ti].clips.size() - 1);
+            check(shrink.duration() <= 40.01 && shrink.cursor <= shrink.duration() + 1e-6 &&
+                      shrink.loopOut <= shrink.duration() + 1e-6 && shrink.loopIn < shrink.loopOut,
+                  "Shrinking duration keeps cursor and loop range valid");
+
+            // Regression: hiding all sources preserves manual layout mode.
+            WorkspaceLayout manualWl;
+            manualWl.init(l.w);
+            manualWl.sync(reg);
+            manualWl.automatic.reset();
+            for (auto& [_, src] : reg.sources)
+                src.hidden = true;
+            manualWl.sync(reg);
+            check(!manualWl.automatic.has_value(),
+                  "WorkspaceLayout::sync preserves manual mode when all sources hidden");
         }
         std::cout << "15 layouts, calibrated faders, hit regions, routing and validation passed\n";
     } catch (const std::exception& e) {

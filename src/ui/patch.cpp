@@ -30,10 +30,11 @@ struct Lead {
             d = std::min(d, gap(p, path[i - 1], path[i]));
         return d;
     }
-    void curve(Location a, Location b, Location end) {
+    void curve(Location a, Location b, Location end, int steps = 12) {
         auto start = path.back();
-        for (int i = 1; i <= 16; ++i) {
-            float t = i / 16.f;
+        const float inv = 1.f / float(steps);
+        for (int i = 1; i <= steps; ++i) {
+            float t = float(i) * inv;
             auto m = mix(a, b, t);
             path.push_back(mix(mix(mix(start, a, t), m, t), mix(m, mix(b, end, t), t), t));
         }
@@ -41,7 +42,7 @@ struct Lead {
 };
 // Lead leaves the socket via the rear rail. Offset phone leads clear the XLR above.
 Lead route(Location source, Location jack, Rect desk, Rect cloud, float pitch, bool bigStart, bool bigEnd,
-           bool right, bool snapped, unsigned color, string label) {
+           bool right, bool snapped, unsigned color, string label, int steps) {
     Lead line{{source}, color, bigStart, bigEnd, std::move(label)};
     float side = source.x < desk.x + desk.w * .5f ? -1.f : 1.f;
     float lane = std::fmod(std::abs(jack.x - desk.x) * .179f, 13.f);
@@ -49,41 +50,41 @@ Lead route(Location source, Location jack, Rect desk, Rect cloud, float pitch, b
     float portX = jack.x + (bigEnd ? 0.f : pitch * .415f * (right ? 1.f : -1.f));
     float exitX = source.x - dx + WorkspaceLayout::cellWidth - 1.6f;
     if (!snapped || !cloud.contains(source.x, source.y)) {
-        line.curve({source.x, source.y - 31}, {jack.x, jack.y - 40}, jack);
+        line.curve({source.x, source.y - 31}, {jack.x, jack.y - 40}, jack, steps);
         return line;
     }
     // Keep the cable in the gutters beside the source tags until it clears the cloud.
     bool around = source.y >= desk.y - 5;
     // Route out just below the meter, inside the gap above the name tag.
     exitX += bigStart ? 3.2f : 0.f;
-    line.curve({source.x + 11, source.y + 18}, {exitX, source.y + 3}, {exitX, source.y + 22});
+    line.curve({source.x + 11, source.y + 18}, {exitX, source.y + 3}, {exitX, source.y + 22}, steps);
     if (around) {
         float sideX = (side < 0 ? desk.x : desk.x + desk.w) + side * (24 + lane);
         float low = std::max(cloud.y + cloud.h + 12 + lane, source.y + 35);
         float bend = std::min(32.f, std::abs(sideX - exitX) * .38f);
         float sign = sideX > exitX ? 1.f : -1.f;
         line.path.push_back({exitX, low - 20});
-        line.curve({exitX, low + 7}, {exitX + sign * bend, low}, {std::lerp(exitX, sideX, .5f), low});
-        line.curve({sideX - sign * bend, low}, {sideX, low + 5}, {sideX, low - 24});
-        line.curve({sideX + side * 14, low - 55}, {sideX, back + 48}, {sideX, back + 19});
-        line.curve({sideX, back}, {sideX - side * 10, back}, {sideX - side * 22, back});
-        line.curve({std::lerp(sideX, portX, .58f), back + 6}, {portX, back - 14}, {portX, desk.y + 3});
+        line.curve({exitX, low + 7}, {exitX + sign * bend, low}, {std::lerp(exitX, sideX, .5f), low}, steps);
+        line.curve({sideX - sign * bend, low}, {sideX, low + 5}, {sideX, low - 24}, steps);
+        line.curve({sideX + side * 14, low - 55}, {sideX, back + 48}, {sideX, back + 19}, steps);
+        line.curve({sideX, back}, {sideX - side * 10, back}, {sideX - side * 22, back}, steps);
+        line.curve({std::lerp(sideX, portX, .58f), back + 6}, {portX, back - 14}, {portX, desk.y + 3}, steps);
     } else {
         float bend = std::min(24.f, std::abs(portX - exitX) * .35f);
         float sign = portX > exitX ? 1.f : -1.f;
         float entry = std::max(source.y + 22, back - 22);
         line.path.push_back({exitX, entry});
         if (std::abs(portX - exitX) < 54) {
-            line.curve({exitX, back + 10}, {portX, back - 14}, {portX, desk.y + 3});
+            line.curve({exitX, back + 10}, {portX, back - 14}, {portX, desk.y + 3}, steps);
         } else {
             line.curve({exitX, back + 4}, {exitX + sign * bend, back + 1},
-                       {std::lerp(exitX, portX, .5f), back + 2});
-            line.curve({portX - sign * bend, back + 3}, {portX, back - 5}, {portX, desk.y + 3});
+                       {std::lerp(exitX, portX, .5f), back + 2}, steps);
+            line.curve({portX - sign * bend, back + 3}, {portX, back - 5}, {portX, desk.y + 3}, steps);
         }
     }
     if (!bigEnd) {
         line.path.push_back({portX, jack.y - 11});
-        line.curve({portX, jack.y - 3}, {jack.x, jack.y - 6}, jack);
+        line.curve({portX, jack.y - 3}, {jack.x, jack.y - 6}, jack, steps);
     } else
         line.path.push_back(jack);
     return line;
@@ -111,8 +112,11 @@ std::optional<SourceId> Stage::socket(Location p) const {
     if (r.contains(p.x, p.y))
         for (auto i = layout.positions.rbegin(); i != layout.positions.rend(); ++i) {
             auto a = i->second;
+            auto srcIt = registry.sources.find(i->first);
+            if (srcIt == registry.sources.end())
+                continue;
             if (distance(p, {r.x + a.x + dx, r.y + a.y + dy}) <
-                (registry.sources.at(i->first).properties.connector == Connector::Xlr ? 17.f : 13.f))
+                (srcIt->second.properties.connector == Connector::Xlr ? 17.f : 13.f))
                 return i->first;
         }
     return {};
@@ -188,26 +192,33 @@ void Stage::wires(Canvas& c, Paint& paint, const Layout& l, const Values& contro
     cursor = {cam.x + (mouse.x - w * .5f) / z, cam.y + (mouse.y - h * .5f) / z};
     auto r = layout.cloud;
     Rect desk{layout.desk.x - wood, layout.desk.y, l.w + 2 * wood, l.h};
+    const int curveSteps = z < 1.2f ? 10 : 16;
     std::vector<Lead> leads;
+    leads.reserve(bay.cables.size() + 1);
     auto add = [&](SourceId id, const string& portId) {
         Location a = cursor, b = cursor;
-        bool source = registry.sources.contains(id), input = !portId.empty();
+        auto srcIt = registry.sources.find(id);
+        auto posIt = layout.positions.find(id);
+        bool source = srcIt != registry.sources.end() && posIt != layout.positions.end();
+        bool input = !portId.empty();
         bool first = true, last = portId.ends_with(".xlr");
         unsigned color = 0xffb8bdc2;
         string label;
         if (source) {
-            const auto& s = registry.sources.at(id);
-            auto pos = layout.positions.at(id);
+            const auto& s = srcIt->second;
+            auto pos = posIt->second;
             a = {r.x + pos.x + dx, r.y + pos.y + dy};
-            color = id.live() ? 0xffc44743 : light[s.color];
+            color = id.live() ? 0xffc44743 : light[s.color % trackColors];
             first = s.properties.connector == Connector::Xlr;
             label = s.name;
         } else
             first = last;
-        if (!source && original && registry.sources.contains(original->source)) {
-            const auto& old = registry.sources.at(original->source);
-            color = old.id.live() ? 0xffc44743 : light[old.color];
-            first = old.properties.connector == Connector::Xlr;
+        if (!source && original) {
+            if (auto oldIt = registry.sources.find(original->source); oldIt != registry.sources.end()) {
+                const auto& old = oldIt->second;
+                color = old.id.live() ? 0xffc44743 : light[old.color % trackColors];
+                first = old.properties.connector == Connector::Xlr;
+            }
         }
         if (input) {
             for (auto& item : l.items)
@@ -219,20 +230,24 @@ void Stage::wires(Canvas& c, Paint& paint, const Layout& l, const Values& contro
             label += "    →    " + inputLabel(portId);
             if (source && bay.cables.contains(id)) {
                 auto key = portId.substr(0, portId.find('.'));
-                const auto& p = registry.sources.at(id).properties;
-                if (bool(controlsState.at(key + ".mic")) != last)
+                const auto& p = srcIt->second.properties;
+                auto micIt = controlsState.find(key + ".mic");
+                const bool micOn = micIt != controlsState.end() && micIt->second != 0.f;
+                auto phIt = controlsState.find(key + ".phantom");
+                const bool phOn = phIt != controlsState.end() && phIt->second != 0.f;
+                if (micOn != last)
                     label += last ? "    /    Select MIC" : "    /    Select LINE";
                 else if (last && p.requiresPhantom) {
                     if (!p.balanced || p.connector != Connector::Xlr)
                         label += "    /    +48V needs balanced XLR";
-                    else if (!controlsState.at(key + ".phantom"))
+                    else if (!phOn)
                         label += "    /    +48V off";
                 }
             }
         } else
             last = first;
-        leads.push_back(
-            route(a, b, desk, r, l.pitch, first, last, portId.ends_with(".right"), input, color, label));
+        leads.push_back(route(a, b, desk, r, l.pitch, first, last, portId.ends_with(".right"), input,
+                              color, label, curveSteps));
     };
     for (auto& [id, input] : bay.cables)
         add(id, input);

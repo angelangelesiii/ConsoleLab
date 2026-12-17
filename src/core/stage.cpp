@@ -20,7 +20,10 @@ void PatchBay::reconcile(const SourceRegistry& registry, const Layout& l) {
     });
 }
 string inputLabel(const string& input) {
-    auto n = input.substr(2, input.find('.') - 2);
+    if (input.size() < 2)
+        return input;
+    const auto dot = input.find('.');
+    auto n = dot == string::npos ? input.substr(2) : input.substr(2, dot - 2);
     return "CH " + n +
            (input.ends_with(".xlr")       ? "  MIC"
             : input.ends_with(".right")   ? "  LINE R"
@@ -137,14 +140,17 @@ std::vector<Feed> PatchBay::feeds(const SourceRegistry& registry, const SourceLe
     for (size_t i = 0; i < result.size(); ++i) {
         const auto& strip = l.strips[i];
         const auto& key = strip.id;
-        bool mic = v.at(key + ".mic") != 0;
+        const auto micIt = v.find(key + ".mic");
+        bool mic = micIt != v.end() && micIt->second != 0;
+        const auto phIt = v.find(key + ".phantom");
+        const bool phantomOn = phIt != v.end() && phIt->second != 0;
         auto sample = [&](SourceId id) {
             auto it = registry.sources.find(id);
             if (it == registry.sources.end() || it->second.hidden)
                 return 0.f;
             const auto& p = it->second.properties;
             if (p.requiresPhantom &&
-                (!mic || !p.balanced || p.connector != Connector::Xlr || !v.at(key + ".phantom")))
+                (!mic || !p.balanced || p.connector != Connector::Xlr || !phantomOn))
                 return 0.f;
             auto level = levels.find(id);
             if (level == levels.end())
@@ -238,10 +244,12 @@ void setGroup(const Layout& board, Values& state, GroupSet group, bool unityLeve
         default:
             break;
         }
-        if (match)
-            state.at(id) = group == GroupSet::Pan || group == GroupSet::Eq ? .5f
-                           : unityLevel                                    ? (fader ? unity : sendUnity)
-                                                                           : 0.f;
+        if (match) {
+            if (auto it = state.find(id); it != state.end())
+                it->second = group == GroupSet::Pan || group == GroupSet::Eq ? .5f
+                             : unityLevel                                    ? (fader ? unity : sendUnity)
+                                                                             : 0.f;
+        }
     }
 }
 
@@ -525,8 +533,9 @@ void WorkspaceLayout::arrange(const SourceRegistry& registry, Arrangement order)
             auto tag = [&](auto s) {
                 if (s->id.live())
                     return folded(s->name);
-                auto name = registry.sources.at({s->id.track, 0}).name;
-                if (registry.sources.contains({s->id.track, 1}))
+                auto baseIt = registry.sources.find({s->id.track, 0});
+                auto name = baseIt != registry.sources.end() ? baseIt->second.name : s->name;
+                if (registry.sources.contains({s->id.track, 1}) && name.size() >= 2)
                     name.resize(name.size() - 2);
                 return folded(name);
             };
@@ -586,6 +595,11 @@ void WorkspaceLayout::sync(const SourceRegistry& registry) {
         return it == registry.sources.end() || it->second.hidden;
     });
     if (positions.empty()) {
+        const bool anyVisible =
+            std::any_of(registry.sources.begin(), registry.sources.end(),
+                        [](const auto& pair) { return !pair.second.hidden; });
+        if (!anyVisible)
+            return;
         arrange(registry, Arrangement::Type);
         return;
     }

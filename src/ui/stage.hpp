@@ -41,6 +41,7 @@ struct Stage {
     SourceId active;
     std::vector<SourceId> propertyTargets;
     std::vector<SourceId> hiddenList;
+    int hiddenScroll = 0;
     visage::Point mouse{-1, -1}, menuPoint;
     Location grip;
     Rect menu{}, level{};
@@ -78,10 +79,12 @@ struct Stage {
         proposal.reset();
         popup = Popup::None;
     }
+    void scrollPopup(int delta);
     void dismiss() {
         popup = Popup::None;
         drag = Drag::None;
         controls.clear();
+        hiddenScroll = 0;
     }
     bool down(const visage::MouseEvent&, Location world, const Layout&, float wood);
     bool move(Location world, float screenX, float zoom = 1);
