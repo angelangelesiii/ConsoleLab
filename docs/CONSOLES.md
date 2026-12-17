@@ -23,9 +23,9 @@ All three must load as a compatible set. Use UTF-8 and forward slashes. Test cha
 
 ## Physical input model
 
-Generate `.xlr` and `.line` ports per strip, plus `.right` for stereo. The left LINE jack normalizes to the right until a right plug is present. A mono insert is outside this patch map. The switch gates MIC versus LINE before trim, PAD, PFL and subsequent processing.
+Generate `.xlr` and `.line` ports per strip, plus `.right` for stereo, and stable output socket IDs (`main.l`, `main.r`, `room.l`, `room.r`, `subA.l`, `subA.r`, `subB.l`, `subB.r`, `aux1.out`..`aux4.out`, `fx.out`, `phones.jack`). The left LINE jack normalizes to the right until a right plug is present (even if silent). A mono insert is outside this patch map. The switch gates MIC versus LINE before trim, PAD, PFL and subsequent processing.
 
-For this silent exercise the envelope multiplier is 0.18 at the nominal reference (−50 dBu MIC, +4 dBu LINE). Multiply by 10 raised to the level difference divided by 20. Simulated condensers require a balanced XLR feed with that channel’s phantom switch on. Live meters use deterministic envelopes independent of the transport. The simulator does not model real input impedance, current or hardware protection.
+The real-time audio engine uses true analog voltage calibration: **`0 dB VU` (`+4 dBu` nominal) = `-18 dBFS`**, with `+18 dB` headroom to the **`+22 dBu` (`0 dBFS`)** analog clip rail and strip `SIG` red clip lighting at **`-3 dBFS` (`+19 dBu`)**. The shared `GAIN` knob is dual-scale (`0.0` to `+50.0 dB` in `MIC` mode; `-20.0` to `+30.0 dB` in `LINE` mode, with `0.0 dB` unity at `0.40`). Sources with `requiresPhantom == true` (default on condenser mics, available on any source for active DI boxes or custom gear) output exact silence unless patched to a balanced `XLR` input with `MIC` selected and that strip's `+48V` switch ON. For the silent envelope demo (`simulate()`), the legacy deterministic envelope scaling remains active alongside live demo envelopes.
 
 ## Routing invariants to test
 
