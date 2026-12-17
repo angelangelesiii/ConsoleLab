@@ -6,9 +6,9 @@ Updated 2026-12-17 · Audio Engine baseline on branch `feat/audio-engine` (branc
 
 Continue on **`feat/audio-engine`** (or merge into `main` once satisfied). Run `git status -sb` and `git worktree list` before editing.
 
-The AM2442 is a native C++20 mixing console simulator with a **lock-free, real-time audio engine** (`miniaudio` `0.11.26`) for imported multitrack **WAV, FLAC, and MP3** playback. Imported stems appear in the Source Cloud, patch via virtual cables into the desk, and flow through full AM2442 analog routing (`0 dB VU = +4 dBu = -18 dBFS`, `+22 dBu = 0 dBFS` rail, dual-scale `MIC`/`LINE` gain, generalized `+48V` phantom gating, pre/post AUX, dry FX send/return, split stereo Subgroups, MAIN, `PFL > AFL > MAIN` monitor priority, and Control Room/Phones). Channel EQ, 7-band GEQ, 100 Hz HPF, 1-knob compressor, and the 16 FX algorithms are clean pass-throughs for now. The Night Session demo and simulated Live 1–10 inputs remain envelope-only on the silent fallback path until audio files are imported.
+The AM2442 is a native C++20 mixing console simulator with a **lock-free, real-time audio engine** (`miniaudio` `0.11.26` + optional **Windows Steinberg GPLv3 ASIO** driver support via `CONSOLE_ASIO=ON`) for imported multitrack **WAV, FLAC, and MP3** playback. Imported stems appear in the Source Cloud, patch via virtual cables into the desk, and flow through full AM2442 analog routing (`0 dB VU = +4 dBu = -18 dBFS`, `+22 dBu = 0 dBFS` rail, dual-scale `MIC`/`LINE` gain, generalized `+48V` phantom gating, pre/post AUX, dry FX send/return, split stereo Subgroups, MAIN, `PFL > AFL > MAIN` monitor priority, and Control Room/Phones). Channel EQ, 7-band GEQ, 100 Hz HPF, 1-knob compressor, and the 16 FX algorithms are clean pass-throughs for now. The Night Session demo and simulated Live 1–10 inputs remain envelope-only on the silent fallback path until audio files are imported.
 
-Read [repository rules](AGENTS.md), [Studio guide](docs/STUDIO.md), [Architecture](docs/ARCHITECTURE.md), and the [Audio Engine Design Spec](docs/superpowers/specs/2026-12-17-audio-engine-design.md). Native reference captures live in [docs/reference/](docs/reference/).
+Read [repository rules](AGENTS.md), [Studio guide](docs/STUDIO.md), [Architecture](docs/ARCHITECTURE.md), the [Audio Engine Design Spec](docs/superpowers/specs/2026-12-17-audio-engine-design.md), and the [ASIO, Transport & Import Design Spec](docs/superpowers/specs/2026-12-17-asio-transport-import-design.md). Native reference captures live in [docs/reference/](docs/reference/).
 
 ## Run and verify
 
@@ -40,11 +40,12 @@ Get-Content build/perf/checks.txt
 
 ## Quick classroom & audio check
 
-1. Open **Tracks (`F3`)** and drop or import **WAV / FLAC / MP3** stems (`Ctrl+I`). Patch a stem from the Source Cloud into a channel `LINE` jack (with `MIC` released) and press **Space** to hear real-time playback through `MAIN L/R` (pulsing cyan glow by default).
+1. Open **Tracks (`F3`)** and drag-and-drop **WAV / FLAC / MP3** files from Explorer directly onto the timeline (Studio One-style live vertical drop guide, ghost clip, and exact timestamp placement), or click **+ Import** / press **`Ctrl+I`** (`File → Import audio files…`) to open the native OS multi-file picker. Patch a stem from the Source Cloud into a channel `LINE` jack (with `MIC` released) and press **Space** to hear real-time playback through `MAIN L/R` (pulsing cyan glow by default).
 2. **`Ctrl+Click`** any output jack (`MAIN`, `SUB 1-2`, `SUB 3-4`, `C/ROOM`, `AUX 1–4`, `FX`, `PHONES`) to audition it; **`Ctrl+Double-Click`** any stereo output jack to audition just that side (dual-mono); **right-click** any output jack for the **Output Audition** menu.
 3. Audition **`C / ROOM`** or **`PHONES`** and press a strip's **`PFL`** or bus **`AFL`** to verify solo priority (`PFL > AFL > MAIN`) while `MAIN L/R` stays uninterrupted.
 4. Right-click a source to toggle **`+48V phantom power`** (`Required`) or switch presets (`-50 dBu` Dynamic Mic, `-36 dBu` Condenser, `-20 dBu` Instrument, `-8 dBu` / `+4 dBu` Line) and verify `+48V` gating on XLR + `MIC` and dual-scale `GAIN` (`MIC` `0..+50 dB`, `LINE` `-20..+30 dB`).
-5. Adjust the **Transport Bar `OUT`** slider (`-∞..+18 dB`, double-click `0 dB`), watch the stereo **`dBFS`** meter and **`LIM`** indicator in the digital display, and right-click the output block (or open **Edit → Audio settings…**) to toggle the `-0.5 dBFS` Safety Limiter, clear `CLIP`, switch output devices, or change buffer size (`128/256/512/1024`).
+5. Inspect the unified **Transport Bar** smoked-glass display (clock, `LIM`, continuous stereo loudness meter without `dBFS` text, sticky `CLIP` LED, and `Sample Rate · Driver · Auditioned Output` underneath; mini mode retains a half-size continuous meter). Click the **Speaker button** (or right-click the meter) to open the **Output Volume popover** (`-∞..+18 dB`, double-click `0.0 dB`, Safety Limiter toggle, Clear Clip, `Audio Settings…`).
+6. Open **Edit → Audio settings…** for the single-column **Audio Settings** modal: switch **Audio Driver** (`WASAPI` / `ASIO` on Windows), **Audio Device**, **Output channels** (stereo hardware pair), **Input channels**, **Buffer size** (with ms latency), **Sample rate** (`44.1 / 48 / 88.2 / 96 kHz`), **Show Control Panel** (ASIO), and **Test Audio** (`Play` / `Stop` calibrated `-18 dBFS` 1 kHz tone).
 
 ## Where to change things
 
@@ -52,16 +53,17 @@ Get-Content build/perf/checks.txt
 |---|---|
 | Physical layout, audition helpers & calibration | [Console definition](docs/CONSOLES.md), `src/core/console.cpp`, `src/core/layout.cpp`, `src/core/stage.cpp` |
 | Lock-free real-time DSP engine & limiter | `src/dsp/rt_primitives.hpp`, `src/dsp/limiter.cpp`, `src/dsp/console_graph.cpp`, `src/dsp/console_engine.cpp` |
-| Audio I/O, WAV/FLAC/MP3 decode & orchestration | `src/audio/audio_decoder.cpp`, `src/audio/miniaudio_backend.cpp`, `src/audio/audio_engine.cpp` |
-| Workspace, auditioning, options & cables | `src/ui/desk.cpp`, `src/ui/stage.cpp`, `src/ui/patch.cpp`, `src/ui/paint.cpp` |
-| Transport dBFS/LIM output & Tracks window | `src/ui/workspace.cpp` |
+| Audio I/O, ASIO, WAV/FLAC/MP3 decode & orchestration | `src/audio/audio_decoder.cpp`, `src/audio/miniaudio_backend.cpp`, `src/audio/asio_backend.cpp`, `src/audio/asio_formats.hpp`, `src/audio/audio_engine.cpp` |
+| OS platform shims (Windows ASIO, COM STA, native file picker) | `src/platform/platform.hpp`, `src/platform/windows/asio_backend_win.cpp`, `src/platform/windows/platform_win.cpp`, `src/platform/posix/platform_posix.cpp` |
+| Workspace, auditioning, Audio Settings modal & cables | `src/ui/desk.cpp`, `src/ui/stage.cpp`, `src/ui/patch.cpp`, `src/ui/paint.cpp` |
+| Unified transport meter/popover & Studio One Tracks drop | `src/ui/workspace.cpp`, `tools/dragdrop.patch` |
 | Headless & DSP tests | `tests/desk.cpp`, `tests/audio_engine.cpp`, `tests/artwork.cmake` |
 
 ## Last verification and open work
 
 - **Windows x64 MSVC 2022 (`/W4`, 0 warnings):**
   - `build-core` (`CONSOLE_UI=OFF`): **3/3 CTests PASS** (`desk`, `artwork`, `audio_engine`), zero audio-thread allocations (`ScopedNoAlloc`), 32-strip / 4-aux / 48 kHz / 256-sample average DSP block time **`~0.24 ms`** (`~4.5%` of the `5.33 ms` callback budget).
-  - `build` (`CONSOLE_UI=ON`): **3/3 CTests PASS**, **`--workspace-shots` 134/134 PASS** (`~85 FPS` workspace, `~328 FPS` tracks), **`--verify` 37/37 PASS** (`67.7 FPS` meter / `69.9 FPS` drag on default 22-in desk; `58.4 FPS` meter / `54.0 FPS` drag on 32-mono stress case), **`--capture` 31/31 bare hardware views clean** (audition glow suppressed when `workspace == false`).
+  - `build` (`CONSOLE_UI=ON`): **3/3 CTests PASS**, **`--workspace-shots` 138/138 PASS** (`~83 FPS` workspace, `~319 FPS` tracks), **`--verify` 37/37 PASS** (`67.1 FPS` meter / `65.2 FPS` drag on default 22-in desk; `51.1 FPS` meter / `48.1 FPS` drag on 32-mono stress case), **`--capture` 31/31 bare hardware views clean** (audition glow suppressed when `workspace == false`).
 - **Open / Future work:**
   - Channel 3-band EQ, 100 Hz HPF, 7-band Master GEQ, 1-knob compressor, and 16 Kessler-Vogt FX DSP algorithms.
   - Project save/load (`.consolelab`), device presets, undo/redo, live hardware mic capture, and optional disk streaming behind `TrackReader`.
