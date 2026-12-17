@@ -16,6 +16,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "audio/asio_backend.hpp"
 #include "audio/asio_formats.hpp"
 #include "audio/audio_backend.hpp"
 #include "audio/audio_decoder.hpp"
@@ -26,6 +27,7 @@
 #include "dsp/console_graph.hpp"
 #include "dsp/limiter.hpp"
 #include "dsp/rt_primitives.hpp"
+#include "platform/platform.hpp"
 
 namespace {
 constinit thread_local int gNoAllocDepth = 0;
@@ -2731,6 +2733,56 @@ void testMultiDriverBackendAndSettingsConfig(const lab::Kit& kit) {
           "AudioEngine::setTestTone must drive calibrated -18 dBFS tone through active driver");
     engine.setTestTone(false);
 }
+
+void testDefaultBackendAsioAndPlatform() {
+    // Nested STA guards must be safe on the main thread (Windows OLE/COM + ASIO + IFileOpenDialog).
+    {
+        lab::platform::ComStaGuard outer;
+        lab::platform::ComStaGuard inner;
+    }
+
+    // Pure ASIO stereo output pair formatter (deterministic even without hardware ASIO drivers).
+    const auto dm3Pairs = lab::audio::buildStereoChannelPairs(
+        {"DM3 1", "DM3 2", "DM3 3", "DM3 4", "DM3 5", "DM3 6"});
+    check(dm3Pairs.size() == 3 && dm3Pairs[0].index == 0 && dm3Pairs[0].name == "DM3 1 + 2" &&
+              dm3Pairs[1].index == 1 && dm3Pairs[1].name == "DM3 3 + 4" &&
+              dm3Pairs[2].index == 2 && dm3Pairs[2].name == "DM3 5 + 6",
+          "Numbered channels with shared prefix must format as '<Prefix> 1 + 2'");
+
+    const auto namedPairs =
+        lab::audio::buildStereoChannelPairs({"Main Out L", "Main Out R", "Phones"});
+    check(namedPairs.size() == 2 && namedPairs[0].name == "Main Out L + Main Out R" &&
+              namedPairs[1].name == "Phones",
+          "Distinct channel names and odd trailing channel must format cleanly");
+
+    const auto defBackend = lab::audio::createDefaultAudioBackend();
+    check(defBackend != nullptr, "createDefaultAudioBackend() must never return null");
+
+    lab::audio::AudioEngine defaultEngine;
+    const auto drivers = defaultEngine.availableDrivers();
+    check(!drivers.empty(), "Default AudioEngine must expose at least one audio driver");
+
+#if defined(_WIN32) && defined(CONSOLE_HAS_ASIO)
+    check(drivers.size() >= 2 && drivers[0] == "WASAPI" && drivers[1] == "ASIO",
+          "Windows build with CONSOLE_ASIO must expose WASAPI and ASIO drivers");
+
+    lab::audio::AsioBackend asio;
+    check(asio.driverName() == "ASIO" && asio.supportsControlPanel(),
+          "AsioBackend must report driverName 'ASIO' and supportsControlPanel == true");
+    const auto devs = asio.enumerateOutputDevices();
+    for (const auto& d : devs) {
+        check(!d.id.empty() && !d.name.empty(), "Enumerated ASIO devices must have id and name");
+    }
+    const bool started = asio.start("nonexistent-asio-driver-id", 48000, 128, 0,
+                                    [](float*, float*, size_t) {});
+    check(!started, "Opening a nonexistent ASIO driver must fail cleanly");
+    const auto st = asio.status();
+    check(!st.running && st.driverName == "ASIO" && st.supportsControlPanel && !st.error.empty(),
+          "Failed ASIO open must populate diagnostic error and keep running == false");
+    asio.resetXruns();
+    asio.stop();
+#endif
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2766,6 +2818,7 @@ int main(int argc, char** argv) {
         testConsoleEngineTestTone(kit);
         testAsioSampleFormatPacking();
         testMultiDriverBackendAndSettingsConfig(kit);
+        testDefaultBackendAsioAndPlatform();
         std::cout << "All DSP primitives, ConsoleGraph, ConsoleEngine, AudioDecoder, and AudioEngine tests passed\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

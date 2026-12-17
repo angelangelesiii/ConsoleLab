@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "audio/audio_engine.hpp"
+#include "audio/asio_backend.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -19,7 +20,7 @@ int64_t secondsToFrames(double seconds, unsigned sampleRate) noexcept {
 } // namespace
 
 AudioEngine::AudioEngine(std::unique_ptr<AudioBackend> backend)
-    : backend_(backend ? std::move(backend) : std::make_unique<MiniaudioBackend>()) {}
+    : backend_(backend ? std::move(backend) : createDefaultAudioBackend()) {}
 
 AudioEngine::~AudioEngine() {
     stop();
