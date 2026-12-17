@@ -700,7 +700,7 @@ void ConsoleEngine::processSubBlock(ConsoleGraph& g, const AudioSessionSnapshot*
         }
 
         if (stripSettled) {
-            const float gainPos = paramSettledVal(g, si.gain, 0.4f, n);
+            const float gainPos = paramSettledVal(g, si.gain, lab::lineGainUnityPos, n);
             const float levelPos = paramSettledVal(g, si.level, 0.0f, n);
             const float panPos = paramSettledVal(g, si.pan, 0.5f, n);
             const float fxPos = paramSettledVal(g, si.fx, 0.0f, n);
@@ -742,10 +742,11 @@ void ConsoleEngine::processSubBlock(ConsoleGraph& g, const AudioSessionSnapshot*
                 stereoLine ? std::clamp(2.0f * panPos, 0.0f, 1.0f) : std::sin(panPos * kHalfPi);
 
             const float xlrScale =
-                xlrFeed.sourceScale * std::pow(10.0f, (gainPos * 50.0f) / 20.0f) * padLin *
+                xlrFeed.sourceScale *
+                std::pow(10.0f, lab::preampGainDb(gainPos, true) / 20.0f) * padLin *
                 ((xlrFeed.requiresPhantom && (!xlrFeed.balancedXlr || phantomLin == 0.0f)) ? 0.0f
                                                                                             : 1.0f);
-            const float lineGainDb = gainPos * 50.0f - 20.0f;
+            const float lineGainDb = lab::preampGainDb(gainPos, false);
             const float lineGainMul = std::pow(10.0f, lineGainDb / 20.0f) * padLin;
             const float lineScale =
                 lineFeed.requiresPhantom ? 0.0f : (lineFeed.sourceScale * lineGainMul);
@@ -823,7 +824,7 @@ void ConsoleEngine::processSubBlock(ConsoleGraph& g, const AudioSessionSnapshot*
             // Sample-accurate ramping path.
             float sigPeak = (i < TelemetryFrame::maxStrips) ? telemetry.stripSig[i] : 0.0f;
             for (size_t k = 0; k < n; ++k) {
-                const float gainPos = paramNext(g, si.gain, 0.4f);
+                const float gainPos = paramNext(g, si.gain, lab::lineGainUnityPos);
                 const float levelPos = paramNext(g, si.level, 0.0f);
                 const float panPos = paramNext(g, si.pan, 0.5f);
                 const float fxPos = paramNext(g, si.fx, 0.0f);
@@ -846,8 +847,9 @@ void ConsoleEngine::processSubBlock(ConsoleGraph& g, const AudioSessionSnapshot*
                                 ? (xlrFeed.balancedXlr ? phantomLin : 0.0f)
                                 : 1.0f;
                         const float xlrScale =
-                            xlrFeed.sourceScale * std::pow(10.0f, (gainPos * 50.0f) / 20.0f) *
-                            padLin * phantomGate;
+                            xlrFeed.sourceScale *
+                            std::pow(10.0f, lab::preampGainDb(gainPos, true) / 20.0f) * padLin *
+                            phantomGate;
                         m = softClipAnalog(xlrPtr[k] * xlrScale);
                     }
                     preL += micMix * m;
@@ -855,7 +857,7 @@ void ConsoleEngine::processSubBlock(ConsoleGraph& g, const AudioSessionSnapshot*
                 }
                 if (micMix < 1.0f) {
                     const float lineGainMul =
-                        std::pow(10.0f, (gainPos * 50.0f - 20.0f) / 20.0f) * padLin;
+                        std::pow(10.0f, lab::preampGainDb(gainPos, false) / 20.0f) * padLin;
                     const float lineScale =
                         lineFeed.requiresPhantom ? 0.0f : (lineFeed.sourceScale * lineGainMul);
                     const float inL = (linePtr != nullptr) ? linePtr[k] * lineScale : 0.0f;

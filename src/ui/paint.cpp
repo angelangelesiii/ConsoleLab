@@ -524,7 +524,7 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
             }
             if (it.skin == "gain") {
                 low = "0";
-                high = "+50";
+                high = "+72";
             }
             if (it.skin == "comp") {
                 low = "0";
@@ -681,9 +681,10 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
                 for (int j = 0; j < int(meterDb.size()); ++j) {
                     const float yy = b + 13.8f + j * 5.58f;
                     if (sideIndex < 0)
-                        ink(num(meterDb[j]), x, yy, 12, 3.4f);
+                        ink(meterDb[j] > 0 ? "+" + num(meterDb[j]) : num(meterDb[j]), x, yy, 12,
+                            3.3f);
                     const float glow = intensity(id + num(j), j >= dark ? 1.f : 0.f);
-                    const bool red = meterDb[j] >= -2, amber = meterDb[j] >= -9;
+                    const bool red = meterDb[j] >= 15, amber = meterDb[j] >= 3;
                     if (glow < .999f)
                         sprite("meterOff", cx, yy, 1, 0, 0xffffffff);
                     if (glow > .001f) {

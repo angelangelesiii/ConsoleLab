@@ -575,7 +575,7 @@ lab::Values quietDeskDefaults(const lab::Layout& board) {
     for (const auto& strip : board.strips) {
         v[strip.id + ".main"] = 0.0f;
         v[strip.id + ".level"] = lab::unity;
-        v[strip.id + ".gain"] = 0.40f;
+        v[strip.id + ".gain"] = lab::lineGainUnityPos;
         v[strip.id + ".mic"] = strip.stereo ? 0.0f : 1.0f;
     }
     v["main.level"] = lab::unity;
@@ -606,7 +606,7 @@ void testZeroAllocProcess(const lab::Kit& kit) {
     const auto board = lab::compose(kit.spec, kit.theme);
     auto v = quietDeskDefaults(board);
     v["ch1.mic"] = 0.0f;
-    v["ch1.gain"] = 0.40f;
+    v["ch1.gain"] = lab::lineGainUnityPos;
     v["ch1.pan"] = 0.5f;
     v["ch1.main"] = 1.0f;
 
@@ -637,7 +637,8 @@ void testZeroAllocProcess(const lab::Kit& kit) {
     {
         ScopedNoAlloc noAlloc;
         for (int b = 0; b < 20; ++b) {
-            engine.setParam(static_cast<uint32_t>(gainIdx), 0.40f + 0.005f * static_cast<float>(b % 4));
+            engine.setParam(static_cast<uint32_t>(gainIdx),
+                            lab::lineGainUnityPos + 0.005f * static_cast<float>(b % 4));
             engine.setParam(static_cast<uint32_t>(panIdx), (b % 2 == 0) ? 0.25f : 0.75f);
             if (b == 5) {
                 engine.setAudition({lab::AuditionBus::Main, lab::AuditionLegs::LeftOnly});
@@ -694,12 +695,13 @@ void testAnalogGainStagingAndPhantom(const lab::Kit& kit) {
     {
         auto v = quietDeskDefaults(board);
         v["ch1.mic"] = 0.0f;
-        v["ch1.gain"] = 0.40f;
+        v["ch1.gain"] = lab::lineGainUnityPos;
         v["ch1.pan"] = 0.0f;
         v["ch1.main"] = 1.0f;
         auto [pkL, pkR, tel] = runCase(v, {}, {0, 0, dbuScale(4.0f), false, false, true}, minus18Dbfs);
-        check(std::abs(pkL - minus18Dbfs) < 1e-3f && pkR < 1e-6f && tel.stripSig[0] < 0.2f,
-              "+4 dBu LINE at 0.40 gain must yield exact 1.0x unity");
+        check(std::abs(pkL - minus18Dbfs) < 1e-3f && pkR < 1e-6f && tel.stripSig[0] < 0.2f &&
+                  lab::meterSegments(tel.mainL * 1.001f) == 8,
+              "+4 dBu LINE at lineGainUnityPos must yield exact 1.0x unity and 0 dB VU (8 LEDs)");
     }
 
     // 2. +4 dBu into LINE at gain=0.0 (-20 dB) -> 0.1x.
@@ -714,11 +716,11 @@ void testAnalogGainStagingAndPhantom(const lab::Kit& kit) {
               "+4 dBu LINE at 0.0 gain must attenuate by -20 dB (0.1x)");
     }
 
-    // 3. -36 dBu Condenser (requiresPhantom) into MIC: silent when phantom=0; 1.0x unity when phantom=1 & gain=0.80 (+40 dB).
+    // 3. -36 dBu Condenser (requiresPhantom) into MIC: silent when phantom=0; 1.0x unity when phantom=1 & gain=40/72 (+40 dB).
     {
         auto v = quietDeskDefaults(board);
         v["ch1.mic"] = 1.0f;
-        v["ch1.gain"] = 0.80f;
+        v["ch1.gain"] = 40.0f / lab::micGainMaxDb;
         v["ch1.pan"] = 0.0f;
         v["ch1.main"] = 1.0f;
         v["ch1.phantom"] = 0.0f;
@@ -736,7 +738,7 @@ void testAnalogGainStagingAndPhantom(const lab::Kit& kit) {
     // 4. Non-mic Active DI (requiresPhantom=true) requires ALL FOUR: .xlr, mic==1, balancedXlr==true, phantom==1.
     {
         auto v = quietDeskDefaults(board);
-        v["ch1.gain"] = 0.40f;
+        v["ch1.gain"] = lab::lineGainUnityPos;
         v["ch1.pan"] = 0.0f;
         v["ch1.main"] = 1.0f;
 
@@ -760,7 +762,7 @@ void testAnalogGainStagingAndPhantom(const lab::Kit& kit) {
               "Active DI passes audio when patched to balanced XLR with MIC & +48V on");
     }
 
-    // 5. -50 dBu Dynamic Mic into LINE at max gain (1.0 -> +30 dB) is -24 dB below unity; into MIC at 1.0 (+50 dB) is -4 dB below unity.
+    // 5. -50 dBu Dynamic Mic: LINE max (1.0 -> +52 dB) is -2 dB below unity; MIC at 54/72 hits 0 dB VU; MIC max (+72 dB) hits +15 dB VU red peak!
     {
         auto v = quietDeskDefaults(board);
         v["ch1.gain"] = 1.0f;
@@ -770,22 +772,29 @@ void testAnalogGainStagingAndPhantom(const lab::Kit& kit) {
 
         v["ch1.mic"] = 0.0f;
         const float pkLine = std::get<0>(runCase(v, {}, dyn, minus18Dbfs));
-        const float expectedLine = minus18Dbfs * std::pow(10.0f, -24.0f / 20.0f);
-        check(std::abs(pkLine - expectedLine) < 1e-4f,
-              "-50 dBu dynamic mic at max LINE gain must be -24 dB below unity");
+        const float expectedLine = minus18Dbfs * std::pow(10.0f, -2.0f / 20.0f);
+        check(std::abs(pkLine - expectedLine) < 1e-3f,
+              "-50 dBu dynamic mic at max LINE gain (+52 dB) must be -2 dB below unity");
 
         v["ch1.mic"] = 1.0f;
-        const float pkMic = std::get<0>(runCase(v, dyn, {}, minus18Dbfs));
-        const float expectedMic = minus18Dbfs * std::pow(10.0f, -4.0f / 20.0f);
-        check(std::abs(pkMic - expectedMic) < 1e-3f,
-              "-50 dBu dynamic mic at max MIC gain (+50 dB) must be -4 dB below unity");
+        v["ch1.gain"] = 54.0f / lab::micGainMaxDb;
+        const auto resUnity = runCase(v, dyn, {}, minus18Dbfs);
+        check(std::abs(std::get<0>(resUnity) - minus18Dbfs) < 1e-3f &&
+                  lab::meterSegments(std::get<2>(resUnity).mainL * 1.001f) == 8,
+              "-50 dBu dynamic mic at +54 dB MIC gain must hit 0 dB VU (8 segments)");
+
+        v["ch1.gain"] = 1.0f; // +72 dB max MIC gain -> +18 dB over 0 VU -> drives into red +15 VU peak
+        const auto resMax = runCase(v, dyn, {}, minus18Dbfs);
+        check(std::get<0>(resMax) > 0.71f && lab::meterSegments(std::get<2>(resMax).mainL) == 12 &&
+                  std::get<2>(resMax).stripSig[0] >= 0.71f,
+              "-50 dBu dynamic mic at max +72 dB MIC gain must peak red (+15 dB VU / 12 segments)");
     }
 
-    // 6. +4 dBu into MIC at gain=0.40 (+20 dB) on -18 dBFS stem soft-saturates < 1.0f and lights stripSig >= 0.71f; PAD restores -18 dBFS.
+    // 6. +4 dBu into MIC at gain=20/72 (+20 dB) on -18 dBFS stem soft-saturates < 1.0f and lights stripSig >= 0.71f; PAD restores -18 dBFS.
     {
         auto v = quietDeskDefaults(board);
         v["ch1.mic"] = 1.0f;
-        v["ch1.gain"] = 0.40f;
+        v["ch1.gain"] = 20.0f / lab::micGainMaxDb;
         v["ch1.pan"] = 0.0f;
         v["ch1.main"] = 1.0f;
         v["ch1.pad"] = 0.0f;
@@ -824,7 +833,7 @@ void testFullRoutingTruthTable(const lab::Kit& kit) {
     {
         auto v = quietDeskDefaults(board);
         v["ch1.mic"] = 0.0f;
-        v["ch1.gain"] = 0.40f;
+        v["ch1.gain"] = lab::lineGainUnityPos;
         v["ch1.pan"] = 0.0f;
         v["ch1.main"] = 1.0f;
         v["ch1.subA"] = 1.0f;
@@ -859,7 +868,7 @@ void testFullRoutingTruthTable(const lab::Kit& kit) {
         auto v = quietDeskDefaults(board);
         for (auto ch : {"ch1", "ch2"}) {
             v[std::string(ch) + ".mic"] = 0.0f;
-            v[std::string(ch) + ".gain"] = 0.40f;
+            v[std::string(ch) + ".gain"] = lab::lineGainUnityPos;
             v[std::string(ch) + ".pan"] = 0.0f;
             v[std::string(ch) + ".main"] = 1.0f;
             v[std::string(ch) + ".subA"] = 1.0f;
@@ -896,7 +905,7 @@ void testFullRoutingTruthTable(const lab::Kit& kit) {
 
         auto v = quietDeskDefaults(board);
         v[sid + ".mic"] = 0.0f;
-        v[sid + ".gain"] = 0.40f;
+        v[sid + ".gain"] = lab::lineGainUnityPos;
         v[sid + ".pan"] = 0.5f;
         v[sid + ".main"] = 1.0f;
 
@@ -927,7 +936,7 @@ void testFullRoutingTruthTable(const lab::Kit& kit) {
     {
         auto v = quietDeskDefaults(board);
         v["ch1.mic"] = 0.0f;
-        v["ch1.gain"] = 0.40f;
+        v["ch1.gain"] = lab::lineGainUnityPos;
         v["ch1.pan"] = 0.5f;
         v["ch1.main"] = 0.0f;
         v["ch1.subA"] = 1.0f;
@@ -969,7 +978,7 @@ void testFullRoutingTruthTable(const lab::Kit& kit) {
     {
         auto v = quietDeskDefaults(board);
         v["ch1.mic"] = 0.0f;
-        v["ch1.gain"] = 0.40f;
+        v["ch1.gain"] = lab::lineGainUnityPos;
         v["ch1.fx"] = lab::sendUnity;
         v["fx.level"] = lab::sendUnity;
         v["return.level"] = lab::unity;
@@ -1002,11 +1011,11 @@ void testFullRoutingTruthTable(const lab::Kit& kit) {
     {
         auto v = quietDeskDefaults(board);
         v["ch1.mic"] = 0.0f;
-        v["ch1.gain"] = 0.40f;
+        v["ch1.gain"] = lab::lineGainUnityPos;
         v["ch1.pan"] = 0.0f;
         v["ch1.main"] = 1.0f; // MAIN L = 0.2, MAIN R = 0
         v["ch2.mic"] = 0.0f;
-        v["ch2.gain"] = 0.40f;
+        v["ch2.gain"] = lab::lineGainUnityPos;
         v["ch2.pan"] = 1.0f;
         v["ch2.aux2"] = lab::sendUnity;
         v["ch2.aux2.pre"] = 1.0f;
@@ -1069,6 +1078,21 @@ void testFullRoutingTruthTable(const lab::Kit& kit) {
         tel = engine.readTelemetry();
         check(std::abs(tel.phonesL - 0.1f) < 1e-3f && std::abs(tel.phonesR - 0.1f) < 1e-3f,
               "phones.mono must sum phones L/R independently");
+
+        // Switchable AUX1 PRE vs POST under channel mute + MAIN mute & AFL verification.
+        setParamById(engine, *graph, "ch1.aux1", lab::sendUnity);
+        setParamById(engine, *graph, "ch1.aux1.pre", 1.0f);
+        setParamById(engine, *graph, "ch1.mute", 1.0f);
+        pumpBlocks(engine, outL, outR, 12);
+        tel = engine.readTelemetry();
+        check(tel.auxSig[0] > 0.15f && tel.mainL < 1e-5f,
+              "AUX1 switched to PRE must stay live when channel is muted");
+        setParamById(engine, *graph, "ch1.mute", 0.0f);
+        setParamById(engine, *graph, "main.mute", 1.0f);
+        pumpBlocks(engine, outL, outR, 12);
+        tel = engine.readTelemetry();
+        check(tel.mainL < 1e-5f && !tel.aflActive && tel.monitorL < 1e-5f,
+              "MAIN mute must silence MAIN out and default monitor feed");
     }
 }
 
@@ -1094,13 +1118,13 @@ void testOutputAuditioningAndLimiterClipping(const lab::Kit& kit) {
     {
         auto v = quietDeskDefaults(board);
         v["ch1.mic"] = 0.0f;
-        v["ch1.gain"] = 0.40f;
+        v["ch1.gain"] = lab::lineGainUnityPos;
         v["ch1.pan"] = 0.0f;
         v["ch1.main"] = 1.0f;
         v["ch1.aux1"] = lab::sendUnity;
         v["ch1.aux1.pre"] = 1.0f;
         v["ch2.mic"] = 0.0f;
-        v["ch2.gain"] = 0.40f;
+        v["ch2.gain"] = lab::lineGainUnityPos;
         v["ch2.pan"] = 1.0f;
         v["ch2.main"] = 1.0f;
         v["ch2.subA"] = 1.0f;
@@ -1161,11 +1185,11 @@ void testOutputAuditioningAndLimiterClipping(const lab::Kit& kit) {
     {
         auto v = quietDeskDefaults(board);
         v["ch1.mic"] = 0.0f;
-        v["ch1.gain"] = 0.40f;
+        v["ch1.gain"] = lab::lineGainUnityPos;
         v["ch1.pan"] = 0.0f;
         v["ch1.main"] = 1.0f;
         v["ch2.mic"] = 0.0f;
-        v["ch2.gain"] = 0.40f;
+        v["ch2.gain"] = lab::lineGainUnityPos;
         v["ch2.pan"] = 0.0f;
         v["ch2.main"] = 1.0f;
 
@@ -1244,7 +1268,7 @@ void testDezipperingAndLoopWrapSmoothness(const lab::Kit& kit) {
     {
         auto v = quietDeskDefaults(board);
         v["ch1.mic"] = 0.0f;
-        v["ch1.gain"] = 0.40f;
+        v["ch1.gain"] = lab::lineGainUnityPos;
         v["ch1.pan"] = 0.0f;
         v["ch1.main"] = 1.0f;
 
@@ -1296,7 +1320,7 @@ void testDezipperingAndLoopWrapSmoothness(const lab::Kit& kit) {
     {
         auto v = quietDeskDefaults(board);
         v["ch1.mic"] = 0.0f;
-        v["ch1.gain"] = 0.40f;
+        v["ch1.gain"] = lab::lineGainUnityPos;
         v["ch1.pan"] = 0.0f;
         v["ch1.main"] = 1.0f;
 
@@ -1332,7 +1356,7 @@ void testDezipperingAndLoopWrapSmoothness(const lab::Kit& kit) {
     {
         auto v = quietDeskDefaults(board);
         v["ch1.mic"] = 0.0f;
-        v["ch1.gain"] = 0.40f;
+        v["ch1.gain"] = lab::lineGainUnityPos;
         v["ch1.pan"] = 0.0f;
         v["ch1.main"] = 1.0f;
 
@@ -1414,7 +1438,7 @@ void testTopologyHotSwapAnd32ChPerf(const lab::Kit& kit) {
     auto v32 = board32.defaults(true);
     for (const auto& s : board32.strips) {
         v32[s.id + ".mic"] = 0.0f;
-        v32[s.id + ".gain"] = 0.40f;
+        v32[s.id + ".gain"] = lab::lineGainUnityPos;
         v32[s.id + ".main"] = 1.0f;
         v32[s.id + ".subA"] = 1.0f;
         v32[s.id + ".subB"] = 1.0f;
@@ -1479,7 +1503,7 @@ void testTopologyHotSwapAnd32ChPerf(const lab::Kit& kit) {
     const auto board12 = lab::compose(spec12, kit.theme);
     auto v12 = quietDeskDefaults(board12);
     v12["ch1.mic"] = 0.0f;
-    v12["ch1.gain"] = 0.40f;
+    v12["ch1.gain"] = lab::lineGainUnityPos;
     v12["ch1.pan"] = 0.5f;
     v12["ch1.main"] = 1.0f;
     auto graph12 = lab::dsp::compileGraph(spec12, board12, v12, sr, block);
@@ -2001,11 +2025,11 @@ void testDecodedAudioInConsoleEngine(const lab::Kit& kit) {
     const auto board = lab::compose(kit.spec, kit.theme);
     auto v = quietDeskDefaults(board);
     v["ch1.mic"] = 0.0f;
-    v["ch1.gain"] = 0.40f;
+    v["ch1.gain"] = lab::lineGainUnityPos;
     v["ch1.pan"] = 0.0f;
     v["ch1.main"] = 1.0f;
     v["ch2.mic"] = 0.0f;
-    v["ch2.gain"] = 0.40f;
+    v["ch2.gain"] = lab::lineGainUnityPos;
     v["ch2.pan"] = 1.0f;
     v["ch2.main"] = 1.0f;
 
@@ -2151,7 +2175,7 @@ void testAudioEngineLifecycleAndPlayback(const lab::Kit& kit) {
     const auto board = lab::compose(kit.spec, kit.theme);
     auto v = quietDeskDefaults(board);
     v["ch1.mic"] = 0.0f;
-    v["ch1.gain"] = 0.40f;
+    v["ch1.gain"] = lab::lineGainUnityPos;
     v["ch1.pan"] = 0.5f;
     v["ch1.main"] = 1.0f;
     v["ch1.level"] = lab::unity;
@@ -2214,7 +2238,7 @@ void testAudioEngineSampleRateSwitch(const lab::Kit& kit) {
     const auto board = lab::compose(kit.spec, kit.theme);
     auto v = quietDeskDefaults(board);
     v["ch1.mic"] = 0.0f;
-    v["ch1.gain"] = 0.40f;
+    v["ch1.gain"] = lab::lineGainUnityPos;
     v["ch1.pan"] = 0.5f;
     v["ch1.main"] = 1.0f;
     v["ch1.level"] = lab::unity;
@@ -2333,7 +2357,7 @@ void testAudioEngineCalibrationAndControls(const lab::Kit& kit) {
     auto v = quietDeskDefaults(board);
     v["ch1.mic"] = 1.0f;
     v["ch1.phantom"] = 0.0f;
-    v["ch1.gain"] = 0.80f; // +40 dB in MIC mode
+    v["ch1.gain"] = 40.0f / lab::micGainMaxDb; // +40 dB in MIC mode
     v["ch1.pan"] = 0.0f;
     v["ch1.main"] = 1.0f;
     v["ch1.level"] = lab::unity;
@@ -2429,7 +2453,7 @@ void testAudioEngineStereoLiveBreakNormalization(const lab::Kit& kit) {
                                             [&](const auto& s) { return s.id == stereoId && s.stereo; });
     check(hasStereoStrip, "Expected ch17/18 stereo strip");
     v[stereoId + ".mic"] = 0.0f;
-    v[stereoId + ".gain"] = 0.40f;
+    v[stereoId + ".gain"] = lab::lineGainUnityPos;
     v[stereoId + ".pan"] = 0.5f;
     v[stereoId + ".main"] = 1.0f;
     v[stereoId + ".level"] = lab::unity;
@@ -2474,7 +2498,7 @@ void testAudioEngineNanOutputGainPreservesUnity(const lab::Kit& kit) {
     const auto board = lab::compose(kit.spec, kit.theme);
     auto v = quietDeskDefaults(board);
     v["ch1.mic"] = 0.0f;
-    v["ch1.gain"] = 0.40f;
+    v["ch1.gain"] = lab::lineGainUnityPos;
     v["ch1.pan"] = 0.5f;
     v["ch1.main"] = 1.0f;
     v["ch1.level"] = lab::unity;

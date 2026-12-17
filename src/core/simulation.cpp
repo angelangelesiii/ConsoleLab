@@ -68,7 +68,7 @@ int meterSegments(float level) {
     static const auto thresholds = [] {
         std::array<float, meterDb.size()> result{};
         std::transform(meterDb.rbegin(), meterDb.rend(), result.begin(),
-                       [](int value) { return amp(float(value)); });
+                       [](int value) { return amp(float(value) + vuReferenceDbfs); });
         return result;
     }();
     return int(std::upper_bound(thresholds.begin(), thresholds.end(), level) - thresholds.begin());
@@ -109,7 +109,7 @@ Snapshot simulate(const Spec& s, const Layout& layout, const Values& v, double t
             const auto& feed = sources[index - 1];
             input = {feed.left, feed.right};
         }
-        float trim = amp(get("gain") * 50 - 24 - (get("pad") ? padReductionDb : 0.f));
+        float trim = amp(get("gain") * micGainMaxDb - 36.f - (get("pad") ? padReductionDb : 0.f));
         if (!get("mic"))
             trim *= .9f;
         float raw = input.peak() * trim;

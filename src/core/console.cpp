@@ -309,7 +309,7 @@ string readout(const Item& it, float v, const Spec& spec, const Values& state) {
     if (id.ends_with(".gain")) {
         auto itMic = state.find(id.substr(0, id.find('.')) + ".mic");
         bool mic = itMic == state.end() || itMic->second != 0.f;
-        float dbVal = mic ? 50.f * v : 50.f * v - 20.f;
+        float dbVal = preampGainDb(v, mic);
         if (std::abs(dbVal) < .05f)
             dbVal = 0.f;
         return unit(dbVal, "%+.1f dB");

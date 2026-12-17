@@ -749,15 +749,23 @@ void checkAudioCoreContracts(const Spec& spec, const Layout& board) {
     stateWithMic0["ch1.mic"] = 0.f;
     Values stateWithMic1 = board.defaults();
     stateWithMic1["ch1.mic"] = 1.f;
-    check(readout(*gainIt, 0.4f, spec, stateWithMic0) == "+0.0 dB" &&
+    check(std::abs(micGainMaxDb - 72.f) < 1e-5f &&
+              std::abs(lineGainUnityPos - (20.f / 72.f)) < 1e-5f &&
+              std::abs(preampGainDb(0.f, true) - 0.f) < 1e-5f &&
+              std::abs(preampGainDb(1.f, true) - 72.f) < 1e-5f &&
+              std::abs(preampGainDb(0.f, false) - (-20.f)) < 1e-5f &&
+              std::abs(preampGainDb(1.f, false) - 52.f) < 1e-5f &&
+              std::abs(preampGainDb(lineGainUnityPos, false) - 0.f) < 1e-4f,
+          "Dual-scale +72 dB MIC / -20..+52 dB LINE preamp calibration");
+    check(readout(*gainIt, lineGainUnityPos, spec, stateWithMic0) == "+0.0 dB" &&
               readout(*gainIt, 0.0f, spec, stateWithMic0) == "-20.0 dB" &&
-              readout(*gainIt, 1.0f, spec, stateWithMic0) == "+30.0 dB" &&
-              readout(*gainIt, 0.3999f, spec, stateWithMic0) == "+0.0 dB" &&
-              readout(*gainIt, 0.4f, spec, stateWithMic1) == "+20.0 dB" &&
+              readout(*gainIt, 1.0f, spec, stateWithMic0) == "+52.0 dB" &&
+              readout(*gainIt, lineGainUnityPos - 0.0001f, spec, stateWithMic0) == "+0.0 dB" &&
+              readout(*gainIt, lineGainUnityPos, spec, stateWithMic1) == "+20.0 dB" &&
               readout(*gainIt, 0.0f, spec, stateWithMic1) == "+0.0 dB" &&
-              readout(*gainIt, 1.0f, spec, stateWithMic1) == "+50.0 dB" &&
-              readout(*gainIt, 0.4f, spec, {}) == "+20.0 dB",
-          "Mode-aware dual-scale gain readout");
+              readout(*gainIt, 1.0f, spec, stateWithMic1) == "+72.0 dB" &&
+              readout(*gainIt, lineGainUnityPos, spec, {}) == "+20.0 dB",
+          "Mode-aware dual-scale +72 dB gain readout");
 
     Clip clip;
     check(clip.audio == nullptr, "Clip::audio defaults to null");
@@ -802,13 +810,17 @@ int main(int argc, char** argv) {
         check(simulate(spec, demo, values, 6, tempo).lamps.at("fx.beat") == 1 &&
                   simulate(spec, demo, values, 6.2, tempo).lamps.at("fx.beat") == 0,
               "Tempo LED snapshot");
+        check(meterDb == std::array<int, 12>{15, 10, 6, 3, 0, -3, -6, -12, -18, -24, -36, -48} &&
+                  std::abs(vuReferenceDbfs - (-18.f)) < 1e-5f,
+              "Analog VU meter markings (+15..-48 dB VU, 0 VU = -18 dBFS)");
         for (int j = 0; j < int(meterDb.size()); ++j) {
-            float threshold = std::pow(10.f, meterDb[j] / 20.f);
-            check(meterSegments(threshold) == int(meterDb.size()) - j &&
+            float threshold = std::pow(10.f, (float(meterDb[j]) + vuReferenceDbfs) / 20.f);
+            check(meterSegments(threshold * 1.0005f) == int(meterDb.size()) - j &&
                       meterSegments(threshold * .999f) == int(meterDb.size()) - j - 1,
-                  "Meter calibration " + num(meterDb[j]));
+                  "Analog VU meter calibration " + num(meterDb[j]));
         }
-        check(meterSegments(0) == 0 && meterSegments(2) == 12, "Meter endpoints");
+        check(meterSegments(0) == 0 && meterSegments(0.126f) == 8 && meterSegments(0.71f) == 12,
+              "Analog VU meter endpoints (0 VU = 8 LEDs, +15 VU = 12 LEDs)");
         for (int count : {2, 16, 17, 32}) {
             auto custom = spec;
             custom.effects.resize(count, spec.effects.front());
