@@ -1,0 +1,554 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "audio/audio_engine.hpp"
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <utility>
+
+namespace lab::audio {
+namespace {
+
+int64_t secondsToFrames(double seconds, unsigned sampleRate) noexcept {
+    if (!std::isfinite(seconds) || seconds <= 0.0 || sampleRate == 0) {
+        return 0;
+    }
+    return static_cast<int64_t>(std::llround(seconds * static_cast<double>(sampleRate)));
+}
+
+} // namespace
+
+AudioEngine::AudioEngine(std::unique_ptr<AudioBackend> backend)
+    : backend_(backend ? std::move(backend) : std::make_unique<MiniaudioBackend>()) {}
+
+AudioEngine::~AudioEngine() {
+    stop();
+}
+
+bool AudioEngine::openBackendWithFallback(const std::string& deviceId, unsigned bufferSize) {
+    fallbackWarning_.clear();
+    audioProcessingEnabled_.store(false, std::memory_order_release);
+
+    auto callback = [this](float* outL, float* outR, size_t frames) {
+        if (!audioProcessingEnabled_.load(std::memory_order_acquire)) {
+            if (outL != nullptr && frames > 0) {
+                std::fill_n(outL, frames, 0.0f);
+            }
+            if (outR != nullptr && frames > 0) {
+                std::fill_n(outR, frames, 0.0f);
+            }
+            return;
+        }
+        audioBlockCount_.fetch_add(1, std::memory_order_relaxed);
+        engine_.process(outL, outR, frames);
+    };
+
+    if (backend_->start(deviceId, bufferSize, callback)) {
+        return true;
+    }
+
+    if (!deviceId.empty()) {
+        const std::string firstError = backend_->status().error;
+        if (backend_->start("", bufferSize, callback)) {
+            fallbackWarning_ = "Audio device '" + deviceId + "' unavailable" +
+                               (firstError.empty() ? "" : " (" + firstError + ")") +
+                               "; using System Default";
+            return true;
+        }
+    }
+    return false;
+}
+
+void AudioEngine::joinResampleJob(bool harvestIfMatching) {
+    if (!resampleFuture_.valid()) {
+        return;
+    }
+    ResampleJobResult result = resampleFuture_.get();
+    if (harvestIfMatching && result.jobGen == resampleJobGen_ &&
+        result.sampleRate == activeSampleRate_) {
+        for (auto& [key, resampled] : result.clips) {
+            if (!resampled) {
+                continue;
+            }
+            auto it = resampleCache_.find(key);
+            if (it != resampleCache_.end() && !it->second.sourceToken.expired()) {
+                it->second.byRate[result.sampleRate] = std::move(resampled);
+            }
+        }
+    }
+}
+
+void AudioEngine::publishSessionAndPatch(
+    const Layout& patchLayout,
+    std::vector<std::pair<const DecodedAudio*, std::shared_ptr<const DecodedAudio>>>* missingOut) {
+    for (auto it = resampleCache_.begin(); it != resampleCache_.end();) {
+        if (it->second.sourceToken.expired()) {
+            it = resampleCache_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    auto sessionSnap = std::make_shared<dsp::AudioSessionSnapshot>();
+    sessionSnap->sampleRate = static_cast<double>(activeSampleRate_);
+
+    const bool anySolo = std::any_of(lastSession_.tracks.begin(), lastSession_.tracks.end(),
+                                     [](const Track& t) { return t.solo; });
+
+    std::unordered_map<TrackId, int> trackIdToIndex;
+    int64_t maxClipEndFrame = 0;
+
+    for (const auto& track : lastSession_.tracks) {
+        dsp::AudioTrackRef tr;
+        tr.id = track.id;
+        tr.channels = track.channels;
+        tr.linearGain = std::pow(10.0f, track.gain / 20.0f);
+        tr.active = !track.mute && (!anySolo || track.solo);
+
+        bool hasDecodedClip = false;
+        for (const auto& clip : track.clips) {
+            if (!clip.audio) {
+                continue;
+            }
+            auto srcAudio = std::static_pointer_cast<const DecodedAudio>(clip.audio);
+            hasDecodedClip = true;
+
+            auto& entry = resampleCache_[srcAudio.get()];
+            if (entry.sourceToken.lock().get() != srcAudio.get()) {
+                entry.sourceToken = srcAudio;
+                entry.byRate.clear();
+            }
+            entry.byRate[srcAudio->targetSampleRate] = srcAudio;
+
+            std::shared_ptr<const DecodedAudio> reader;
+            if (const auto rateIt = entry.byRate.find(activeSampleRate_);
+                rateIt != entry.byRate.end()) {
+                reader = rateIt->second;
+            } else if (missingOut != nullptr) {
+                const bool alreadyQueued = std::any_of(
+                    missingOut->begin(), missingOut->end(),
+                    [&](const auto& item) { return item.first == srcAudio.get(); });
+                if (!alreadyQueued) {
+                    missingOut->emplace_back(srcAudio.get(), srcAudio);
+                }
+            } else {
+                auto resampled = resampleDecodedAudio(*srcAudio, activeSampleRate_);
+                entry.byRate[activeSampleRate_] = resampled;
+                reader = std::move(resampled);
+            }
+
+            if (reader) {
+                const int64_t startFrame = secondsToFrames(clip.start, activeSampleRate_);
+                const int64_t scaledLen = secondsToFrames(clip.length, activeSampleRate_);
+                const int64_t lengthFrames =
+                    std::min(reader->totalFrames(), std::max<int64_t>(0, scaledLen));
+                if (lengthFrames > 0) {
+                    tr.clips.push_back(dsp::AudioClipRef{startFrame, lengthFrames, reader});
+                    maxClipEndFrame = std::max(maxClipEndFrame, startFrame + lengthFrames);
+                }
+            }
+        }
+
+        if (hasDecodedClip) {
+            const int idx = static_cast<int>(sessionSnap->tracks.size());
+            trackIdToIndex.emplace(tr.id, idx);
+            sessionSnap->tracks.push_back(std::move(tr));
+        }
+    }
+
+    const int64_t sessionDurFrames = secondsToFrames(lastSession_.duration(), activeSampleRate_);
+    sessionSnap->durationFrames = std::max(maxClipEndFrame, sessionDurFrames);
+
+    auto patchSnap = std::make_shared<dsp::PatchSnapshot>();
+    patchSnap->strips.resize(patchLayout.strips.size());
+
+    auto resolveSocket = [&](const std::string& socketId) -> dsp::ResolvedFeed {
+        dsp::ResolvedFeed feed{};
+        const SourceId sid = lastPatchBay_.at(socketId);
+        if (sid.live()) {
+            return feed;
+        }
+        const auto srcIt = lastRegistry_.sources.find(sid);
+        const auto trkIt = trackIdToIndex.find(sid.track);
+        if (srcIt == lastRegistry_.sources.end() || trkIt == trackIdToIndex.end()) {
+            return feed;
+        }
+        const auto& tr = sessionSnap->tracks[static_cast<size_t>(trkIt->second)];
+        if (sid.channel >= tr.channels) {
+            return feed;
+        }
+        const Properties& p = srcIt->second.properties;
+        feed.trackIndex = trkIt->second;
+        feed.channel = sid.channel;
+        feed.sourceScale = std::pow(10.0f, (p.dbu - 4.0f) / 20.0f);
+        feed.requiresPhantom = p.requiresPhantom;
+        feed.balancedXlr = (p.balanced && p.connector == Connector::Xlr);
+        feed.connected = true;
+        return feed;
+    };
+
+    for (size_t i = 0; i < patchLayout.strips.size(); ++i) {
+        const auto& strip = patchLayout.strips[i];
+        patchSnap->strips[i].xlr = resolveSocket(strip.id + ".xlr");
+        patchSnap->strips[i].line = resolveSocket(strip.id + ".line");
+        if (strip.stereo) {
+            patchSnap->strips[i].right = resolveSocket(strip.id + ".right");
+        }
+    }
+
+    engine_.setSessionSnapshot(std::move(sessionSnap));
+    engine_.setPatchSnapshot(std::move(patchSnap));
+}
+
+void AudioEngine::kickOffAsyncResample(
+    std::vector<std::pair<const DecodedAudio*, std::shared_ptr<const DecodedAudio>>> missing) {
+    if (missing.empty()) {
+        return;
+    }
+    const uint64_t jobGen = ++resampleJobGen_;
+    const unsigned targetRate = activeSampleRate_;
+    resampleFuture_ = std::async(
+        std::launch::async,
+        [jobGen, targetRate, sources = std::move(missing)]() -> ResampleJobResult {
+            ResampleJobResult res;
+            res.jobGen = jobGen;
+            res.sampleRate = targetRate;
+            res.clips.reserve(sources.size());
+            for (const auto& [key, src] : sources) {
+                if (!src) {
+                    continue;
+                }
+                try {
+                    auto resampled = resampleDecodedAudio(*src, targetRate);
+                    res.clips.emplace_back(key, std::move(resampled));
+                } catch (...) {
+                    // Leave failed clip silent rather than terminating the worker thread.
+                }
+            }
+            return res;
+        });
+}
+
+bool AudioEngine::start(const Spec& spec, const Layout& layout, const Values& values,
+                        const std::string& deviceId, unsigned bufferSize) {
+    joinResampleJob(false);
+    backend_->stop();
+
+    spec_ = spec;
+    layout_ = layout;
+    values_ = values;
+    hasTopology_ = true;
+    if (!hasSession_) {
+        lastPatchLayout_ = layout;
+    }
+
+    const bool opened = openBackendWithFallback(deviceId, bufferSize);
+    const AudioStatus st = backend_->status();
+
+    activeSampleRate_ = (opened && st.sampleRate > 0) ? st.sampleRate : 48000u;
+    activeBufferSize_ = (opened && st.bufferSize > 0) ? st.bufferSize
+                                                      : (bufferSize > 0 ? bufferSize : 256u);
+
+    activeGraph_ = dsp::compileGraph(spec_, layout_, values_,
+                                     static_cast<double>(activeSampleRate_), activeBufferSize_);
+    auditionTarget_ = reconcileAudition(auditionTarget_, spec_);
+    engine_.prepare(activeGraph_, static_cast<double>(activeSampleRate_), activeBufferSize_);
+    engine_.setAudition(auditionTarget_);
+    engine_.setOutputGainDb(outputGainDb_);
+    engine_.setLimiterEnabled(limiterEnabled_);
+
+    if (hasSession_) {
+        std::vector<std::pair<const DecodedAudio*, std::shared_ptr<const DecodedAudio>>> missing;
+        publishSessionAndPatch(lastPatchLayout_, &missing);
+        if (!missing.empty()) {
+            kickOffAsyncResample(std::move(missing));
+        }
+    }
+
+    if (opened) {
+        audioProcessingEnabled_.store(true, std::memory_order_release);
+    }
+    return opened;
+}
+
+void AudioEngine::stop() {
+    audioProcessingEnabled_.store(false, std::memory_order_release);
+    joinResampleJob(false);
+    backend_->stop();
+    fallbackWarning_.clear();
+}
+
+bool AudioEngine::reconfigureDevice(const std::string& deviceId, unsigned bufferSize) {
+    joinResampleJob(true);
+    backend_->stop();
+    audioProcessingEnabled_.store(false, std::memory_order_release);
+
+    const unsigned prevSampleRate = activeSampleRate_;
+    const uint64_t processedBlocks = audioBlockCount_.load(std::memory_order_acquire);
+    const dsp::TelemetryFrame tel = engine_.readTelemetry();
+    const bool useTelemetryState = (processedBlocks > blockCountAtTransport_);
+    const bool wasPlaying = useTelemetryState ? tel.playing : transportPlaying_;
+    const double resumeSec =
+        useTelemetryState
+            ? static_cast<double>(tel.playheadFrame) / static_cast<double>(prevSampleRate)
+            : (transportDoSeek_
+                   ? transportSeekSec_
+                   : static_cast<double>(tel.playheadFrame) / static_cast<double>(prevSampleRate));
+    const bool hadSeek = transportDoSeek_ || (resumeSec > 0.0);
+
+    if (!openBackendWithFallback(deviceId, bufferSize)) {
+        return false;
+    }
+
+    const AudioStatus st = backend_->status();
+    const unsigned newSampleRate = (st.sampleRate > 0) ? st.sampleRate : 48000u;
+    const unsigned newBufferSize =
+        (st.bufferSize > 0) ? st.bufferSize : (bufferSize > 0 ? bufferSize : 256u);
+
+    if (newSampleRate != prevSampleRate) {
+        activeSampleRate_ = newSampleRate;
+        activeBufferSize_ = newBufferSize;
+
+        if (hasTopology_) {
+            activeGraph_ = dsp::compileGraph(
+                spec_, layout_, values_, static_cast<double>(activeSampleRate_), activeBufferSize_);
+            auditionTarget_ = reconcileAudition(auditionTarget_, spec_);
+            engine_.prepare(activeGraph_, static_cast<double>(activeSampleRate_),
+                            activeBufferSize_);
+            engine_.setAudition(auditionTarget_);
+            engine_.setOutputGainDb(outputGainDb_);
+            engine_.setLimiterEnabled(limiterEnabled_);
+
+            if (wasPlaying || hadSeek || transportLooping_) {
+                sendTransport(wasPlaying, resumeSec, hadSeek, transportLooping_,
+                              transportLoopInSec_, transportLoopOutSec_);
+            }
+        }
+
+        if (hasSession_) {
+            std::vector<std::pair<const DecodedAudio*, std::shared_ptr<const DecodedAudio>>>
+                missing;
+            publishSessionAndPatch(lastPatchLayout_, &missing);
+            if (!missing.empty()) {
+                kickOffAsyncResample(std::move(missing));
+            }
+        }
+    } else {
+        activeBufferSize_ = newBufferSize;
+    }
+
+    audioProcessingEnabled_.store(true, std::memory_order_release);
+    return true;
+}
+
+std::vector<AudioDeviceInfo> AudioEngine::outputDevices() const {
+    return backend_->enumerateOutputDevices();
+}
+
+AudioStatus AudioEngine::status() const {
+    AudioStatus st = backend_->status();
+    if (st.error.empty() && !fallbackWarning_.empty()) {
+        st.error = fallbackWarning_;
+    }
+    return st;
+}
+
+void AudioEngine::resetXruns() {
+    backend_->resetXruns();
+}
+
+void AudioEngine::syncTopology(const Spec& spec, const Layout& layout, const Values& values) {
+    engine_.reclaimRetired();
+    spec_ = spec;
+    layout_ = layout;
+    values_ = values;
+    hasTopology_ = true;
+
+    auto nextGraph = dsp::compileGraph(spec_, layout_, values_,
+                                       static_cast<double>(activeSampleRate_), activeBufferSize_);
+    activeGraph_ = nextGraph;
+    auditionTarget_ = reconcileAudition(auditionTarget_, spec_);
+    engine_.swapGraph(std::move(nextGraph));
+    engine_.setAudition(auditionTarget_);
+}
+
+void AudioEngine::setControl(const std::string& id, float value) {
+    values_[id] = value;
+    if (activeGraph_) {
+        const int idx = activeGraph_->findParam(id);
+        if (idx >= 0) {
+            engine_.setParam(static_cast<uint32_t>(idx), value);
+        }
+    }
+}
+
+void AudioEngine::syncAllControls(const Values& values) {
+    values_ = values;
+    if (!activeGraph_) {
+        return;
+    }
+    for (uint32_t idx = 0; idx < static_cast<uint32_t>(activeGraph_->paramIds.size()); ++idx) {
+        const auto it = values_.find(activeGraph_->paramIds[idx]);
+        if (it != values_.end()) {
+            engine_.setParam(idx, it->second);
+        }
+    }
+}
+
+void AudioEngine::syncSessionAndPatch(const Session& session, const SourceRegistry& registry,
+                                      const PatchBay& patchBay, const Layout& layout) {
+    engine_.reclaimRetired();
+    joinResampleJob(true);
+    ++resampleJobGen_;
+
+    lastSession_ = session;
+    lastRegistry_ = registry;
+    lastPatchBay_ = patchBay;
+    lastPatchLayout_ = layout;
+    hasSession_ = true;
+
+    publishSessionAndPatch(lastPatchLayout_, nullptr);
+}
+
+void AudioEngine::sendTransport(bool playing, double seekSeconds, bool doSeek, bool looping,
+                                double loopIn, double loopOut) {
+    transportPlaying_ = playing;
+    transportLooping_ = looping;
+    if (doSeek) {
+        transportSeekSec_ = std::max(0.0, seekSeconds);
+    }
+    transportDoSeek_ = doSeek;
+    transportLoopInSec_ = std::max(0.0, loopIn);
+    transportLoopOutSec_ = std::max(transportLoopInSec_, loopOut);
+    blockCountAtTransport_ = audioBlockCount_.load(std::memory_order_acquire);
+
+    const int64_t seekFrame = secondsToFrames(seekSeconds, activeSampleRate_);
+    const int64_t inFrame = secondsToFrames(loopIn, activeSampleRate_);
+    const int64_t outFrame = secondsToFrames(loopOut, activeSampleRate_);
+    engine_.setTransport(playing, seekFrame, doSeek, looping, inFrame, outFrame);
+}
+
+void AudioEngine::setAudition(AuditionTarget target) {
+    if (hasTopology_) {
+        target = reconcileAudition(target, spec_);
+    }
+    auditionTarget_ = target;
+    engine_.setAudition(target);
+}
+
+AuditionTarget AudioEngine::audition() const {
+    return auditionTarget_;
+}
+
+void AudioEngine::setOutputGainDb(float db) {
+    outputGainDb_ = std::isfinite(db) ? std::clamp(db, -96.0f, 18.0f) : 0.0f;
+    engine_.setOutputGainDb(db);
+}
+
+float AudioEngine::outputGainDb() const {
+    return outputGainDb_;
+}
+
+void AudioEngine::setLimiterEnabled(bool on) {
+    limiterEnabled_ = on;
+    engine_.setLimiterEnabled(on);
+}
+
+bool AudioEngine::limiterEnabled() const {
+    return limiterEnabled_;
+}
+
+void AudioEngine::clearClip() {
+    engine_.clearClip();
+    lastTelemetry_.outputClipped = false;
+}
+
+dsp::TelemetryFrame AudioEngine::pollTelemetry() {
+    engine_.reclaimRetired();
+
+    if (resampleFuture_.valid() &&
+        resampleFuture_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        joinResampleJob(true);
+        if (hasSession_) {
+            publishSessionAndPatch(lastPatchLayout_, nullptr);
+        }
+    }
+
+    lastTelemetry_ = engine_.readTelemetry();
+    return lastTelemetry_;
+}
+
+Snapshot AudioEngine::toUiSnapshot(const Spec& spec, const Layout& layout, const TapTempo& tempo,
+                                   double time) const {
+    Snapshot out;
+    auto& lamps = out.lamps;
+    lamps["fx.beat"] = tempo.lit(time) ? 1.0f : 0.0f;
+
+    for (size_t i = 0; i < layout.strips.size(); ++i) {
+        const std::string& id = layout.strips[i].id;
+        const float sig =
+            (i < lastTelemetry_.stripCount) ? lastTelemetry_.stripSig[i] : 0.0f;
+        lamps[id + ".sig"] = sig;
+        lamps[id + ".gr"] = 0.0f;
+    }
+
+    for (int a = 0; a < spec.aux; ++a) {
+        const std::string aid = auxName(a);
+        const float sig = (static_cast<size_t>(a) < lastTelemetry_.auxCount)
+                              ? lastTelemetry_.auxSig[static_cast<size_t>(a)]
+                              : 0.0f;
+        lamps[aid + ".sig"] = sig;
+        lamps[aid + ".l"] = sig;
+        lamps[aid + ".r"] = sig;
+    }
+
+    for (size_t g = 0; g < spec.groups.size(); ++g) {
+        const std::string gid = "sub" + spec.groups[g];
+        const float l = (g < lastTelemetry_.groupCount) ? lastTelemetry_.subL[g] : 0.0f;
+        const float r = (g < lastTelemetry_.groupCount) ? lastTelemetry_.subR[g] : 0.0f;
+        lamps[gid + ".sig"] = std::max(l, r);
+        lamps[gid + ".l"] = l;
+        lamps[gid + ".r"] = r;
+    }
+
+    lamps["fx.sig"] = lastTelemetry_.fxSig;
+    lamps["fx.l"] = lastTelemetry_.fxSig;
+    lamps["fx.r"] = lastTelemetry_.fxSig;
+
+    lamps["return.sig"] = std::max(lastTelemetry_.returnL, lastTelemetry_.returnR);
+    lamps["return.l"] = lastTelemetry_.returnL;
+    lamps["return.r"] = lastTelemetry_.returnR;
+
+    lamps["main.sig"] = std::max(lastTelemetry_.mainL, lastTelemetry_.mainR);
+    lamps["main.l"] = lastTelemetry_.mainL;
+    lamps["main.r"] = lastTelemetry_.mainR;
+
+    lamps["L"] = lastTelemetry_.monitorL;
+    lamps["R"] = lastTelemetry_.monitorR;
+    out.listening = lastTelemetry_.pflActive;
+    out.afl = lastTelemetry_.aflActive;
+
+    lamps["room.l"] = lastTelemetry_.roomL;
+    lamps["room.r"] = lastTelemetry_.roomR;
+    lamps["room"] = std::max(lastTelemetry_.roomL, lastTelemetry_.roomR);
+
+    lamps["phones.l"] = lastTelemetry_.phonesL;
+    lamps["phones.r"] = lastTelemetry_.phonesR;
+    lamps["phones"] = std::max(lastTelemetry_.phonesL, lastTelemetry_.phonesR);
+
+    return out;
+}
+
+SourceLevels AudioEngine::toSourceLevels() const {
+    SourceLevels levels;
+    const size_t count = std::min(lastTelemetry_.sourceCount, dsp::TelemetryFrame::maxSources);
+    for (size_t i = 0; i < count; ++i) {
+        levels[lastTelemetry_.sourceIds[i]] = lastTelemetry_.sourcePeaks[i];
+    }
+    return levels;
+}
+
+bool AudioEngine::isResampling() const noexcept {
+    return resampleFuture_.valid();
+}
+
+} // namespace lab::audio

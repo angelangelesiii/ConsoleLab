@@ -14,8 +14,11 @@
 #include <new>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
+#include "audio/audio_backend.hpp"
 #include "audio/audio_decoder.hpp"
+#include "audio/audio_engine.hpp"
 #include "core/console.hpp"
 #include "core/stage.hpp"
 #include "dsp/console_engine.hpp"
@@ -1961,6 +1964,359 @@ void testDecodedAudioInConsoleEngine(const lab::Kit& kit) {
     check(peakAbs(outL) > 0.4f && peakAbs(outR) > 0.2f && peakAbs(outL) > peakAbs(outR) * 1.5f,
           "ConsoleEngine must play back decoded stereo TrackReader L/R channels accurately");
 }
+
+class NullAudioBackend final : public lab::audio::AudioBackend {
+  public:
+    struct CapturedAudio {
+        std::vector<float> left;
+        std::vector<float> right;
+    };
+
+    void setDeviceConfig(unsigned sampleRate, unsigned bufferSize = 256) {
+        configuredSampleRate_ = sampleRate;
+        configuredBufferSize_ = bufferSize;
+    }
+
+    void setFailDeviceId(std::string id) { failDeviceId_ = std::move(id); }
+    void setFailAll(bool failAll) { failAll_ = failAll; }
+
+    std::vector<lab::audio::AudioDeviceInfo> enumerateOutputDevices() const override {
+        return {
+            {"", "System Default", true},
+            {"usb-interface", "USB Studio Interface", false},
+        };
+    }
+
+    bool start(const std::string& deviceId, unsigned bufferSize,
+               lab::audio::AudioCallback callback) override {
+        stop();
+        status_.error.clear();
+        if (failAll_ || (!deviceId.empty() && deviceId == failDeviceId_)) {
+            status_.running = false;
+            status_.deviceId = deviceId;
+            status_.deviceName.clear();
+            status_.error = "Mock backend rejected device: " +
+                            (deviceId.empty() ? std::string("<default>") : deviceId);
+            return false;
+        }
+        callback_ = std::move(callback);
+        status_.running = true;
+        status_.deviceId = deviceId;
+        status_.deviceName = deviceId.empty() ? "System Default" : deviceId;
+        status_.sampleRate = configuredSampleRate_;
+        status_.bufferSize = bufferSize > 0 ? bufferSize : configuredBufferSize_;
+        return true;
+    }
+
+    void stop() override {
+        status_.running = false;
+        callback_ = {};
+    }
+
+    lab::audio::AudioStatus status() const override { return status_; }
+
+    void resetXruns() override { status_.xrunCount = 0; }
+
+    CapturedAudio pumpBlocks(size_t blocks) {
+        check(status_.running && callback_, "NullAudioBackend must be running before pumpBlocks");
+        const size_t block = status_.bufferSize;
+        CapturedAudio out;
+        out.left.resize(blocks * block, 0.0f);
+        out.right.resize(blocks * block, 0.0f);
+
+        {
+            ScopedNoAlloc noAlloc;
+            for (size_t b = 0; b < blocks; ++b) {
+                callback_(out.left.data() + b * block, out.right.data() + b * block, block);
+            }
+            check(noAlloc.allocations() == 0,
+                  "AudioBackend callback must perform zero heap allocations");
+        }
+        return out;
+    }
+
+  private:
+    unsigned configuredSampleRate_ = 48000;
+    unsigned configuredBufferSize_ = 256;
+    std::string failDeviceId_;
+    bool failAll_ = false;
+    lab::audio::AudioCallback callback_;
+    lab::audio::AudioStatus status_;
+};
+
+void testAudioEngineLifecycleAndPlayback(const lab::Kit& kit) {
+    const auto board = lab::compose(kit.spec, kit.theme);
+    auto v = quietDeskDefaults(board);
+    v["ch1.mic"] = 0.0f;
+    v["ch1.gain"] = 0.40f;
+    v["ch1.pan"] = 0.5f;
+    v["ch1.main"] = 1.0f;
+    v["ch1.level"] = lab::unity;
+    v["main.level"] = lab::unity;
+
+    auto backend = std::make_unique<NullAudioBackend>();
+    backend->setDeviceConfig(48000, 256);
+    auto* rawBackend = backend.get();
+
+    lab::audio::AudioEngine engine(std::move(backend));
+    check(engine.start(kit.spec, board, v, "", 256), "AudioEngine::start must succeed");
+    check(engine.status().running && engine.status().sampleRate == 48000 &&
+              engine.status().bufferSize == 256,
+          "AudioEngine status must reflect 48000 Hz / 256 frames");
+
+    const auto wav = makeStereoWav16(44100, 44100, 1000.0, 0.5f, 1000.0, 0.5f);
+    auto decoded = lab::audio::decodeAudioMemory(wav.data(), wav.size(), "stem1", 48000);
+    lab::Session session;
+    session.append({decoded.track});
+    const lab::TrackId trackId = session.tracks.at(0).id;
+
+    lab::SourceRegistry reg;
+    reg.sync(session, 0);
+    lab::PatchBay bay;
+    check(bay.connect({{trackId, 0}, "ch1.line"}, reg, board), "Patch Track 1 -> ch1.line");
+
+    engine.syncSessionAndPatch(session, reg, bay, board);
+    engine.sendTransport(true, 0.0, true, false, 0.0, 10.0);
+
+    const auto captured = rawBackend->pumpBlocks(10);
+    check(peakAbs(captured.left) > 0.1f && peakAbs(captured.right) > 0.1f,
+          "AudioEngine playback must produce non-zero stereo output");
+
+    const auto tel = engine.pollTelemetry();
+    check(tel.playheadFrame == 2560, "10 blocks of 256 frames must advance playhead to 2560");
+
+    const auto srcLevels = engine.toSourceLevels();
+    check(srcLevels.at({trackId, 0}) > 0.1f, "toSourceLevels must report active track peak > 0.1");
+
+    lab::TapTempo tempo;
+    tempo.tap(0.0);
+    const auto snap = engine.toUiSnapshot(kit.spec, board, tempo, 0.02);
+    check(snap.lamps.at("fx.beat") == 1.0f, "toUiSnapshot must populate fx.beat");
+    check(snap.lamps.at("ch1.sig") > 0.1f && snap.lamps.at("ch1.gr") == 0.0f,
+          "toUiSnapshot must populate strip .sig and .gr");
+    check(snap.lamps.at("main.l") > 0.1f && snap.lamps.at("L") > 0.1f &&
+              snap.lamps.at("R") > 0.1f,
+          "toUiSnapshot must populate main.l, L, and R");
+    check(snap.lamps.contains("aux1.sig") && snap.lamps.contains("aux1.l") &&
+              snap.lamps.contains("aux1.r") && snap.lamps.contains("subA.sig") &&
+              snap.lamps.contains("subA.l") && snap.lamps.contains("subA.r") &&
+              snap.lamps.contains("fx.sig") && snap.lamps.contains("return.sig") &&
+              snap.lamps.contains("room") && snap.lamps.contains("room.l") &&
+              snap.lamps.contains("room.r") && snap.lamps.contains("phones") &&
+              snap.lamps.contains("phones.l") && snap.lamps.contains("phones.r"),
+          "toUiSnapshot must include all meter keys read by Paint::draw()");
+}
+
+void testAudioEngineSampleRateSwitch(const lab::Kit& kit) {
+    const auto board = lab::compose(kit.spec, kit.theme);
+    auto v = quietDeskDefaults(board);
+    v["ch1.mic"] = 0.0f;
+    v["ch1.gain"] = 0.40f;
+    v["ch1.pan"] = 0.5f;
+    v["ch1.main"] = 1.0f;
+    v["ch1.level"] = lab::unity;
+    v["main.level"] = lab::unity;
+
+    auto backend = std::make_unique<NullAudioBackend>();
+    backend->setDeviceConfig(48000, 256);
+    auto* rawBackend = backend.get();
+
+    lab::audio::AudioEngine engine(std::move(backend));
+    check(engine.start(kit.spec, board, v, "", 256), "Start at 48 kHz");
+
+    const auto wav = makeStereoWav16(44100, 44100, 1000.0, 0.5f, 500.0, 0.5f);
+    auto decoded = lab::audio::decodeAudioMemory(wav.data(), wav.size(), "rate_switch", 48000);
+    lab::Session session;
+    session.append({decoded.track});
+    const lab::TrackId trackId = session.tracks.at(0).id;
+
+    lab::SourceRegistry reg;
+    reg.sync(session, 0);
+    lab::PatchBay bay;
+    check(bay.connect({{trackId, 0}, "ch1.line"}, reg, board), "Patch Track 1 -> ch1.line");
+
+    engine.syncSessionAndPatch(session, reg, bay, board);
+    engine.sendTransport(true, 0.0, true, false, 0.0, 10.0);
+    const auto initialOut = rawBackend->pumpBlocks(4);
+    check(peakAbs(initialOut.left) > 0.1f, "Must play cleanly at 48 kHz before switch");
+
+    // Pan hard left right before switching sample rates to verify latest control values persist.
+    engine.setControl("ch1.pan", 0.0f);
+
+    rawBackend->setDeviceConfig(96000, 256);
+    check(engine.reconfigureDevice("", 256), "reconfigureDevice to 96 kHz must succeed");
+    check(engine.status().sampleRate == 96000, "Status must report 96000 Hz");
+
+    for (int i = 0; i < 400; ++i) {
+        (void)engine.pollTelemetry();
+        if (!engine.isResampling()) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    check(!engine.isResampling(), "Background re-resample must complete within timeout");
+
+    const auto switchedOut = rawBackend->pumpBlocks(10);
+    const auto tel = engine.pollTelemetry();
+    check(peakAbs(switchedOut.left) > 0.1f && peakAbs(switchedOut.right) < 1e-4f,
+          "96 kHz switch must produce clean non-zero audio and preserve latest pan=0 control");
+    check(tel.playheadFrame >= 2560 + 2048 - 8,
+          "Playhead must resume at scaled 96 kHz frame position and advance cleanly");
+}
+
+void testAudioEngineDeviceOpenFailureFallback(const lab::Kit& kit) {
+    const auto board = lab::compose(kit.spec, kit.theme);
+    const auto v = quietDeskDefaults(board);
+
+    auto backend = std::make_unique<NullAudioBackend>();
+    backend->setDeviceConfig(48000, 256);
+    backend->setFailDeviceId("missing-usb-dac");
+    auto* rawBackend = backend.get();
+
+    lab::audio::AudioEngine engine(std::move(backend));
+    check(engine.start(kit.spec, board, v, "", 256), "Start on System Default");
+    check(engine.status().running && engine.status().error.empty(),
+          "Default start must have no error");
+
+    check(engine.reconfigureDevice("missing-usb-dac", 256),
+          "reconfigureDevice with missing device must fall back to System Default");
+    const auto fallbackStatus = engine.status();
+    check(fallbackStatus.running && fallbackStatus.deviceId.empty() && !fallbackStatus.error.empty(),
+          "Fallback to System Default must run and record warning in status().error");
+
+    rawBackend->setFailAll(true);
+    check(!engine.reconfigureDevice("", 256),
+          "reconfigureDevice must return false when even System Default fails");
+    const auto failStatus = engine.status();
+    check(!failStatus.running && !failStatus.error.empty(),
+          "Failed open must leave running=false with non-empty error");
+
+    // Verify MiniaudioBackend safe non-hardware error contract.
+    lab::audio::MiniaudioBackend realBackend;
+    (void)realBackend.enumerateOutputDevices();
+    check(!realBackend.start("nonexistent-consolelab-device-id", 256,
+                             [](float*, float*, size_t) {}),
+          "MiniaudioBackend must reject unknown explicit deviceId");
+    check(!realBackend.status().running && !realBackend.status().error.empty(),
+          "MiniaudioBackend failed start must set non-empty error");
+    realBackend.stop();
+}
+
+void testAudioEngineTopologyShrinkAuditionFallback(const lab::Kit& kit) {
+    lab::Spec spec4 = kit.spec;
+    spec4.aux = 4;
+    const auto board4 = lab::compose(spec4, kit.theme);
+    const auto v4 = quietDeskDefaults(board4);
+
+    auto backend = std::make_unique<NullAudioBackend>();
+    backend->setDeviceConfig(48000, 256);
+
+    lab::audio::AudioEngine engine(std::move(backend));
+    check(engine.start(spec4, board4, v4, "", 256), "Start with 4 auxes");
+    engine.setAudition({lab::AuditionBus::Aux4, lab::AuditionLegs::Stereo});
+    check(engine.audition() == lab::AuditionTarget{lab::AuditionBus::Aux4, lab::AuditionLegs::Stereo},
+          "Audition must select Aux4 on 4-aux console");
+
+    lab::Spec spec2 = kit.spec;
+    spec2.aux = 2;
+    const auto board2 = lab::compose(spec2, kit.theme);
+    engine.syncTopology(spec2, board2, quietDeskDefaults(board2));
+    check(engine.audition() == lab::AuditionTarget{lab::AuditionBus::Main, lab::AuditionLegs::Stereo},
+          "Shrinking to 2 auxes must reconcile Aux4 audition back to Main Stereo");
+}
+
+void testAudioEngineCalibrationAndControls(const lab::Kit& kit) {
+    const auto board = lab::compose(kit.spec, kit.theme);
+    auto v = quietDeskDefaults(board);
+    v["ch1.mic"] = 1.0f;
+    v["ch1.phantom"] = 0.0f;
+    v["ch1.gain"] = 0.80f; // +40 dB in MIC mode
+    v["ch1.pan"] = 0.0f;
+    v["ch1.main"] = 1.0f;
+    v["ch1.level"] = lab::unity;
+    v["main.level"] = lab::unity;
+
+    auto backend = std::make_unique<NullAudioBackend>();
+    backend->setDeviceConfig(96000, 256);
+    auto* rawBackend = backend.get();
+
+    lab::audio::AudioEngine engine(std::move(backend));
+    check(engine.outputDevices().size() == 2, "outputDevices must enumerate backend devices");
+    check(engine.start(kit.spec, board, v, "", 256), "Start at 96 kHz");
+    check(engine.status().sampleRate == 96000, "Must report 96 kHz device rate");
+
+    // Decode a 44.1 kHz WAV at 48 kHz, then sync into 96 kHz engine (triggers on-the-fly resample).
+    const auto wav = makeStereoWav16(44100, 44100, 1000.0, 0.12589254f, 1000.0, 0.12589254f);
+    auto decoded = lab::audio::decodeAudioMemory(wav.data(), wav.size(), "condenser_stem", 48000);
+    lab::Session session;
+    session.append({decoded.track});
+    const lab::TrackId trackId = session.tracks.at(0).id;
+
+    lab::SourceRegistry reg;
+    reg.sync(session, 0);
+    // Apply -36 dBu phantom condenser properties.
+    reg.sources.at({trackId, 0}).properties = lab::presets[1];
+
+    lab::PatchBay bay;
+    check(bay.connect({{trackId, 0}, "ch1.xlr"}, reg, board), "Patch condenser -> ch1.xlr");
+
+    engine.syncSessionAndPatch(session, reg, bay, board);
+    engine.sendTransport(true, 0.0, true, false, 0.0, 10.0);
+
+    // With +48V off, phantom condenser must be silent.
+    auto outOff = rawBackend->pumpBlocks(4);
+    check(peakAbs(outOff.left) == 0.0f && peakAbs(outOff.right) == 0.0f,
+          "Phantom-powered source must remain silent when ch1.phantom == 0");
+
+    // Enable +48V and verify -36 dBu + 40 dB gain reaches -18 dBFS (~0.126).
+    engine.setControl("ch1.phantom", 1.0f);
+    auto outOn = rawBackend->pumpBlocks(6);
+    check(std::abs(peakAbs(outOn.left) - 0.12589f) < 0.01f && peakAbs(outOn.right) < 1e-5f,
+          "Enabled +48V must pass calibrated -36 dBu condenser level to ch1 L");
+
+    // Verify syncTopology + setControl followed immediately by sample-rate switch does not wedge params.
+    auto vSync = v;
+    vSync["ch1.phantom"] = 1.0f;
+    engine.syncTopology(kit.spec, board, vSync);
+    engine.setControl("ch1.pan", 1.0f); // Pan hard right before pumping a block, then switch rate.
+
+    rawBackend->setDeviceConfig(48000, 256);
+    check(engine.reconfigureDevice("", 256), "Switch 96 kHz -> 48 kHz must succeed");
+    // Original 48 kHz clip was already in resampleCache_, so no async resample should be pending.
+    check(!engine.isResampling(),
+          "Switching back to original 48 kHz sample rate must reuse cached audio immediately");
+
+    auto out48 = rawBackend->pumpBlocks(6);
+    check(peakAbs(out48.right) > 0.08f && peakAbs(out48.left) < 1e-4f,
+          "Latest setControl(ch1.pan=1) before rate switch must apply cleanly after switch");
+
+    // Verify Track::mute, outputGainDb, limiterEnabled, clearClip, and resetXruns.
+    session.tracks[0].mute = true;
+    engine.syncSessionAndPatch(session, reg, bay, board);
+    auto outMuted = rawBackend->pumpBlocks(4);
+    float tailPeakR = 0.0f;
+    for (size_t i = outMuted.right.size() - 256; i < outMuted.right.size(); ++i) {
+        tailPeakR = std::max(tailPeakR, std::abs(outMuted.right[i]));
+    }
+    check(tailPeakR < 1e-6f && engine.pollTelemetry().mainR < 1e-6f,
+          "Track mute in Session must silence playback");
+
+    session.tracks[0].mute = false;
+    engine.syncSessionAndPatch(session, reg, bay, board);
+    engine.setLimiterEnabled(false);
+    check(!engine.limiterEnabled(), "limiterEnabled() must reflect false");
+    engine.setControl("main.level", 1.0f); // +10 dB above unity to push > 0 dBFS
+    engine.setOutputGainDb(18.0f);
+    check(engine.outputGainDb() == 18.0f, "outputGainDb() must reflect +18 dB");
+    (void)rawBackend->pumpBlocks(8); // drive > 1.0f so clip latches
+    check(engine.pollTelemetry().outputClipped, "Clip must latch when limiter disabled and > 0 dBFS");
+    engine.clearClip();
+    check(!engine.pollTelemetry().outputClipped, "clearClip() must clear latched clip");
+    engine.resetXruns();
+    check(engine.status().xrunCount == 0, "resetXruns() must clear xrun count");
+    engine.stop();
+    check(!engine.status().running, "stop() must mark backend not running");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1984,7 +2340,12 @@ int main(int argc, char** argv) {
         testDecodeWavAndResample();
         testDecodeErrorAndBudget();
         testDecodedAudioInConsoleEngine(kit);
-        std::cout << "All DSP primitives, ConsoleGraph, ConsoleEngine, and AudioDecoder tests passed\n";
+        testAudioEngineLifecycleAndPlayback(kit);
+        testAudioEngineSampleRateSwitch(kit);
+        testAudioEngineDeviceOpenFailureFallback(kit);
+        testAudioEngineTopologyShrinkAuditionFallback(kit);
+        testAudioEngineCalibrationAndControls(kit);
+        std::cout << "All DSP primitives, ConsoleGraph, ConsoleEngine, AudioDecoder, and AudioEngine tests passed\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;

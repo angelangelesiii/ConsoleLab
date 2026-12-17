@@ -193,6 +193,9 @@ void ConsoleEngine::prepare(std::shared_ptr<ConsoleGraph> graph, double sampleRa
     uiGraphGen_.store(graphSlot_.currentGen(), std::memory_order_release);
     hasPendingParam_ = false;
     pendingParam_ = {};
+    paramQueue_.clear();
+    transportQueue_.clear();
+    auditionQueue_.clear();
 
     limiter_.prepare(sampleRate_, maxBlockSize_);
     outputGain_.reset(requestedOutputLinear_.load(std::memory_order_relaxed));
