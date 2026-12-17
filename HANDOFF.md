@@ -66,7 +66,11 @@ Get-Content build/perf/checks.txt
 - **Windows x64 MSVC 2022 (`/W4`, 0 warnings):**
   - `build-core` (`CONSOLE_UI=OFF`): **3/3 CTests PASS** (`desk`, `artwork`, `audio_engine`), zero audio-thread allocations (`ScopedNoAlloc`), 32-strip / 4-aux / 48 kHz / 256-sample average DSP block time **`~0.24–0.36 ms`**.
   - `build` (`CONSOLE_UI=ON`): **3/3 CTests PASS**, **`--workspace-shots` 177/177 PASS** (`~83.4 FPS` workspace with 11 cables, `~194.4 FPS` tracks with dual-layer Peak+RMS waveforms & vertical waveform zoom), **`--verify` 37/37 PASS** (`67.8 FPS` meter / `70.9 FPS` drag on default 22-in desk; `59.5 FPS` meter / `54.0 FPS` drag on 32-mono stress case), **`--capture` 31/31 bare hardware views clean** (audition glow suppressed when `workspace == false`).
-- **Open / Future work:**
-  - Channel 3-band EQ, 100 Hz HPF, 7-band Master GEQ, 1-knob compressor, and 16 Kessler-Vogt FX DSP algorithms.
-  - Project save/load (`.consolelab`), device presets, undo/redo, live hardware mic capture, and optional disk streaming behind `TrackReader`.
-  - macOS (`CoreAudio`), Linux (`ALSA`/`PulseAudio`/`PipeWire`), integrated GPUs, and screen-sharing verification.
+- **Open / Future work (see [docs/ROADMAP.md](docs/ROADMAP.md) for the full 7-milestone roadmap):**
+  - **M1:** `.consolelab` session saving, portable audio bundles, and one-click `.zip` session export/import.
+  - **M2:** Audio engine & UI/GPU optimization and hardening (`>=60 FPS` on 32-strip stress case, soak tests, cross-platform validation).
+  - **M3:** Built-in AM2442 DSP (100 Hz HPF, 3-band EQ, 7-band GEQ, 1-knob compressor w/ GR LED, all 16 Kessler-Vogt FX algorithms).
+  - **M4:** Reusable multi-console architecture (`2+` additional mixer families, `3+` active mixers in workspace).
+  - **M5:** Outboard 19" racks & stage boxes (Kessler-Vogt rack FX, AAFx DD22, AAFx EQ312, Cranial A-DI 500, Cranial P-DI 500, Everest 16-102, Everest 102).
+  - **M6:** Universal Undo/Redo across every reversible user action.
+  - **M7:** Public Alpha release (Windows x64 installer + portable zip, sample teaching sessions, clean-room/license audit).
