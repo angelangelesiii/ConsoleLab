@@ -1,19 +1,71 @@
 # ConsoleLab AM2442
 
-A free educational mixing desk for teaching gain structure, sends, routing and monitoring over a screen share. Move the physical controls and follow the simulated meters. The current application is silent and uses deterministic signal envelopes. The title bar contains the menus. A floating transport controls a detachable, color-coded WAV timeline.
+A free educational mixing desk for teaching gain structure, sends, routing and monitoring over a screen share. Move the physical controls and follow the meters. Imported WAV, FLAC and MP3 stems play through a lock-free real-time audio engine and the AM2442 routing graph. Audio I/O uses miniaudio (WASAPI on Windows, CoreAudio on macOS, and ALSA, PulseAudio or JACK on Linux); optional ASIO support is Windows-only. The built-in Night Session demo and simulated live inputs use deterministic signal envelopes. The title bar contains the menus. A floating transport controls a detachable, color-coded timeline.
 
 ![ConsoleLab workspace with source meters, the AM2442 desk and transport](docs/reference/workspace.png)
 
-## Run on Windows
+## Build and run
 
-Install Git, CMake 3.24+, Ninja and Visual Studio C++ Build Tools with the x64 Windows SDK. From the repository root in PowerShell run `.\run.cmd`. The first build downloads dependencies. The final artwork is checked in, so Blender is optional.
+The first build downloads the pinned CMake dependencies. The final artwork is checked in, so Blender is optional.
+
+### Windows
+
+Install Git, CMake 3.24+, Ninja and Visual Studio C++ Build Tools with the x64 Windows SDK. From the repository root in PowerShell run:
+
+```powershell
+.\run.cmd --build-only
+ctest --test-dir build --output-on-failure
+.\build\ConsoleLab.exe
+```
+
+The default Windows build includes optional ASIO support. To build without the GUI, use the headless commands below.
+
+### macOS
+
+Install Xcode Command Line Tools and Homebrew, then install CMake and Ninja:
+
+```sh
+brew install cmake ninja
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCONSOLE_UI=ON -DCONSOLE_ASIO=OFF
+cmake --build build --parallel 2
+ctest --test-dir build --output-on-failure
+./build/ConsoleLab
+```
+
+Audio uses CoreAudio. ASIO is not available on macOS.
+
+### Linux (Ubuntu/Debian)
+
+Install the compiler, CMake, Ninja, X11/OpenGL development files for Visage, and audio development files for miniaudio:
+
+```sh
+sudo apt-get update
+sudo apt-get install build-essential cmake ninja-build git pkg-config \
+  libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev \
+  libxkbcommon-dev libgl1-mesa-dev libglu1-mesa-dev libvulkan-dev \
+  libasound2-dev libpulse-dev libjack-jackd2-dev
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCONSOLE_UI=ON -DCONSOLE_ASIO=OFF
+cmake --build build --parallel 2
+ctest --test-dir build --output-on-failure
+./build/ConsoleLab
+```
+
+### Headless core tests
+
+These commands build the core, DSP and audio tests without the Visage GUI, a GPU window or an audio device:
+
+```sh
+cmake -S . -B build-core -G Ninja -DCMAKE_BUILD_TYPE=Release -DCONSOLE_UI=OFF -DCONSOLE_ASIO=OFF
+cmake --build build-core --parallel 2
+ctest --test-dir build-core --output-on-failure
+```
 
 ## Try the desk
 
 The desk opens unpatched. Click a red live connector, then a channel MIC jack. The five LEDs show activity at the source. Console meters follow the patch and the selected input.
 
 - **5** frames the workspace. **6** focuses the Source Cloud. **1–4** show the desk, four strips, faders and masters.
-- **F3** opens Tracks. Press **Space** to start the silent playhead. Try patching Keys L and R to the stereo LINE inputs on 17/18.
+- **F3** opens Tracks. Press **Space** to start playback. Import WAV, FLAC or MP3 files to hear real-time audio through the console; the built-in demo remains envelope-only. Try patching Keys L and R to the stereo LINE inputs on 17/18.
 - Drag the top grip to move the desk. Hold **Ctrl + Space** and drag to pan. The wheel zooms at the pointer.
 - Right-click a source to choose its icon or edit its properties. **OPTIONS** below the desk sets levels, resets the board or removes cables.
 
