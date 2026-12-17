@@ -170,11 +170,9 @@ struct Desk : visage::ApplicationWindow {
             break;
         case A::Collapse:
             shell.transportView.minimized = !shell.transportView.minimized;
-            if (shell.transportView.minimized)
-                shell.outputMenuOpen = false;
+            shell.outputPopupOpen = false;
             break;
-        case A::Seek:
-            syncAudioTransport(true);
+        case A::OutputPopup:
             break;
         case A::OutputVolume:
             setOutputGainDb(shell.outGainDb);
@@ -252,6 +250,9 @@ struct Desk : visage::ApplicationWindow {
         stage.sync(shell.session, board);
         shell.outGainDb = audioSettings.outputGainDb;
         shell.limiterEnabled = audioSettings.limiterEnabled;
+        shell.audioDriverName = audioEngine.status().driverName;
+        if (shell.audioDriverName.empty())
+            shell.audioDriverName = "WASAPI";
         shell.onSessionChanged = [this] { syncAudioSessionAndPatch(); };
         shell.onTransportChanged = [this](bool /*playing*/, double /*seekSec*/, bool doSeek) {
             syncAudioTransport(doSeek);
@@ -431,6 +432,8 @@ struct Desk : visage::ApplicationWindow {
     void setAudition(AuditionTarget targetAudition) {
         audition = reconcileAudition(targetAudition, kit.spec);
         paint.audition = audition;
+        shell.auditionLabel =
+            audition.bus == AuditionBus::None ? "OFF" : ui::auditionLabel(audition, board);
         if (audioStarted)
             audioEngine.setAudition(audition);
     }
@@ -459,7 +462,7 @@ struct Desk : visage::ApplicationWindow {
         showAudioSettings = true;
         setup = confirm = help = replaceExample = false;
         shell.menu = -1;
-        shell.outputMenuOpen = false;
+        shell.outputPopupOpen = false;
         audioDeviceScroll = 0;
         buttons.clear();
         dragged = -1;
@@ -476,6 +479,8 @@ struct Desk : visage::ApplicationWindow {
             audioStarted = true;
             auto st = audioEngine.status();
             shell.audioSampleRate = st.sampleRate > 0 ? st.sampleRate : 48000u;
+            if (!st.driverName.empty())
+                shell.audioDriverName = st.driverName;
             audioSettings.deviceId = st.deviceId;
             audioSettings.bufferSize = st.bufferSize > 0 ? st.bufferSize : audioSettings.bufferSize;
             if (!wasStarted) {
@@ -566,6 +571,8 @@ struct Desk : visage::ApplicationWindow {
                 auto st = audioEngine.status();
                 audioRunning = st.running;
                 shell.audioSampleRate = st.sampleRate > 0 ? st.sampleRate : 48000u;
+                if (!st.driverName.empty())
+                    shell.audioDriverName = st.driverName;
                 if (!shell.session.demo && audioRunning) {
                     const double sr =
                         double(shell.audioSampleRate > 0 ? shell.audioSampleRate : 48000u);
@@ -575,7 +582,7 @@ struct Desk : visage::ApplicationWindow {
                          (!expectTransportSeek ||
                           std::abs(telCursor - expectedTransportSeekSec) < 0.08))) {
                         ignoreTransportTelUntil = 0;
-                        if (!shell.seek && tracks.active.action != ui::Action::Seek)
+                        if (tracks.active.action != ui::Action::Seek)
                             shell.session.cursor = telCursor;
                         shell.session.playing = tel.playing;
                     }
@@ -644,6 +651,8 @@ struct Desk : visage::ApplicationWindow {
         {
             auto st = audioEngine.status();
             shell.audioSampleRate = st.sampleRate > 0 ? st.sampleRate : 48000u;
+            if (!st.driverName.empty())
+                shell.audioDriverName = st.driverName;
             if (!audioStarted)
                 flash("Audio unavailable: " +
                           (st.error.empty() ? string("device error") : st.error),
@@ -765,22 +774,23 @@ struct Desk : visage::ApplicationWindow {
                 return;
             }
             if (e.shouldTriggerPopup()) {
-                if (shell.outAreaRect.contains(p.x, p.y)) {
-                    shell.openOutputMenu(p);
+                if (shell.meterRect.contains(p.x, p.y) || shell.outButtonRect.contains(p.x, p.y)) {
+                    shell.openOutputPopup();
                     tipUntil = 0;
                     redraw();
                     return;
                 }
-                if (shell.outputMenuOpen) {
-                    shell.outputMenuOpen = false;
+                if (shell.outputPopupOpen) {
+                    shell.outputPopupOpen = false;
                     redraw();
                     return;
                 }
             }
             if (e.isLeftButton()) {
-                const bool wasOutputMenu = shell.outputMenuOpen;
+                const bool wasOutputPopup = shell.outputPopupOpen;
                 auto hit = shell.click(p);
-                if (wasOutputMenu && (hit.action == ui::Action::None || hit.action == ui::Action::Surface)) {
+                if (wasOutputPopup &&
+                    (hit.action == ui::Action::None || hit.action == ui::Action::Surface)) {
                     redraw();
                     return;
                 }
@@ -910,12 +920,6 @@ struct Desk : visage::ApplicationWindow {
             redraw();
             return;
         }
-        if (shell.seek) {
-            shell.drag(p.x);
-            syncAudioTransport(true);
-            redraw();
-            return;
-        }
         float dy = last.y - p.y;
         if (panning) {
             cam.x += (last.x - p.x) / cam.z;
@@ -935,7 +939,6 @@ struct Desk : visage::ApplicationWindow {
         stage.release(world(e.position), board);
         syncAudioSessionIfChanged();
         shell.panel.held = {};
-        shell.seek = false;
         shell.draggingOutput = false;
         controls.at("fx.tap") = 0;
         panning = false;
@@ -950,8 +953,7 @@ struct Desk : visage::ApplicationWindow {
             stage.dismiss();
             setCursorStyle(visage::MouseCursor::Arrow);
             shell.menu = -1;
-            shell.outputMenuOpen = false;
-            shell.seek = false;
+            shell.outputPopupOpen = false;
             shell.draggingOutput = false;
             shell.panel.held = {};
             controls.at("fx.tap") = 0;
@@ -970,7 +972,7 @@ struct Desk : visage::ApplicationWindow {
         }
         if (stage.popup != ui::Stage::Popup::None || stage.drag != ui::Stage::Drag::None)
             return true;
-        if (setup || confirm || help || replaceExample || shell.menu >= 0 || shell.outputMenuOpen ||
+        if (setup || confirm || help || replaceExample || shell.menu >= 0 || shell.outputPopupOpen ||
             dragged >= 0 || panning)
             return false;
         target.zoom(e.position.x - width() / 2.f, e.position.y - height() / 2.f,
@@ -1043,9 +1045,9 @@ struct Desk : visage::ApplicationWindow {
                 stage.dismiss();
                 return true;
             }
-            if (k == Key::Escape && (shell.menu >= 0 || shell.outputMenuOpen)) {
+            if (k == Key::Escape && (shell.menu >= 0 || shell.outputPopupOpen)) {
                 shell.menu = -1;
-                shell.outputMenuOpen = false;
+                shell.outputPopupOpen = false;
                 return true;
             }
             if (help || replaceExample) {
@@ -1649,10 +1651,16 @@ struct Desk : visage::ApplicationWindow {
         auto& s = shell.session;
         click(shell.panel, A::Collapse);
         shell.transportView.tick(.2);
+        shell.outPeakL = 0.72f;
+        shell.outPeakR = 0.48f;
+        repaint(*this);
         shot(*this, "mini");
         check(std::none_of(shell.panel.zones.begin(), shell.panel.zones.end(),
                            [](const auto& z) { return z.action == A::Seek; }),
-              "No hidden seek target while collapsed");
+              "No seek target in collapsed transport");
+        check(shell.meterRect.w > 40.f && shell.meterRect.w < 120.f && shell.outButtonRect.w > 0,
+              "Collapsed transport keeps half-size continuous loudness meter and output button");
+        shell.outPeakL = shell.outPeakR = 0.f;
         click(shell.panel, A::Pause);
         check(s.paused && !s.playing, "Pause on compact deck");
         click(shell.panel, A::Play);
@@ -1721,8 +1729,9 @@ struct Desk : visage::ApplicationWindow {
         check(s.cursor == 0, "Return to start");
         click(tracks.panel, A::Play);
         repaint(tracks);
-        click(shell.panel, A::Seek);
-        check(std::abs(s.cursor - 60) < .01, "Seek from desk");
+        check(std::none_of(shell.panel.zones.begin(), shell.panel.zones.end(),
+                           [](const auto& z) { return z.action == A::Seek; }),
+              "Transport bar has no track seeker");
         click(tracks.panel, A::Mute, 0);
         click(tracks.panel, A::Solo, 1);
         click(tracks.panel, A::Gain, 1, -16);
@@ -2159,8 +2168,11 @@ struct Desk : visage::ApplicationWindow {
                 preset(5, true);
                 repaint(*this);
                 auto assertTransportLayout = [&](const string& tag) {
-                    check(shell.outAreaRect.w > 0 && shell.outSliderRect.w > 0,
-                          tag + ": OUT module bounds present");
+                    check(shell.meterRect.w > 120.f && shell.outButtonRect.w > 0,
+                          tag + ": Unified meter and output button bounds present");
+                    check(std::none_of(shell.panel.zones.begin(), shell.panel.zones.end(),
+                                       [](const auto& z) { return z.action == A::Seek; }),
+                          tag + ": No track seeker in transport bar");
                     check(shell.barRect.x >= 0 && shell.barRect.x + shell.barRect.w <= width(),
                           tag + ": Transport bar fits window");
                     auto findZone = [&](A act) -> const ui::Hit* {
@@ -2172,29 +2184,37 @@ struct Desk : visage::ApplicationWindow {
                     const auto* tracksBtn = findZone(A::Tracks);
                     const auto* collapseBtn = findZone(A::Collapse);
                     const auto* stopBtn = findZone(A::Stop);
-                    check(tracksBtn && collapseBtn && stopBtn, tag + ": Transport controls present");
-                    check(stopBtn->box.x + stopBtn->box.w <= shell.displayRect.x,
-                          tag + ": Playback keys clear display");
-                    if (shell.rail.w > 0) {
-                        check(shell.displayRect.x + shell.displayRect.w <= shell.rail.x &&
-                                  shell.rail.x + shell.rail.w <= shell.outAreaRect.x,
-                              tag + ": Display and seek rail clear OUT");
-                    } else {
-                        check(shell.displayRect.x + shell.displayRect.w <= shell.outAreaRect.x,
-                              tag + ": Display clears OUT");
-                    }
-                    check(shell.outAreaRect.x + shell.outAreaRect.w <= tracksBtn->box.x &&
+                    const auto* outBtn = findZone(A::OutputPopup);
+                    check(tracksBtn && collapseBtn && stopBtn && outBtn,
+                          tag + ": Transport controls present");
+                    check(stopBtn->box.x + stopBtn->box.w <= shell.displayRect.x &&
+                              shell.displayRect.x + shell.displayRect.w <= outBtn->box.x &&
+                              outBtn->box.x + outBtn->box.w <= tracksBtn->box.x &&
                               tracksBtn->box.x + tracksBtn->box.w <= collapseBtn->box.x &&
                               collapseBtn->box.x + collapseBtn->box.w <= width(),
-                          tag + ": OUT, Tracks, and Collapse non-overlapping");
+                          tag + ": Display, Output button, Tracks, and Collapse non-overlapping");
                 };
                 assertTransportLayout("1080p");
-                click(shell.panel, A::OutputVolume, -1, 32.f);
+                shell.phase = 1.25;
+                shell.outPeakL = 0.90f;
+                shell.outPeakR = 0.56f;
+                shell.limiting = true;
+                shell.limHoldUntil = shell.phase + 0.15;
+                shell.clipped = true;
+                click(shell.panel, A::OutputPopup);
+                repaint(*this);
+                check(shell.outputPopupOpen && shell.outputPopupRect.w > 0 &&
+                          shell.outSliderRect.w > 0,
+                      "Output volume button opens volume popover");
+                shot(*this, "transport-output");
+                click(shell.panel, A::OutputVolume, -1, 88.f);
+                repaint(*this);
                 check(shell.outGainDb > 0.f && audioSettings.outputGainDb == shell.outGainDb,
-                      "Output volume drag increases gain");
-                click(shell.panel, A::OutputVolume, -1, -28.f);
+                      "Output volume popover drag increases gain");
+                click(shell.panel, A::OutputVolume, -1, -48.f);
+                repaint(*this);
                 check(shell.outGainDb < 0.f && audioSettings.outputGainDb == shell.outGainDb,
-                      "Output volume drag decreases gain");
+                      "Output volume popover drag decreases gain");
                 {
                     auto sliderBox = shell.outSliderRect;
                     Mouse dbl;
@@ -2208,56 +2228,47 @@ struct Desk : visage::ApplicationWindow {
                 }
                 check(std::abs(shell.outGainDb) < 0.001f && audioSettings.outputGainDb == 0.f,
                       "Output volume double-click resets to 0 dB");
-                auto rightClickOut = [&] {
-                    Mouse rc;
-                    rc.button_id = visage::kMouseButtonRight;
-                    rc.position = {shell.outAreaRect.x + shell.outAreaRect.w * 0.5f,
-                                   shell.outAreaRect.y + shell.outAreaRect.h * 0.5f};
-                    mouseDown(rc);
-                    mouseUp(rc);
-                    repaint(*this);
-                };
-                shell.phase = 1.25;
-                shell.outPeakL = 0.90f;
-                shell.outPeakR = 0.56f;
-                shell.limiting = true;
-                shell.limHoldUntil = shell.phase + 0.15;
-                shell.clipped = true;
-                rightClickOut();
-                check(shell.outputMenuOpen && shell.outputMenuRect.w > 0,
-                      "Right-click OUT opens output context menu");
-                shot(*this, "transport-output");
                 click(shell.panel, A::ToggleLimiter);
                 repaint(*this);
                 check(!shell.limiterEnabled && !audioSettings.limiterEnabled &&
-                          !shell.isLimitingActive() && !shell.outputMenuOpen,
-                      "Output context menu toggles limiter off");
-                rightClickOut();
+                          !shell.isLimitingActive(),
+                      "Output popover toggles limiter off");
                 click(shell.panel, A::ToggleLimiter);
                 repaint(*this);
                 check(shell.limiterEnabled && audioSettings.limiterEnabled &&
                           !shell.isLimitingActive(),
-                      "Output context menu toggles limiter back on");
-                rightClickOut();
+                      "Output popover toggles limiter back on");
                 click(shell.panel, A::ClearClip);
                 repaint(*this);
-                check(!shell.clipped, "Output context menu clears clipped");
+                check(!shell.clipped, "Output popover clears clipped");
+                click(shell.panel, A::OutputPopup);
+                repaint(*this);
+                check(!shell.outputPopupOpen, "Clicking output button again closes popover");
                 shell.clipped = true;
                 repaint(*this);
                 click(shell.panel, A::ClearClip);
                 repaint(*this);
-                check(!shell.clipped, "Clicking CLIP LED clears clipped");
-                click(shell.panel, A::OutputVolume, -1, 28.f);
+                check(!shell.clipped, "Clicking CLIP LED on unified meter clears clipped");
+                {
+                    Mouse rc;
+                    rc.button_id = visage::kMouseButtonRight;
+                    rc.position = {shell.meterRect.x + shell.meterRect.w * 0.5f,
+                                   shell.meterRect.y + shell.meterRect.h * 0.5f};
+                    mouseDown(rc);
+                    mouseUp(rc);
+                    repaint(*this);
+                }
+                check(shell.outputPopupOpen, "Right-clicking unified meter opens output popover");
+                click(shell.panel, A::OutputVolume, -1, 88.f);
+                repaint(*this);
                 check(shell.outGainDb > 0.f, "Adjust output gain before menu reset");
-                rightClickOut();
                 click(shell.panel, A::ResetOutputVolume);
                 repaint(*this);
-                check(std::abs(shell.outGainDb) < 0.001f, "Output menu resets volume to 0 dB");
-                rightClickOut();
+                check(std::abs(shell.outGainDb) < 0.001f, "Output popover resets volume to 0 dB");
                 click(shell.panel, A::AudioSettings);
                 repaint(*this);
-                check(showAudioSettings && !shell.outputMenuOpen,
-                      "Output context menu opens Audio Settings modal");
+                check(showAudioSettings && !shell.outputPopupOpen,
+                      "Output popover opens Audio Settings modal");
                 shot(*this, "audio-settings");
                 auto clickModalBtn = [&](const string& id) {
                     auto it = std::find_if(buttons.begin(), buttons.end(),
@@ -2312,9 +2323,9 @@ struct Desk : visage::ApplicationWindow {
             shell.limHoldUntil = 9999.0;
             shell.clipped = true;
             repaint(*this);
-            check(shell.outAreaRect.w > 0 && shell.outSliderRect.w > 0 &&
+            check(shell.meterRect.w > 120.f && shell.outButtonRect.w > 0 &&
                       shell.barRect.x >= 0 && shell.barRect.x + shell.barRect.w <= width(),
-                  "Transport OUT fits minimum window");
+                  "Unified transport fits minimum window");
             {
                 auto findZone = [&](A act) -> const ui::Hit* {
                     for (const auto& z : shell.panel.zones)
@@ -2325,17 +2336,14 @@ struct Desk : visage::ApplicationWindow {
                 const auto* tracksBtn = findZone(A::Tracks);
                 const auto* collapseBtn = findZone(A::Collapse);
                 const auto* stopBtn = findZone(A::Stop);
-                check(tracksBtn && collapseBtn && stopBtn &&
+                const auto* outBtn = findZone(A::OutputPopup);
+                check(tracksBtn && collapseBtn && stopBtn && outBtn &&
                           stopBtn->box.x + stopBtn->box.w <= shell.displayRect.x &&
-                          shell.displayRect.x + shell.displayRect.w <= shell.outAreaRect.x &&
-                          shell.outAreaRect.x + shell.outAreaRect.w <= tracksBtn->box.x &&
+                          shell.displayRect.x + shell.displayRect.w <= outBtn->box.x &&
+                          outBtn->box.x + outBtn->box.w <= tracksBtn->box.x &&
                           tracksBtn->box.x + tracksBtn->box.w <= collapseBtn->box.x &&
                           collapseBtn->box.x + collapseBtn->box.w <= width(),
                       "Transport controls non-overlapping at 720x520");
-                if (shell.rail.w > 0)
-                    check(shell.displayRect.x + shell.displayRect.w <= shell.rail.x &&
-                              shell.rail.x + shell.rail.w <= shell.outAreaRect.x,
-                          "Transport seek rail non-overlapping at 720x520");
             }
             shot(*this, "small-transport");
             command({{}, A::AudioSettings});

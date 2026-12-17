@@ -32,11 +32,11 @@ enum class Action {
     Next,
     Loop,
     Seek,
+    OutputPopup,
     OutputVolume,
     ClearClip,
     ToggleLimiter,
     ResetOutputVolume,
-    OutputMenu,
     Zoom,
     Fit,
     Timeline,
@@ -93,24 +93,25 @@ struct Shell {
     double phase = 0;
     Panel panel;
     Session session = Session::example();
-    bool dark = false, grid = true, seek = false, follow = true;
-    Rect rail{};
+    bool dark = false, grid = true, follow = true;
     int menu = -1;
     unsigned audioSampleRate = 48000;
+    string audioDriverName = "WASAPI";
+    string auditionLabel = "MAIN L/R";
     size_t loadedAudioBytes = 0;
     float outGainDb = 0.f;
     float outPeakL = 0.f, outPeakR = 0.f;
     bool limiterEnabled = true, limiting = false, clipped = false;
     double limHoldUntil = 0;
-    bool draggingOutput = false, outputMenuOpen = false;
-    Rect outSliderRect{}, outAreaRect{}, outputMenuRect{}, barRect{}, displayRect{};
-    visage::Point outputMenuPos{};
+    bool draggingOutput = false, outputPopupOpen = false;
+    Rect outButtonRect{}, outSliderRect{}, meterRect{}, outputPopupRect{}, barRect{}, displayRect{};
     std::function<void()> onSessionChanged;
     std::function<void(bool playing, double seekSec, bool doSeek)> onTransportChanged;
     float barWidth(float windowWidth) const;
     bool isLimitingActive() const { return limiterEnabled && (limiting || phase < limHoldUntil); }
     string outputGainLabel() const;
-    void openOutputMenu(visage::Point pos);
+    string audioInfoLine() const;
+    void openOutputPopup();
     void notifySessionChanged() const;
     void notifyTransportChanged(bool doSeek) const;
     bool transport(Action action);

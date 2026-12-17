@@ -227,9 +227,114 @@ struct Draw {
             x += 1.36f * size;
         }
     }
-    // A single smoked face for both windows. All state comes from the same session.
+    // Continuous horizontal stereo loudness meter (no dBFS label; smooth green->amber->red fill).
+    void continuousMeter(Rect r, float peakL, float peakR, bool clipped, const string* infoLine,
+                         bool mini, Rect& outMeterRect) {
+        outMeterRect = r;
+        auto peakToNorm = [](float peak) {
+            if (peak <= 1e-6f)
+                return 0.f;
+            const float db = 20.f * std::log10(peak);
+            return clamp((db + 60.f) / 60.f);
+        };
+        static const visage::Brush kMeterBrush = visage::Brush::horizontal(
+            visage::Gradient::fromSampleFunction(128, [](float t) {
+                const visage::Color low(0xff149644);
+                const visage::Color mid(0xff42eb70);
+                const visage::Color warn(0xffffbe33);
+                const visage::Color hot(0xffff3b30);
+                if (t < 0.72f)
+                    return low.interpolateWith(mid, t / 0.72f);
+                if (t < 0.90f)
+                    return mid.interpolateWith(warn, (t - 0.72f) / 0.18f);
+                return warn.interpolateWith(hot, std::min(1.f, (t - 0.90f) / 0.08f));
+            }));
+
+        const float nL = peakToNorm(peakL);
+        const float nR = peakToNorm(peakR);
+
+        if (mini) {
+            Rect clipRect{r.x + r.w - 13.f, r.y + (r.h - 14.f) * .5f, 11.f, 14.f};
+            panel.add(clipRect, A::ClearClip);
+            if (clipped) {
+                fill({clipRect.x - 1.5f, clipRect.y - 1.5f, clipRect.w + 3.f, clipRect.h + 3.f},
+                     0x48ff3b30, 3.f);
+                gradient(clipRect, 0xffff5449, 0xffcc2219, 2.f);
+                border(clipRect, 0xffff928a, 2.f);
+            } else {
+                fill(clipRect, 0xff1e1012, 2.f);
+                border(clipRect, hover(clipRect) ? 0xff803b41 : 0xff402125, 2.f);
+            }
+
+            float mx = r.x + 2.f;
+            float mw = std::max(24.f, clipRect.x - 4.f - mx);
+            float barH = 5.f;
+            float topY = r.y + (r.h - (barH * 2.f + 3.f)) * .5f;
+            for (int ch = 0; ch < 2; ++ch) {
+                float ry = topY + float(ch) * (barH + 3.f);
+                float norm = ch == 0 ? nL : nR;
+                fill({mx, ry, mw, barH}, 0xff061019, 1.5f);
+                border({mx, ry, mw, barH}, 0xff172a3b, 1.5f);
+                float fillW = norm * mw;
+                if (fillW >= 1.f) {
+                    c.saveState();
+                    c.trimClampBounds(mx, ry, fillW, barH);
+                    c.setColor(kMeterBrush);
+                    c.roundedRectangle(mx, ry, mw, barH, 1.5f);
+                    c.restoreState();
+                    fill({mx, ry, fillW, 1.f}, 0x26ffffff);
+                }
+            }
+            return;
+        }
+
+        // Full-size continuous stereo loudness meter + CLIP LED + info line below.
+        label("L", {r.x + 2.f, r.y + 5.f, 9.f, 9.f}, 8.5f, 0xff82a9c4);
+        label("R", {r.x + 2.f, r.y + 15.f, 9.f, 9.f}, 8.5f, 0xff82a9c4);
+
+        Rect clipRect{r.x + r.w - 37.f, r.y + 6.f, 33.f, 17.f};
+        panel.add(clipRect, A::ClearClip);
+        if (clipped) {
+            fill({clipRect.x - 1.5f, clipRect.y - 1.5f, clipRect.w + 3.f, clipRect.h + 3.f},
+                 0x48ff3b30, 4.f);
+            gradient(clipRect, 0xffff5449, 0xffcc2219, 3.f);
+            border(clipRect, 0xffff928a, 3.f);
+            label("CLIP", clipRect, 9.5f, white);
+        } else {
+            fill(clipRect, 0xff1d1012, 3.f);
+            border(clipRect, hover(clipRect) ? 0xff7d3a40 : 0xff3f2125, 3.f);
+            label("CLIP", clipRect, 9.5f, 0xff7f464b);
+        }
+
+        float mx = r.x + 13.f;
+        float mw = std::max(44.f, clipRect.x - 6.f - mx);
+        float barH = 7.f;
+        for (int ch = 0; ch < 2; ++ch) {
+            float ry = r.y + (ch == 0 ? 6.f : 16.f);
+            float norm = ch == 0 ? nL : nR;
+            fill({mx, ry, mw, barH}, 0xff061019, 2.f);
+            border({mx, ry, mw, barH}, 0xff162939, 2.f);
+            float fillW = norm * mw;
+            if (fillW >= 1.f) {
+                c.saveState();
+                c.trimClampBounds(mx, ry, fillW, barH);
+                c.setColor(kMeterBrush);
+                c.roundedRectangle(mx, ry, mw, barH, 2.f);
+                c.restoreState();
+                fill({mx, ry + .5f, fillW, 1.5f}, 0x2bffffff);
+            }
+        }
+
+        if (infoLine && !infoLine->empty()) {
+            label(*infoLine, {r.x + 3.f, r.y + 27.f, r.w - 7.f, 18.f}, 10.5f, 0xff7ca9c8, true);
+        }
+    }
+    // A single smoked face for both windows. In the desk transport bar, the right section
+    // integrates the continuous stereo loudness meter and audio status line into the same glass.
     void display(Rect r, const Session& s, const string* status, double phase, bool limiterOn,
-                 bool limActive) {
+                 bool limActive, bool withMeter = false, float peakL = 0.f, float peakR = 0.f,
+                 bool clipped = false, const string* audioInfo = nullptr,
+                 Rect* meterOut = nullptr) {
         fill({r.x, r.y + 1, r.w, r.h}, 0x80ffffff, 4);
         gradient(r, 0xff050506, 0xff505154, 4);
         Rect glass{r.x + 2, r.y + 2, r.w - 4, r.h - 4};
@@ -239,7 +344,21 @@ struct Draw {
         float x = r.x, y = r.y + r.h / 2;
         auto divider = [&](float dx) { fill({x + dx, y - 19, 1, 38}, 0xff284054); };
         if (r.h < 38) {
-            counter(r, s.cursor, 9);
+            if (withMeter && r.w >= 186.f) {
+                float clockW = 112.f;
+                counter({x + 2.f, r.y, clockW, r.h}, s.cursor, 8.2f);
+                if (limActive) {
+                    c.setColor(0xffffb84d);
+                    c.circle(x + clockW - 5.f, r.y + 4.f, 4.f);
+                }
+                fill({x + clockW + 4.f, r.y + 5.f, 1.f, r.h - 10.f}, 0xff284054);
+                Rect miniMeter{x + clockW + 7.f, r.y + 2.f, r.w - clockW - 10.f, r.h - 4.f};
+                Rect tmp{};
+                continuousMeter(miniMeter, peakL, peakR, clipped, nullptr, true,
+                                meterOut ? *meterOut : tmp);
+            } else {
+                counter(r, s.cursor, 9);
+            }
             return;
         }
         // The mode lamps and time digits share the same piece of glass.
@@ -275,6 +394,34 @@ struct Draw {
         c.triangle(cx, cy - 7, cx, cy - 1, cx + 5, cy - 4);
         c.triangle(cx, cy + 7, cx, cy + 1, cx - 5, cy + 4);
         counter({x, y - 6, 151, 27}, s.cursor, 10.8f);
+
+        if (withMeter) {
+            float meterW = std::clamp(r.w * 0.35f, 186.f, 212.f);
+            float timeAvail = r.w - meterW - 4.f;
+            float next = 151.f;
+            if (timeAvail >= 286.f) {
+                divider(next);
+                for (int i = 0; i < 2; ++i) {
+                    float top = y - 22 + 22 * i;
+                    label(i ? "OUT" : "IN", {x + 154, top, 31, 22}, 12, blue);
+                    counter({x + 185, top, 99, 22}, i ? s.loopOut : s.loopIn, 7.5f);
+                }
+                next = 289.f;
+            }
+            if (timeAvail >= 396.f) {
+                divider(next);
+                label("TOTAL", {x + next, y - 22, 110, 18}, 12, dim);
+                counter({x + next, y - 4, 110, 24}, s.duration(), 8);
+                next += 110.f;
+            }
+            divider(next);
+            Rect meterArea{x + next + 4.f, glass.y + 1.f, r.w - next - 7.f, glass.h - 2.f};
+            Rect tmp{};
+            continuousMeter(meterArea, peakL, peakR, clipped, audioInfo, false,
+                            meterOut ? *meterOut : tmp);
+            return;
+        }
+
         if (r.w < 285)
             return;
         divider(151);
@@ -313,86 +460,94 @@ struct Draw {
                   : *status,
               {x + next + 4, y, space - 4, 22}, 12, dim);
     }
-    void outputModule(Rect area, float outGainDb, const string& gainText, float peakL, float peakR,
-                      bool clipped, Rect& outSliderRect) {
-        panel.add(area, A::OutputMenu);
-        fill({area.x, area.y + 1, area.w, area.h}, 0x80ffffff, 4);
-        gradient(area, 0xff050506, 0xff505154, 4);
-        Rect glass{area.x + 2, area.y + 2, area.w - 4, area.h - 4};
-        gradient(glass, 0xff060a0f, 0xff111820, 3);
-        gradient({glass.x + 1, glass.y + 1, glass.w - 2, 10}, 0x18c0d6ff, 0x03e3f4ff, 2);
+    void speakerButton(Rect r, bool popupOpen, float outGainDb) {
+        panel.add(r, A::OutputPopup);
+        const bool down = popupOpen || panel.held.action == A::OutputPopup;
+        const unsigned lamp = popupOpen ? 0xffffc866 : 0;
+        const unsigned ink = key(r, down, lamp);
+        const float cx = r.x + r.w * .5f;
+        const float cy = r.y + r.h * .5f + (down ? 1.f : -1.f);
+        const float sc = r.h < 30.f ? 0.78f : 1.0f;
+        const bool muted = outGainDb <= -95.95f;
+        c.setColor(ink);
+        // Speaker cabinet + cone.
+        c.rectangle(cx - 7.5f * sc, cy - 2.6f * sc, 3.8f * sc, 5.2f * sc);
+        c.triangle(cx - 4.2f * sc, cy - 2.6f * sc, cx - 4.2f * sc, cy + 2.6f * sc, cx + 1.2f * sc,
+                   cy - 5.6f * sc);
+        c.triangle(cx - 4.2f * sc, cy + 2.6f * sc, cx + 1.2f * sc, cy - 5.6f * sc, cx + 1.2f * sc,
+                   cy + 5.6f * sc);
+        if (muted) {
+            line(cx + 3.2f * sc, cy - 3.2f * sc, cx + 8.f * sc, cy + 3.2f * sc, red, 1.8f);
+            line(cx + 8.f * sc, cy - 3.2f * sc, cx + 3.2f * sc, cy + 3.2f * sc, red, 1.8f);
+        } else {
+            const unsigned waveCol = (outGainDb > 0.05f && !popupOpen) ? 0xffffa62b : ink;
+            line(cx + 3.8f * sc, cy - 2.8f * sc, cx + 5.2f * sc, cy, waveCol, 1.5f);
+            line(cx + 5.2f * sc, cy, cx + 3.8f * sc, cy + 2.8f * sc, waveCol, 1.5f);
+            line(cx + 6.4f * sc, cy - 4.8f * sc, cx + 8.2f * sc, cy, waveCol, 1.5f);
+            line(cx + 8.2f * sc, cy, cx + 6.4f * sc, cy + 4.8f * sc, waveCol, 1.5f);
+        }
+    }
+    void outputPopover(Rect anchor, float winW, float outGainDb, const string& gainText,
+                       bool limiterEnabled, bool clipped, Rect& outPopupRect, Rect& outSliderRect) {
+        constexpr float mw = 258.f, mh = 198.f;
+        float mx = std::clamp(anchor.x + anchor.w * .5f - mw * .5f, 8.f, std::max(8.f, winW - mw - 8.f));
+        float my = std::max(40.f, anchor.y - mh - 10.f);
+        outPopupRect = {mx, my, mw, mh};
+        shadow(outPopupRect);
+        fill(outPopupRect, 0xff222427, 8.f);
+        border(outPopupRect, 0xff54585f, 8.f);
+        panel.add(outPopupRect, A::Surface);
 
-        // Top row: OUT label, horizontal slider with 0 dB tick, live dB readout.
-        label("OUT", {glass.x + 3, glass.y + 2, 26, 20}, 11, 0xff9ec2d8, true);
-        unsigned readoutCol = outGainDb > 0.05f   ? 0xffffbf66
+        // Header + gain readout.
+        label("OUTPUT VOLUME", {mx + 12.f, my + 8.f, 134.f, 20.f}, 11.5f, 0xff9fb6c8, true);
+        unsigned readoutCol = outGainDb > 0.05f     ? 0xffffbf66
                               : outGainDb <= -95.9f ? 0xff708c9e
                                                     : 0xffcceaff;
-        label(gainText, {glass.x + glass.w - 51, glass.y + 2, 48, 20}, 11.5f, readoutCol);
+        label(gainText, {mx + mw - 76.f, my + 8.f, 64.f, 20.f}, 13.f, readoutCol);
 
-        float sx = glass.x + 32.f;
-        float sw = std::max(28.f, glass.w - 86.f);
-        outSliderRect = {sx - 4.f, glass.y + 1.f, sw + 8.f, 22.f};
+        // Volume slider with calibrated 0 dB unity tick.
+        float sx = mx + 14.f;
+        float sw = mw - 28.f;
+        outSliderRect = {sx - 4.f, my + 30.f, sw + 8.f, 26.f};
         panel.add(outSliderRect, A::OutputVolume);
 
-        float yMid = std::round(glass.y + 12.f);
+        float yMid = std::round(my + 43.f);
         float unityX = std::round(sx + kOutUnityPos * sw);
-        fill({unityX, yMid - 7.f, 1.f, 4.f}, 0xff9ecce6);
-        fill({unityX, yMid + 4.f, 1.f, 3.f}, 0xff56798f);
-        fill({sx, yMid - 1.5f, sw, 3.f}, 0xff030507, 1.5f);
-        fill({sx, yMid + 1.5f, sw, 1.f}, 0x33ffffff);
+        fill({unityX, yMid - 9.f, 1.f, 4.f}, 0xff9ecce6);
+        fill({unityX, yMid + 5.f, 1.f, 4.f}, 0xff56798f);
+        fill({sx, yMid - 2.f, sw, 4.f}, 0xff0c0e11, 2.f);
+        fill({sx, yMid + 2.f, sw, 1.f}, 0x26ffffff);
 
         float norm = outGainDbToNorm(outGainDb);
         float kx = sx + norm * sw;
         if (kx > sx + 1.f)
-            fill({sx, yMid - 1.f, kx - sx, 2.f}, outGainDb > 0.05f ? 0xffffb84d : 0xff58bfff, 1);
+            fill({sx, yMid - 1.5f, kx - sx, 3.f}, outGainDb > 0.05f ? 0xffffb84d : 0xff49b8ff, 1.5f);
 
-        fill({kx - 4.f, yMid - 6.f, 8.f, 12.f}, 0xff0b0c0e, 2);
-        gradient({kx - 3.f, yMid - 5.f, 6.f, 10.f}, 0xfff0f2f4, 0xff8a8f95, 1.5f);
-        fill({kx - .5f, yMid - 4.f, 1.f, 8.f}, 0xff1e2226);
+        fill({kx - 5.f, yMid - 8.f, 10.f, 16.f}, 0xff0b0c0e, 2.5f);
+        gradient({kx - 4.f, yMid - 7.f, 8.f, 14.f}, 0xfff0f2f4, 0xff8a8f95, 2.f);
+        fill({kx - .5f, yMid - 5.f, 1.f, 10.f}, 0xff1e2226);
 
-        fill({glass.x + 4.f, glass.y + 24.f, glass.w - 8.f, 1.f}, 0xff1d2b38);
+        fill({mx + 12.f, my + 62.f, mw - 24.f, 1.f}, 0xff3e4248);
 
-        // Bottom row: dBFS label, stereo L/R -60..0 dBFS segmented meter, clickable CLIP LED.
-        label("dBFS", {glass.x + 3, glass.y + 26, 22, 19}, 8.5f, 0xff7091a8, true);
-        label("L", {glass.x + 26, glass.y + 26, 8, 9}, 8.5f, 0xff8db3cc);
-        label("R", {glass.x + 26, glass.y + 36, 8, 9}, 8.5f, 0xff8db3cc);
-
-        Rect clipRect{glass.x + glass.w - 37.f, glass.y + 27.5f, 33.f, 16.5f};
-        panel.add(clipRect, A::ClearClip);
-        if (clipped) {
-            fill({clipRect.x - 1.5f, clipRect.y - 1.5f, clipRect.w + 3.f, clipRect.h + 3.f},
-                 0x48ff3b30, 4);
-            gradient(clipRect, 0xffff5449, 0xffcc2219, 3);
-            border(clipRect, 0xffff928a, 3);
-            label("CLIP", clipRect, 9.5f, white);
-        } else {
-            fill(clipRect, 0xff1d1012, 3);
-            border(clipRect, hover(clipRect) ? 0xff7d3a40 : 0xff3f2125, 3);
-            label("CLIP", clipRect, 9.5f, 0xff7f464b);
-        }
-
-        float mx = glass.x + 36.f;
-        float mw = std::max(40.f, clipRect.x - 5.f - mx);
-        constexpr int segs = 20; // 3 dB per segment over [-60, 0] dBFS
-        float step = mw / float(segs);
-        float segW = std::max(1.5f, step - 1.f);
-        auto peakToDb = [](float peak) {
-            return peak > 1e-6f ? 20.f * std::log10(peak) : -120.f;
-        };
-        const float dbL = peakToDb(peakL);
-        const float dbR = peakToDb(peakR);
-        for (int ch = 0; ch < 2; ++ch) {
-            float db = ch == 0 ? dbL : dbR;
-            float ry = glass.y + (ch == 0 ? 28.f : 37.5f);
-            for (int j = 0; j < segs; ++j) {
-                float thresh = -60.f + float(j) * 3.f;
-                bool lit = db >= thresh;
-                unsigned col = j >= 19   ? (lit ? 0xffff3b30 : 0xff2b1111)
-                               : j >= 16 ? (lit ? 0xffffb433 : 0xff2a1e0b)
-                                         : (lit ? 0xff3ee36b : 0xff0d2415);
-                fill({mx + float(j) * step, ry, segW, 6.5f}, col, .8f);
+        float top = my + 68.f;
+        auto entry = [&](A action, const string& text, unsigned dotColor = 0) {
+            Rect row{mx + 6.f, top, mw - 12.f, 30.f};
+            panel.add(row, action);
+            if (hover(row))
+                fill(row, 0xff3e4248, 4.f);
+            if (dotColor) {
+                c.setColor(dotColor);
+                c.circle(row.x + 7.f, top + 11.5f, 7.f);
             }
-        }
+            label(text, {row.x + 20.f, top, row.w - 26.f, 30.f}, 14.f, white, true);
+            top += 30.f;
+        };
+        entry(A::ToggleLimiter, "Safety Limiter (−0.5 dBFS)", limiterEnabled ? 0xffffb84d : 0);
+        entry(A::ResetOutputVolume, "Reset Volume (0.0 dB)");
+        entry(A::ClearClip, "Clear Clip Indicator", clipped ? 0xffff453a : 0);
+        fill({mx + 12.f, top + 3.f, mw - 24.f, 1.f}, 0xff3e4248);
+        top += 7.f;
+        entry(A::AudioSettings, "Audio Settings…");
     }
     void playback(Session& s, float x, float y, float step, float keyHeight = 36) {
         Rect bank{x - 2, y - 2, step * 6 + 4, keyHeight + 4};
@@ -505,8 +660,8 @@ size_t sessionAudioBytes(const Session& s) {
     return total;
 }
 float Shell::barWidth(float windowWidth) const {
-    float full = std::min(1040.f, std::max(418.f, windowWidth - 36.f));
-    return std::lerp(full, 418.f, transportView.amount);
+    float full = std::min(1020.f, std::max(560.f, windowWidth - 36.f));
+    return std::lerp(full, 486.f, transportView.amount);
 }
 string Shell::outputGainLabel() const {
     if (outGainDb <= -95.95f)
@@ -517,9 +672,21 @@ string Shell::outputGainLabel() const {
     std::snprintf(buf, sizeof(buf), "%+.1f dB", double(outGainDb));
     return buf;
 }
-void Shell::openOutputMenu(Point pos) {
-    outputMenuPos = pos;
-    outputMenuOpen = true;
+string Shell::audioInfoLine() const {
+    char rateBuf[24];
+    if (audioSampleRate % 1000u == 0)
+        std::snprintf(rateBuf, sizeof(rateBuf), "%u kHz", audioSampleRate / 1000u);
+    else
+        std::snprintf(rateBuf, sizeof(rateBuf), "%.1f kHz", double(audioSampleRate) / 1000.0);
+    string line = rateBuf;
+    if (!audioDriverName.empty())
+        line += " · " + audioDriverName;
+    if (!auditionLabel.empty())
+        line += " · " + auditionLabel;
+    return line;
+}
+void Shell::openOutputPopup() {
+    outputPopupOpen = true;
     menu = -1;
 }
 void Shell::notifySessionChanged() const {
@@ -584,10 +751,6 @@ void Shell::move(Point pt) {
                 menu = i;
 }
 void Shell::drag(float x) {
-    if (seek && rail.w > 0) {
-        follow = true;
-        session.cursor = clamp((x - rail.x) / rail.w) * session.duration();
-    }
     if (draggingOutput && outSliderRect.w > 8) {
         float trackX = outSliderRect.x + 4.f;
         float trackW = std::max(1.f, outSliderRect.w - 8.f);
@@ -597,27 +760,37 @@ void Shell::drag(float x) {
 Hit Shell::click(Point pt) {
     Hit h = panel.held = panel.find(pt);
     if (h.action == A::Menu) {
-        outputMenuOpen = false;
+        outputPopupOpen = false;
         menu = menu == h.index ? -1 : h.index;
         return h;
     }
     if (menu >= 0 && (h.action == A::None || pt.y < 34))
         h.action = A::Surface;
     menu = -1;
-    if (outputMenuOpen) {
-        const bool inOutputPop = outputMenuRect.contains(pt.x, pt.y);
-        outputMenuOpen = false;
-        if (!inOutputPop) {
-            seek = false;
+    if (h.action == A::OutputPopup) {
+        outputPopupOpen = !outputPopupOpen;
+        draggingOutput = false;
+        return h;
+    }
+    if (outputPopupOpen) {
+        const bool inPopup = outputPopupRect.contains(pt.x, pt.y);
+        if (!inPopup) {
+            outputPopupOpen = false;
             draggingOutput = false;
             h.action = A::Surface;
             return h;
         }
+        if (h.action == A::OutputVolume) {
+            draggingOutput = true;
+            drag(pt.x);
+            return h;
+        }
+        if (h.action == A::AudioSettings)
+            outputPopupOpen = false;
+        draggingOutput = false;
         return h;
     }
-    seek = h.action == A::Seek;
-    draggingOutput = h.action == A::OutputVolume;
-    drag(pt.x);
+    draggingOutput = false;
     return h;
 }
 void Shell::draw(Canvas& c, Paint& paint, float w, float h, bool showTracks, bool values) {
@@ -647,81 +820,46 @@ void Shell::draw(Canvas& c, Paint& paint, float w, float h, bool showTracks, boo
     d.gradient({x, y + 1, width, height + 1}, d.t.rim, d.t.foot, 8);
     d.plate({x + 1, y + 1, width - 2, height - 2}, 7);
     bool small = f > .08f;
-    float inset = small ? 7.f : 10.f;
-    float openW = small ? 36.f : (width >= 820.f ? 78.f : 36.f);
-    float outW = small ? 0.f : (width >= 900.f ? 196.f : 182.f);
-    float pitch = small ? 30.f : std::clamp(std::floor((width - 670.f) / 6.f), 27.f, 36.f);
+    float inset = small ? 7.f : 9.f;
+    float collapseW = small ? 24.f : 26.f;
+    float openW = small ? 30.f : (width >= 760.f ? 78.f : 36.f);
+    float volW = small ? 26.f : 36.f;
+    float pitch = small ? 28.f : std::clamp(std::floor((width - 540.f) / 6.f), 29.f, 35.f);
     d.playback(session, x + inset, cy - (small ? 13 : 18), pitch, small ? 26.f : 36.f);
-    float displayX = x + inset + pitch * 6 + (small ? 9 : 10);
-    Rect collapse{x + width - 34, cy - 13, 26, 26};
-    Rect open{collapse.x - 4 - openW, cy - (small ? 13 : 18), openW, small ? 26.f : 36.f};
-    float screen = 126.f;
-    if (!small) {
-        outAreaRect = {open.x - 8 - outW, cy - 26, outW, 52.f};
-        float avail = outAreaRect.x - 8 - displayX;
-        screen = avail >= 454.f ? 404.f : avail >= 334.f ? 292.f : 154.f;
-        rail = {displayX + screen + 10, cy - 16, outAreaRect.x - displayX - screen - 20, 32};
-        if (rail.w >= 18.f) {
-            d.range(rail, session.cursor / std::max(.001, session.duration()));
-            panel.add({rail.x - 7, rail.y, rail.w + 14, rail.h}, A::Seek);
-        } else {
-            rail = {};
-        }
-        d.outputModule(outAreaRect, outGainDb, outputGainLabel(), outPeakL, outPeakR, clipped,
-                       outSliderRect);
-    } else {
-        rail = {};
-        outAreaRect = {};
-        outSliderRect = {};
-    }
+    float displayX = x + inset + pitch * 6 + (small ? 7.f : 9.f);
+    Rect collapse{x + width - collapseW - (small ? 6.f : 8.f), cy - 13, collapseW, 26};
+    Rect open{collapse.x - (small ? 4.f : 5.f) - openW, cy - (small ? 13 : 18), openW,
+              small ? 26.f : 36.f};
+    outButtonRect = {open.x - (small ? 5.f : 6.f) - volW, cy - (small ? 13 : 18), volW,
+                     small ? 26.f : 36.f};
+    float screen = std::max(small ? 196.f : 320.f, outButtonRect.x - (small ? 6.f : 8.f) - displayX);
     displayRect = {displayX, cy - (small ? 15 : 26), screen, small ? 30.f : 52.f};
-    d.display(displayRect, session, nullptr, phase, limiterEnabled, isLimitingActive());
+    const string info = audioInfoLine();
+    d.display(displayRect, session, nullptr, phase, limiterEnabled, isLimitingActive(), true,
+              outPeakL, outPeakR, clipped, &info, &meterRect);
+    d.speakerButton(outButtonRect, outputPopupOpen, outGainDb);
     panel.add(open, A::Tracks);
     auto ink = d.key(open, showTracks);
     float dy = cy + (showTracks ? 1 : -1);
     for (int i = 0; i < 3; ++i) {
-        d.fill({open.x + 10, dy - 6 + i * 5.f, 3, 3}, ink);
-        d.fill({open.x + 14, dy - 6 + i * 5.f, 11 - i * 2.f, 3}, ink);
+        d.fill({open.x + (small ? 7.f : 10.f), dy - 6 + i * 5.f, 3, 3}, ink);
+        d.fill({open.x + (small ? 11.f : 14.f), dy - 6 + i * 5.f, 11 - i * 2.f, 3}, ink);
     }
     if (openW > 50.f)
         d.label("Tracks", {open.x + 26, dy - 18, 49, 36}, 15, ink);
     panel.add(collapse, A::Collapse);
     if (d.hover(collapse))
         d.fill(collapse, d.t.hot, 4);
-    float mid = collapse.x + 13, dir = transportView.minimized ? -1.f : 1.f;
+    float mid = collapse.x + collapse.w * .5f, dir = transportView.minimized ? -1.f : 1.f;
     d.line(mid - 5, cy - dir * 2, mid, cy + dir * 3, d.t.text, 2);
     d.line(mid, cy + dir * 3, mid + 5, cy - dir * 2, d.t.text, 2);
 
-    if (outputMenuOpen && !small) {
-        float mw = 242.f, mh = 141.f;
-        float mx = std::clamp(outputMenuPos.x - mw * .5f, 8.f, std::max(8.f, w - mw - 8.f));
-        float my = std::max(40.f, bar.y - mh - 8.f);
-        outputMenuRect = {mx, my, mw, mh};
-        d.shadow(outputMenuRect);
-        d.fill(outputMenuRect, graphite, 7);
-        d.border(outputMenuRect, 0xff565656, 7);
-        panel.add(outputMenuRect, A::Surface);
-        float top = my + 5.f;
-        auto entry = [&](A action, const string& text, bool activeDot = false) {
-            Rect row{mx + 5.f, top, mw - 10.f, 31.f};
-            panel.add(row, action);
-            if (d.hover(row))
-                d.fill(row, 0xff494949, 4);
-            if (activeDot) {
-                c.setColor(0xffffb84d);
-                c.circle(row.x + 7.f, top + 11.5f, 7.f);
-            }
-            d.label(text, {row.x + 19.f, top, row.w - 24.f, 31.f}, 14.5f, white, true);
-            top += 31.f;
-        };
-        entry(A::ToggleLimiter, "Safety Limiter (−0.5 dBFS)", limiterEnabled);
-        entry(A::ClearClip, "Clear Clip Indicator");
-        entry(A::ResetOutputVolume, "Reset Output Volume (0 dB)");
-        d.fill({mx + 12.f, top + 3.f, mw - 24.f, 1.f}, 0xff505256);
-        top += 7.f;
-        entry(A::AudioSettings, "Audio Settings…");
+    if (outputPopupOpen) {
+        d.outputPopover(outButtonRect, w, outGainDb, outputGainLabel(), limiterEnabled, clipped,
+                        outputPopupRect, outSliderRect);
     } else {
-        outputMenuRect = {};
+        outputPopupRect = {};
+        outSliderRect = {};
     }
 
     if (menu < 0)
