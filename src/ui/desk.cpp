@@ -480,6 +480,10 @@ struct Desk : visage::ApplicationWindow {
     }
     void reconfigureAudio(const audio::AudioSettingsConfig& nextCfg) {
         const bool driverChanged = nextCfg.driver != audioSettings.driver;
+        const bool sameStream = !driverChanged && nextCfg.deviceId == audioSettings.deviceId &&
+                                nextCfg.sampleRate == audioSettings.sampleRate &&
+                                nextCfg.bufferSize == audioSettings.bufferSize &&
+                                nextCfg.outputPairIndex == audioSettings.outputPairIndex;
         audioSettings = nextCfg;
         if (audioSettings.bufferSize == 0)
             audioSettings.bufferSize = 256u;
@@ -493,7 +497,7 @@ struct Desk : visage::ApplicationWindow {
         shell.audioSampleRate = audioSettings.sampleRate;
         if (!audioSettings.driver.empty())
             shell.audioDriverName = audioSettings.driver;
-        if (!interactive)
+        if (!interactive || (sameStream && audioStarted))
             return;
         const bool wasStarted = audioStarted;
         if (audioEngine.reconfigureAudio(audioSettings)) {
@@ -614,6 +618,9 @@ struct Desk : visage::ApplicationWindow {
                             shell.session.cursor = telCursor;
                         shell.session.playing = tel.playing;
                     }
+                }
+                if (audioRunning && (!shell.session.demo || audioEngine.testToneEnabled() ||
+                                     shell.outPeakL > 0.f || shell.outPeakR > 0.f)) {
                     const float dtF =
                         previousTick > 0 ? float(std::max(0.0, t - previousTick)) : 0.012f;
                     const float decay = std::exp(-2.8f * dtF);
@@ -679,8 +686,15 @@ struct Desk : visage::ApplicationWindow {
         {
             auto st = audioEngine.status();
             shell.audioSampleRate = st.sampleRate > 0 ? st.sampleRate : 48000u;
-            if (!st.driverName.empty())
+            if (!st.driverName.empty()) {
                 shell.audioDriverName = st.driverName;
+                audioSettings.driver = st.driverName;
+            }
+            audioSettings.sampleRate = shell.audioSampleRate;
+            if (st.bufferSize > 0)
+                audioSettings.bufferSize = st.bufferSize;
+            audioSettings.deviceId = st.deviceId;
+            audioSettings.outputPairIndex = st.outputPairIndex;
             if (!audioStarted)
                 flash("Audio unavailable: " +
                           (st.error.empty() ? string("device error") : st.error),
