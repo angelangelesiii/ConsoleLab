@@ -49,7 +49,11 @@ float Clip::at(double seconds, unsigned channel) const {
     if (channel >= traces.size() || traces[channel].bins.empty())
         return 0;
     const auto& bins = traces[channel].bins;
-    auto peak = bins[std::min(bins.size() - 1, size_t(local / length * double(bins.size())))];
+    const double srcDur = sourceDuration > 0.0 ? sourceDuration : length;
+    if (srcDur <= 0.0)
+        return 0;
+    const double frac = std::clamp((local + sourceOffset) / srcDur, 0.0, 1.0);
+    auto peak = bins[std::min(bins.size() - 1, size_t(frac * double(bins.size())))];
     return std::max(-peak.low, peak.high);
 }
 double Session::duration() const {
@@ -139,9 +143,109 @@ void Session::appendAt(std::vector<Track> added, double startSeconds, int target
     if (empty)
         setLoop(0, duration());
 }
+bool Session::moveTrack(size_t from, size_t to) {
+    if (from >= tracks.size() || to >= tracks.size() || from == to)
+        return false;
+    Track item = std::move(tracks[from]);
+    tracks.erase(tracks.begin() + static_cast<std::ptrdiff_t>(from));
+    tracks.insert(tracks.begin() + static_cast<std::ptrdiff_t>(to), std::move(item));
+    ++revision;
+    return true;
+}
+void Session::setAllOn(bool on) {
+    for (auto& t : tracks)
+        t.on = on;
+}
+void Session::soloOn(const std::vector<size_t>& indices) {
+    for (auto& t : tracks)
+        t.on = false;
+    for (size_t idx : indices)
+        if (idx < tracks.size())
+            tracks[idx].on = true;
+}
+void Session::setSelectedOn(const std::vector<size_t>& indices, bool on) {
+    for (size_t idx : indices)
+        if (idx < tracks.size())
+            tracks[idx].on = on;
+}
+bool Session::trimClipLeft(size_t trackIdx, size_t clipIdx, double newStart) {
+    if (trackIdx >= tracks.size() || clipIdx >= tracks[trackIdx].clips.size() || !std::isfinite(newStart))
+        return false;
+    auto& clips = tracks[trackIdx].clips;
+    auto& clip = clips[clipIdx];
+    const double srcDur = clip.sourceDuration > 0.0 ? clip.sourceDuration : (clip.sourceOffset + clip.length);
+    if (srcDur <= 0.0)
+        return false;
+    if (clip.sourceDuration <= 0.0)
+        clip.sourceDuration = srcDur;
+    const double end = clip.start + clip.length;
+    const double minLen = std::min(0.05, srcDur);
+    const double prevEnd = clipIdx > 0 ? clips[clipIdx - 1].start + clips[clipIdx - 1].length : 0.0;
+    const double minStart = std::max({0.0, clip.start - clip.sourceOffset, prevEnd});
+    const double maxStart = std::max(minStart, end - minLen);
+    const double clamped = std::clamp(newStart, minStart, maxStart);
+    const double delta = clamped - clip.start;
+    if (std::abs(delta) < 1e-9)
+        return false;
+    clip.start = clamped;
+    clip.sourceOffset = std::clamp(clip.sourceOffset + delta, 0.0, std::max(0.0, srcDur - minLen));
+    clip.length = std::max(minLen, end - clamped);
+    return true;
+}
+bool Session::trimClipRight(size_t trackIdx, size_t clipIdx, double newEnd) {
+    if (trackIdx >= tracks.size() || clipIdx >= tracks[trackIdx].clips.size() || !std::isfinite(newEnd))
+        return false;
+    auto& clips = tracks[trackIdx].clips;
+    auto& clip = clips[clipIdx];
+    const double srcDur = clip.sourceDuration > 0.0 ? clip.sourceDuration : (clip.sourceOffset + clip.length);
+    if (srcDur <= 0.0)
+        return false;
+    if (clip.sourceDuration <= 0.0)
+        clip.sourceDuration = srcDur;
+    const double minLen = std::min(0.05, srcDur);
+    const double minEnd = clip.start + minLen;
+    double maxEnd = clip.start + std::max(minLen, srcDur - clip.sourceOffset);
+    if (clipIdx + 1 < clips.size())
+        maxEnd = std::min(maxEnd, clips[clipIdx + 1].start);
+    const double clamped = std::clamp(newEnd, minEnd, std::max(minEnd, maxEnd));
+    const double newLen = clamped - clip.start;
+    if (std::abs(newLen - clip.length) < 1e-9)
+        return false;
+    clip.length = newLen;
+    return true;
+}
+bool Session::duplicateClip(size_t trackIdx, size_t clipIdx) {
+    if (trackIdx >= tracks.size() || clipIdx >= tracks[trackIdx].clips.size())
+        return false;
+    auto& clips = tracks[trackIdx].clips;
+    Clip copy = clips[clipIdx];
+    double candidate = copy.start + copy.length;
+    if (clipIdx + 1 < clips.size() && candidate + copy.length > clips[clipIdx + 1].start + 1e-6)
+        candidate = clips.back().start + clips.back().length;
+    copy.start = candidate;
+    clips.push_back(std::move(copy));
+    std::sort(clips.begin(), clips.end(),
+              [](const Clip& a, const Clip& b) { return a.start < b.start; });
+    return true;
+}
+bool Session::deleteClip(size_t trackIdx, size_t clipIdx) {
+    if (trackIdx >= tracks.size() || clipIdx >= tracks[trackIdx].clips.size())
+        return false;
+    auto& clips = tracks[trackIdx].clips;
+    clips.erase(clips.begin() + static_cast<std::ptrdiff_t>(clipIdx));
+    const double end = duration();
+    if (end <= 0.0) {
+        cursor = loopIn = loopOut = 0.0;
+        playing = paused = false;
+    } else {
+        cursor = std::min(cursor, end);
+        loopIn = std::min(loopIn, end);
+        loopOut = std::min(loopOut, end);
+    }
+    return true;
+}
 float Session::peak(const Track& track, unsigned channel) const {
-    if (!playing || track.mute ||
-        (!track.solo && std::any_of(tracks.begin(), tracks.end(), [](const auto& t) { return t.solo; })))
+    if (!playing || !track.on)
         return 0;
     float a = 0;
     for (const auto& clip : track.clips)
@@ -153,11 +257,11 @@ Session Session::example() {
     unsigned seed = 2442;
     auto add = [&](string name, float gain, std::initializer_list<std::pair<double, double>> ranges) {
         int n = int(s.tracks.size());
-        Track track{std::move(name), gain, false, false, {}};
+        Track track{std::move(name), gain, true, {}};
         bool keys = track.name == "Keys";
         track.channels = keys ? 2u : 1u;
         for (auto [start, length] : ranges) {
-            Clip clip{start, length, {}};
+            Clip clip{start, length, 0.0, length, {}};
             auto& trace = clip.traces.emplace_back();
             constexpr int resolution = 600;
             trace.bins.reserve(size_t(length * resolution));
@@ -294,6 +398,8 @@ Track scanWave(std::istream& in, uint64_t fileBytes, string name) {
     track.channels = channels;
     Clip clip;
     clip.length = double(size / stride) / rate;
+    clip.sourceOffset = 0.0;
+    clip.sourceDuration = clip.length;
     size_t count =
         std::min<size_t>(size / stride, size_t(std::clamp(std::ceil(clip.length * 1000), 1., 500000.)));
     count = std::min<size_t>(count, 1000000 / channels);

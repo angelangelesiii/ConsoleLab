@@ -392,12 +392,13 @@ void checkTimeline(const Spec& spec, const Layout& board) {
     reg.sources.at(l).icon = Icon::Ribbon;
     check(reg.sources.at(l).properties.signal == Signal::Line && reg.levels(s, 1) == activity,
           "Visual only icon");
-    s.tracks[3].mute = true;
-    check(reg.levels(s, 1).at(l) == 0 && reg.levels(s, 1).at(r) == 0, "Mute both sides");
-    s.tracks[3].mute = false;
-    s.tracks[0].solo = true;
-    check(reg.levels(s, 1).at(r) == 0, "Playback solo");
-    s.tracks[0].solo = false;
+    s.tracks[3].on = false;
+    check(reg.levels(s, 1).at(l) == 0 && reg.levels(s, 1).at(r) == 0, "Track OFF silences both sides");
+    s.tracks[3].on = true;
+    s.soloOn({0});
+    check(s.tracks[0].on && !s.tracks[3].on && reg.levels(s, 1).at(r) == 0, "Track Solo On");
+    s.setAllOn(true);
+    check(s.tracks[3].on && reg.levels(s, 1).at(r) > 0, "All On restores playback");
     s.playing = false;
     s.cursor = 0;
     check(sourceSegments(0) == 0, "Unlit source");
@@ -440,7 +441,7 @@ void checkTimeline(const Spec& spec, const Layout& board) {
     check(!s.playing && s.cursor == s.duration(), "Transport end");
     s.play();
     check(s.cursor == 0 && s.playing, "Restart at end");
-    s.tracks[0].solo = true;
+    s.soloOn({0});
     SourceRegistry sources;
     sources.sync(s, 4);
     PatchBay bay;
@@ -456,8 +457,8 @@ void checkTimeline(const Spec& spec, const Layout& board) {
     check(initial > 0 && lamp("ch1.sig") == 0, "Patch playback");
     s.tracks[0].gain = -6;
     check(std::abs(lamp("ch2.sig") / initial - .501187f) < .0001f, "Track level");
-    s.tracks[0].mute = true;
-    check(lamp("ch2.sig") == 0, "Track mute");
+    s.tracks[0].on = false;
+    check(lamp("ch2.sig") == 0, "Track OFF silences channel");
     s.playing = false;
     check(!bay.connect({live, "ch1.line"}, sources, board), "Mismatch needs consent");
     check(bay.connect({live, "ch2.xlr"}, sources, board) && lamp("ch2.sig") == 0, "XLR and LINE coexist");
@@ -1250,6 +1251,73 @@ int main(int argc, char** argv) {
             const Rect opts = WorkspaceLayout::optionsTab(l.w, l.h);
             check(std::abs((opts.x + opts.w) - l.w) < 0.01f && opts.y > l.h,
                   "Console options tab sits at lower-right corner of board");
+        }
+
+        // Component 3: Track::on macros, track reordering preserving TrackId/patches, non-destructive clip trim/duplicate/delete.
+        {
+            Session s = Session::example();
+            const TrackId drumsId = s.tracks[0].id;
+            const TrackId keysId = s.tracks[3].id;
+            SourceRegistry reg;
+            reg.sync(s, 0);
+            reg.sources.at({drumsId, 0}).properties = presets[1]; // Condenser
+            PatchBay bay;
+            check(bay.connect({{drumsId, 0}, "ch1.xlr"}, reg, l, true), "Patch Drums -> ch1.xlr");
+
+            // Reorder track 0 (Drums) -> index 2.
+            check(s.moveTrack(0, 2), "moveTrack(0, 2) succeeds");
+            check(s.tracks[2].id == drumsId && s.tracks[2].name == "Drums",
+                  "Reordered track keeps stable TrackId and name");
+            reg.sync(s, 0);
+            bay.reconcile(reg, l);
+            check(reg.sources.at({drumsId, 0}).number == 3 &&
+                      reg.sources.at({drumsId, 0}).properties.condenser &&
+                      bay.at("ch1.xlr") == SourceId{drumsId, 0},
+                  "Reordering updates source number while preserving properties and patch cable");
+
+            // Track ON / All Off / Solo On macros.
+            s.setAllOn(false);
+            for (const auto& tr : s.tracks)
+                check(!tr.on, "setAllOn(false) turns every track off");
+            s.soloOn({1, 3});
+            check(!s.tracks[0].on && s.tracks[1].on && !s.tracks[2].on && s.tracks[3].on &&
+                      !s.tracks[4].on,
+                  "soloOn turns only specified track indices ON");
+            s.setAllOn(true);
+            for (const auto& tr : s.tracks)
+                check(tr.on, "setAllOn(true) turns every track on");
+
+            // Batch source lookup for tracks (including both channels of stereo track Keys).
+            const auto batchIds = reg.sourcesForTracks({drumsId, keysId});
+            check(batchIds.size() == 3, "Mono + stereo track yields 3 SourceIds for batch editing");
+
+            // Non-destructive clip trim left/right, duplicate, and delete.
+            // Track 1 (Guitar or Bass) has multiple clips; let's use Drums at index 2 (single clip 0..120).
+            const size_t drumsIdx = 2;
+            check(s.tracks[drumsIdx].clips.size() == 1 &&
+                      s.tracks[drumsIdx].clips[0].sourceDuration == 120.0 &&
+                      s.tracks[drumsIdx].clips[0].sourceOffset == 0.0,
+                  "Example clip initializes sourceDuration and sourceOffset");
+            check(s.trimClipLeft(drumsIdx, 0, 10.0), "Trim left edge from 0 -> 10");
+            check(std::abs(s.tracks[drumsIdx].clips[0].start - 10.0) < 1e-6 &&
+                      std::abs(s.tracks[drumsIdx].clips[0].sourceOffset - 10.0) < 1e-6 &&
+                      std::abs(s.tracks[drumsIdx].clips[0].length - 110.0) < 1e-6,
+                  "Left trim advances start and sourceOffset while shrinking length");
+            check(s.trimClipRight(drumsIdx, 0, 40.0), "Trim right edge to 40");
+            check(std::abs(s.tracks[drumsIdx].clips[0].length - 30.0) < 1e-6,
+                  "Right trim shortens clip length to 30");
+            // Extend left back to 5.0 (non-destructive!).
+            check(s.trimClipLeft(drumsIdx, 0, 5.0) &&
+                      std::abs(s.tracks[drumsIdx].clips[0].start - 5.0) < 1e-6 &&
+                      std::abs(s.tracks[drumsIdx].clips[0].sourceOffset - 5.0) < 1e-6 &&
+                      std::abs(s.tracks[drumsIdx].clips[0].length - 35.0) < 1e-6,
+                  "Left trim can non-destructively reveal earlier audio");
+            check(s.duplicateClip(drumsIdx, 0) && s.tracks[drumsIdx].clips.size() == 2 &&
+                      std::abs(s.tracks[drumsIdx].clips[1].start - 40.0) < 1e-6 &&
+                      std::abs(s.tracks[drumsIdx].clips[1].sourceOffset - 5.0) < 1e-6,
+                  "Duplicate clip places copy cleanly after original preserving sourceOffset");
+            check(s.deleteClip(drumsIdx, 1) && s.tracks[drumsIdx].clips.size() == 1,
+                  "Delete clip removes only targeted clip");
         }
         std::cout << "15 layouts, calibrated faders, hit regions, routing and validation passed\n";
     } catch (const std::exception& e) {

@@ -14,7 +14,7 @@ using Mouse = visage::MouseEvent;
 using Key = visage::KeyCode;
 namespace {
 constexpr unsigned white = 0xffffffff, graphite = 0xff242424;
-constexpr float header = 262, loopTop = 98, rulerY = loopTop + 21, lanes = rulerY + 31;
+constexpr float header = 304, loopTop = 98, rulerY = loopTop + 21, lanes = rulerY + 31;
 constexpr float kOutUnityPos = 0.75f;
 constexpr float kOutCurveExp = 2.2f;
 #ifdef __APPLE__
@@ -125,9 +125,12 @@ struct Draw {
         float lift = down ? 3.f : 1.f;
         gradient({x + 1.5f, y + lift, w - 3, h - lift - 1.5f}, t.rim, t.foot, 3);
         Rect face{x + 3, y + lift + 1, w - 6, h - lift - (down ? 3.f : 5.f)};
-        if (lamp)
-            gradient(face, lamp == green ? 0xff229954 : 0xffbb302b, lamp, 2.5f);
-        else if (down)
+        if (lamp) {
+            unsigned top = lamp == green        ? 0xff229954
+                           : lamp == 0xff76d8ff ? 0xff236fa0
+                                                : 0xffbb302b;
+            gradient(face, top, lamp, 2.5f);
+        } else if (down)
             gradient(face, t.foot, t.shade, 2.5f);
         else
             gradient(face, t.cap, t.key, 2.5f);
@@ -144,7 +147,12 @@ struct Draw {
     void button(Rect r, A a, string s, int i = -1, bool on = false, bool arrow = false) {
         panel.add(r, a, i);
         bool down = on || (panel.held.action == a && panel.held.index == i);
-        unsigned ink = key(r, down, on ? (a == A::Mute ? red : 0xffffc866) : 0);
+        unsigned lamp = 0;
+        if (on)
+            lamp = a == A::TrackOn                    ? green
+                   : (a == A::Snap || a == A::Follow) ? 0xff76d8ff
+                                                      : 0xffffc866;
+        unsigned ink = key(r, down, lamp);
         float shift = down ? 1.f : -1.f;
         label(s, {r.x, r.y + shift, r.w - (arrow ? 14 : 0), r.h}, r.h < 27 ? 13.f : 15.f, ink);
         if (arrow) {
@@ -885,7 +893,8 @@ void Shell::draw(Canvas& c, Paint& paint, float w, float h, bool showTracks, boo
         top += 31;
     }
 }
-Tracks::Tracks(Shell& model, Paint& painter) : shell(model), paint(painter) {
+Tracks::Tracks(Shell& model, Paint& painter, SourceRegistry& reg)
+    : shell(model), paint(painter), registry(reg) {
     setWindowDecoration(visage::Window::Decoration::Client);
     setTitle("Tracks");
     setMinimumDimensions(760, 400);
@@ -899,12 +908,64 @@ void Tracks::open() {
     requestKeyboardFocus();
     redraw();
 }
+std::vector<size_t> Tracks::selectedTrackIndices() const {
+    std::vector<size_t> out;
+    const size_t n = shell.session.tracks.size();
+    for (int idx : selectedTracks)
+        if (idx >= 0 && size_t(idx) < n)
+            out.push_back(size_t(idx));
+    if (out.empty() && selected >= 0 && size_t(selected) < n)
+        out.push_back(size_t(selected));
+    return out;
+}
+std::vector<TrackId> Tracks::selectedTrackIds() const {
+    std::vector<TrackId> ids;
+    for (size_t idx : selectedTrackIndices())
+        ids.push_back(shell.session.tracks[idx].id);
+    return ids;
+}
+void Tracks::openSourcePropertiesForSelected(visage::Point pos) {
+    sourceTargets = registry.sourcesForTracks(selectedTrackIds());
+    if (sourceTargets.empty())
+        return;
+    sourceAnchor = pos;
+    sourceOverlay = SourceOverlay::Properties;
+    draggingSourceLevel = false;
+    popup = {};
+}
+void Tracks::deleteSelectedTracks() {
+    auto& s = shell.session;
+    auto indices = selectedTrackIndices();
+    if (indices.empty())
+        return;
+    std::sort(indices.begin(), indices.end(), std::greater<size_t>());
+    for (size_t idx : indices)
+        if (idx < s.tracks.size())
+            s.tracks.erase(s.tracks.begin() + static_cast<std::ptrdiff_t>(idx));
+    ++s.revision;
+    selected = selectionAnchor = -1;
+    selectedTracks.clear();
+    selectedClipTrack = selectedClipIdx = -1;
+    s.setLoop(s.loopIn, s.loopOut);
+    s.cursor = std::min(s.cursor, s.duration());
+    scale(1);
+    shell.loadedAudioBytes = sessionAudioBytes(s);
+    shell.notifySessionChanged();
+    shell.notifyTransportChanged(true);
+}
 void Tracks::resetView() {
     editing = -1;
     scroll = heightScale = 0;
     offset = 0;
     zoom = 1;
-    selected = -1;
+    selected = selectionAnchor = -1;
+    selectedTracks.clear();
+    selectedClipTrack = selectedClipIdx = -1;
+    reordering = false;
+    reorderFrom = reorderInsert = -1;
+    sourceOverlay = SourceOverlay::None;
+    sourceTargets.clear();
+    draggingSourceLevel = false;
     active = popup = {};
     shell.follow = true;
 }
@@ -951,8 +1012,9 @@ void Tracks::draw(Canvas& c) {
     d.label(s.demo ? "Night Session" : "Multitrack session", {w / 2 - 120, 0, 240, 34}, 14, 0xffcccccc);
     d.plate({0, 34, w, loopTop - 34});
     d.button({10, 48, 74, 36}, A::Import, "+ Import");
-    float pitch = std::clamp(std::floor((w - 582) / 6), 28.f, 46.f);
-    float displayWidth = std::min(w - 116 - 6 * pitch, 606.f);
+    d.button({90, 48, 78, 36}, A::TracksMenu, "Tracks", -1, popup.action == A::TracksMenu, true);
+    float pitch = std::clamp(std::floor((w - 664) / 6), 28.f, 44.f);
+    float displayWidth = std::min(w - 196 - 6 * pitch, 560.f);
     float displayX = w - displayWidth - 10;
     d.playback(s, displayX - 11 - 6 * pitch, 48, pitch);
     d.display({displayX, 40, displayWidth, 52}, s, &status, shell.phase, shell.limiterEnabled,
@@ -960,12 +1022,17 @@ void Tracks::draw(Canvas& c) {
     d.gradient({0, loopTop, w, lanes - loopTop}, t.face, t.shade);
     d.grain({0, loopTop, w, lanes - loopTop});
     d.fill({0, loopTop, w, 1}, t.line);
-    d.label("Zoom", {12, loopTop, 41, lanes - loopTop}, 14, t.soft, true);
-    d.button({58, loopTop + 12, 30, 27}, A::Zoom, "−", -1);
-    d.button({88, loopTop + 12, 30, 27}, A::Zoom, "+", 1);
-    d.button({124, loopTop + 12, 42, 27}, A::Fit, "Fit");
-    if (selected >= 0)
-        d.button({181, loopTop + 12, 69, 27}, A::Delete, "Remove");
+    d.button({8, loopTop + 12, 26, 27}, A::Zoom, "−", -1);
+    d.button({36, loopTop + 12, 26, 27}, A::Zoom, "+", 1);
+    d.button({66, loopTop + 12, 36, 27}, A::Fit, "Fit");
+    d.button({108, loopTop + 12, 46, 27}, A::Snap, "Snap", -1, snap);
+    d.button({158, loopTop + 12, 52, 27}, A::Follow, "Follow", -1, shell.follow);
+    const auto selIndices = selectedTrackIndices();
+    if (!selIndices.empty()) {
+        string rmLabel =
+            selIndices.size() > 1 ? ("Remove " + std::to_string(selIndices.size())) : "Remove";
+        d.button({216, loopTop + 12, 80, 27}, A::Delete, rmLabel);
+    }
     laneWidth = std::max(1.f, w - header - 12);
     int count = int(s.tracks.size());
     float bottom = h - 30;
@@ -999,8 +1066,10 @@ void Tracks::draw(Canvas& c) {
     }
     while (step / span * laneWidth > 160 && step > .001)
         step /= s.bars && step == unit ? s.beats : 2;
+    const int gridDivisions = s.bars && step == unit ? s.beats : 4;
+    gridStep = std::max(0.01, step / double(gridDivisions));
     for (double at = std::floor(offset / step) * step; at < offset + span; at += step) {
-        int divisions = s.bars && step == unit ? s.beats : 4;
+        int divisions = gridDivisions;
         for (int k = 0; k < divisions; ++k) {
             float x = std::round(pixel(at + k * step / divisions));
             if (x < header || x > w - 11)
@@ -1027,28 +1096,52 @@ void Tracks::draw(Canvas& c) {
             d.label(mark, {x + 4, rulerY, 80, 18}, 13, t.text, true);
         }
     }
-    bool soloed = std::any_of(s.tracks.begin(), s.tracks.end(), [](auto& tr) { return tr.solo; });
     c.saveState();
     c.trimClampBounds(0, lanes, w - 12, viewHeight);
     size_t firstLaneHit = panel.zones.size();
+    auto trackPeak = [&](const Track& tr, unsigned ch) {
+        if (!s.playing || !tr.on)
+            return 0.f;
+        if (!s.demo) {
+            if (auto it = shell.sourceLevels.find(SourceId{tr.id, ch}); it != shell.sourceLevels.end())
+                return it->second;
+        }
+        return s.peak(tr, ch);
+    };
     for (int i = first; i < count; ++i) {
         auto& tr = s.tracks[i];
         float y = lanes + laneHeight * i - scroll;
         if (y >= bottom)
             break;
-        float row = y + laneHeight * .26f, level = y + laneHeight * .73f;
+        float row = y + laneHeight * .28f, level = y + laneHeight * .74f;
         unsigned col = tr.color;
-        bool quiet = tr.mute || (!tr.solo && soloed);
+        bool quiet = !tr.on;
+        bool isSelected = selectedTracks.contains(i) || selected == i;
         d.plate({0, y, header, laneHeight});
-        if (selected == i)
-            d.fill({0, y, header, laneHeight}, shell.dark ? 0x24ffffff : 0x18000000);
+        if (isSelected)
+            d.fill({0, y, header, laneHeight}, shell.dark ? 0x2a6cb6ff : 0x222068c8);
         d.fill({0, y, w, 1}, shell.dark ? 0xff050505 : 0xff777777);
         d.fill({0, y + 1, 7, laneHeight - 2}, shell.dark ? light[col] : deep[col]);
-        d.fill({7, y + 1, 1, laneHeight - 2}, 0x88ffffff);
+        d.fill({7, y + 1, isSelected ? 2.f : 1.f, laneHeight - 2},
+               isSelected ? 0xff76d8ff : 0x88ffffff);
         panel.add({0, y, header, laneHeight}, A::Surface, i);
-        d.label(i < 9 ? "0" + std::to_string(i + 1) : std::to_string(i + 1), {12, row - 12, 22, 24}, 13,
-                t.soft);
-        Rect nameBox{37, row - 12, 141, 24};
+        d.label(i < 9 ? "0" + std::to_string(i + 1) : std::to_string(i + 1), {10, row - 12, 20, 24},
+                12.5f, t.soft);
+        const auto srcIt = registry.sources.find(SourceId{tr.id, 0});
+        if (srcIt != registry.sources.end()) {
+            const Icon ic = srcIt->second.illustration();
+            const char* asset = sourceIconAsset(ic);
+            if (asset && *asset) {
+                paint.sprite(c, asset, 42.f, row, 0.50f);
+            } else {
+                const auto conn = srcIt->second.properties.connector;
+                const char* sock = conn == Connector::Xlr  ? "sourceXlr"
+                                   : conn == Connector::Ts ? "sourceTS"
+                                                           : "sourceTRS";
+                paint.sprite(c, sock, 42.f, row, 0.48f);
+            }
+        }
+        Rect nameBox{56, row - 12, 134, 24};
         panel.add(nameBox, A::Name, i);
         if (editing == i) {
             d.fill(nameBox, selectAll ? 0xff315f96 : t.track, 3);
@@ -1056,18 +1149,60 @@ void Tracks::draw(Canvas& c) {
             auto visible = draft;
             if (!selectAll)
                 visible.insert(caret, 1, U'|');
-            d.label(visage::String::convertToUtf8(visible), {41, row - 12, 132, 24}, 17,
+            d.label(visage::String::convertToUtf8(visible), {59, row - 12, 128, 24}, 15.5f,
                     selectAll ? white : t.text, true);
         } else
-            d.label(tr.name, {40, row - 12, 136, 24}, 17, t.text, true);
-        d.button({183, row - 12, 32, 24}, A::Mute, "M", i, tr.mute);
-        d.button({216, row - 12, 32, 24}, A::Solo, "S", i, tr.solo);
-        Rect gain{24, level - 11, 146, 22};
+            d.label(tr.name, {58, row - 12, 130, 24}, 15.5f, quiet ? t.soft : t.text, true);
+        // Connector + +48V badge pill (clickable shortcut to Source properties).
+        Rect badge{193, row - 10, 55, 20};
+        panel.add(badge, A::SourceBadge, i);
+        if (srcIt != registry.sources.end()) {
+            const auto& p = srcIt->second.properties;
+            const bool ph = p.requiresPhantom;
+            string pill = p.connector == Connector::Xlr  ? (ph ? "XLR 48" : "XLR")
+                          : p.connector == Connector::Ts ? "TS"
+                                                         : "TRS";
+            if (!ph && tr.channels == 2)
+                pill += " ST";
+            d.fill(badge, ph ? 0xff3a2a14 : (d.hover(badge) ? 0xff363b42 : 0xff1d2024), 4);
+            d.border(badge, ph ? 0xffe6a94e : (d.hover(badge) ? 0xff76d8ff : 0xff464c54), 4);
+            d.label(pill, badge, 10.5f, ph ? 0xffffcb74 : 0xffd6dce2);
+        }
+        d.button({252, row - 12, 44, 24}, A::TrackOn, "ON", i, tr.on);
+        Rect gain{18, level - 11, 138, 22};
         d.range(gain, (tr.gain + 36) / 48);
         panel.add({gain.x - 7, level - 13, gain.w + 14, 26}, A::Gain, i);
         char buf[24];
         std::snprintf(buf, sizeof(buf), "%+.1f dB", double(tr.gain));
-        d.label(buf, {182, level - 12, 66, 24}, 14, t.soft);
+        d.label(buf, {162, level - 12, 56, 24}, 13, t.soft);
+        // Live compact track activity meter bar.
+        Rect meterBox{222, level - 6, 74, 12};
+        d.fill(meterBox, 0xff0c0e10, 3);
+        d.border(meterBox, 0xff3a3e44, 3);
+        const unsigned chBars = std::min(tr.channels, 2u);
+        for (unsigned ch = 0; ch < chBars; ++ch) {
+            const float pk = trackPeak(tr, ch);
+            const float dbv = pk > 1e-5f ? std::clamp(20.f * std::log10(pk), -48.f, 0.f) : -48.f;
+            const float frac = std::clamp((dbv + 48.f) / 48.f, 0.f, 1.f);
+            const float barH = chBars == 2 ? 3.5f : 7.f;
+            const float barY = chBars == 2 ? (meterBox.y + 2.f + float(ch) * 4.5f) : (meterBox.y + 2.5f);
+            const float fillW = (meterBox.w - 4.f) * frac;
+            if (fillW > 0.5f) {
+                const float gEnd = (meterBox.w - 4.f) * (36.f / 48.f); // -12 dB
+                const float aEnd = (meterBox.w - 4.f) * (44.f / 48.f); // -4 dB
+                const float gw = std::min(fillW, gEnd);
+                if (gw > 0.f)
+                    d.fill({meterBox.x + 2.f, barY, gw, barH}, 0xff4ce07a, 1);
+                if (fillW > gEnd) {
+                    const float aw = std::min(fillW, aEnd) - gEnd;
+                    if (aw > 0.f)
+                        d.fill({meterBox.x + 2.f + gEnd, barY, aw, barH}, 0xffffbe3b, 1);
+                }
+                if (fillW > aEnd) {
+                    d.fill({meterBox.x + 2.f + aEnd, barY, fillW - aEnd, barH}, 0xffff4d40, 1);
+                }
+            }
+        }
         for (int j = 0; j < int(tr.clips.size()); ++j) {
             auto& clip = tr.clips[j];
             float a = bound(clip.start), b = bound(clip.start + clip.length);
@@ -1075,6 +1210,12 @@ void Tracks::draw(Canvas& c) {
                 continue;
             Rect area{a, y + 4, b - a, laneHeight - 8};
             panel.add(area, A::Move, i, j);
+            Rect leftHandle{a, area.y, 7.f, area.h};
+            Rect rightHandle{b - 7.f, area.y, 7.f, area.h};
+            if (b - a >= 18.f) {
+                panel.add(leftHandle, A::TrimLeft, i, j);
+                panel.add(rightHandle, A::TrimRight, i, j);
+            }
             unsigned edge = quiet ? t.soft : shell.dark ? light[col] : deep[col];
             unsigned ink = quiet ? t.soft : shell.dark ? 0xfff2f5fa : darkInk[col];
             d.fill(area, quiet ? t.face : shell.dark ? deep[col] : light[col], 3);
@@ -1083,13 +1224,16 @@ void Tracks::draw(Canvas& c) {
             d.gradient(area, 0x1cffffff, 0x12000000, 3);
             d.fill({a + 1, area.y + 1, b - a - 2, 3}, edge, 1);
             int n = int(clip.traces.size());
+            const double srcDur = clip.sourceDuration > 0.0 ? clip.sourceDuration : clip.length;
             for (int k = 0; k < n; ++k) {
                 float traceHeight = (area.h - 6) / n;
                 float mid = area.y + 4 + (k + .5f) * traceHeight;
                 d.fill({a + 1, mid, b - a - 2, 1}, shell.dark ? 0x38ffffff : 0x38000000);
+                if (srcDur <= 0.0)
+                    continue;
                 c.setColor(ink);
-                double perPixel = span / (laneWidth * clip.length);
-                double start = (offset - clip.start) / clip.length;
+                double perPixel = span / (laneWidth * srcDur);
+                double start = (offset - clip.start + clip.sourceOffset) / srcDur;
                 for (float x = std::floor(a); x < b; x += 1) {
                     double from = start + (x - header) * perPixel;
                     Peak peak = clip.traces[k].range(from, from + perPixel);
@@ -1098,8 +1242,24 @@ void Tracks::draw(Canvas& c) {
                     c.rectangle(x, top, 1, std::max(1.f, height));
                 }
             }
-            d.border(area, selected == i ? t.text : edge, 3);
+            if (b - a >= 18.f) {
+                if (d.hover(leftHandle) ||
+                    (active.action == A::TrimLeft && active.index == i && active.clip == j))
+                    d.fill({a + 1, area.y + 2, 4.f, area.h - 4}, 0xb076d8ff, 1);
+                if (d.hover(rightHandle) ||
+                    (active.action == A::TrimRight && active.index == i && active.clip == j))
+                    d.fill({b - 5, area.y + 2, 4.f, area.h - 4}, 0xb076d8ff, 1);
+            }
+            const bool clipSel = (selectedClipTrack == i && selectedClipIdx == j);
+            d.border(area, clipSel ? 0xff76d8ff : (isSelected ? t.text : edge), 3);
         }
+    }
+    if (reordering && reorderInsert >= 0) {
+        const float iy = std::clamp(lanes + float(reorderInsert) * laneHeight - scroll, lanes, bottom);
+        d.fill({0, iy - 1.5f, w - 12, 3.f}, 0xff54d6ff);
+        c.setColor(0xff54d6ff);
+        c.circle(4.f, iy - 4.f, 8.f);
+        c.circle(header - 6.f, iy - 4.f, 8.f);
     }
     c.restoreState();
     for (size_t i = firstLaneHit; i < panel.zones.size(); ++i) {
@@ -1221,34 +1381,100 @@ void Tracks::draw(Canvas& c) {
                t.soft, 3);
         panel.add({w - 12, lanes, 12, viewHeight}, A::VerticalScroll);
     }
-    if (popup.action == A::TrackMenu && size_t(selected) < s.tracks.size()) {
+    if (sourceOverlay != SourceOverlay::None) {
         panel.zones.clear();
-        Rect pop{std::min(popup.box.x, w - 212), std::min(popup.box.y, h - 199), 204, 190};
+        drawSourcePropertiesPopup(c, paint, registry, sourceTargets,
+                                  sourceOverlay == SourceOverlay::Icons, sourceAnchor, panel.mouse,
+                                  w, h, sourceMenuRect, sourceLevelRect, sourceControls);
+    } else if (popup.action == A::TracksMenu) {
+        panel.zones.clear();
+        Rect pop{std::min(popup.box.x, w - 238), popup.box.y + popup.box.h + 4, 230, 166};
         d.shadow(pop);
         d.fill(pop, graphite, 7);
         d.border(pop, 0xff57585a, 7);
-        auto entry = [&](float top, A a, string title) {
-            Rect row{pop.x + 5, pop.y + top, 194, 30};
+        auto entry = [&](float top, A a, string title, string hint = "") {
+            Rect row{pop.x + 5, pop.y + top, pop.w - 10, 30};
             if (d.hover(row))
                 d.fill(row, 0xff444648, 4);
-            d.label(title, {row.x + 9, row.y, 172, 30}, 15, white, true);
+            d.label(title, {row.x + 9, row.y, hint.empty() ? row.w - 18 : row.w - 64, 30}, 14.5f,
+                    white, true);
+            if (!hint.empty())
+                d.label(hint, {row.x + row.w - 58, row.y, 52, 30}, 12.5f, 0xffb8bcc2);
             panel.add(row, a);
         };
-        entry(5, A::Rename, "Rename");
-        d.label("Track color", {pop.x + 14, pop.y + 36, 165, 22}, 13, 0xffcccccc, true);
+        entry(6, A::MacroAllOn, "All Tracks On");
+        entry(37, A::MacroAllOff, "All Tracks Off");
+        entry(68, A::MacroSelectedOn, "Selected On (Others Off)");
+        entry(99, A::MacroSoloOn, "Solo On Primary", "Alt+ON");
+        d.fill({pop.x + 9, pop.y + 131, pop.w - 18, 1}, 0xff515153);
+        entry(133, A::MacroSelectAll, "Select All Tracks", "Ctrl+A");
+    } else if (popup.action == A::ClipMenu && size_t(popup.index) < s.tracks.size() &&
+               size_t(popup.clip) < s.tracks[popup.index].clips.size()) {
+        panel.zones.clear();
+        Rect pop{std::min(popup.box.x, w - 186), std::min(popup.box.y, h - 82), 178, 72};
+        d.shadow(pop);
+        d.fill(pop, graphite, 7);
+        d.border(pop, 0xff57585a, 7);
+        auto entry = [&](float top, A a, string title, unsigned col = white) {
+            Rect row{pop.x + 5, pop.y + top, pop.w - 10, 30};
+            if (d.hover(row))
+                d.fill(row, 0xff444648, 4);
+            d.label(title, {row.x + 9, row.y, row.w - 18, 30}, 14.5f, col, true);
+            panel.add(row, a, popup.index, popup.clip);
+        };
+        entry(5, A::DuplicateClip, "Duplicate clip");
+        entry(37, A::DeleteClip, "Delete clip", 0xffffb075);
+    } else if (popup.action == A::TrackMenu && !selIndices.empty()) {
+        panel.zones.clear();
+        const bool multi = selIndices.size() > 1;
+        const float popH = multi ? 222.f : 254.f;
+        Rect pop{std::min(popup.box.x, w - 236), std::min(popup.box.y, h - popH - 8), 228, popH};
+        d.shadow(pop);
+        d.fill(pop, graphite, 7);
+        d.border(pop, 0xff57585a, 7);
+        auto entry = [&](float top, A a, string title, unsigned col = white) {
+            Rect row{pop.x + 5, pop.y + top, pop.w - 10, 30};
+            if (d.hover(row))
+                d.fill(row, 0xff444648, 4);
+            d.label(title, {row.x + 9, row.y, row.w - 18, 30}, 14.5f, col, true);
+            panel.add(row, a);
+        };
+        float py = 5.f;
+        entry(py, A::SourceProps,
+              multi ? ("Source properties (" + std::to_string(selIndices.size()) + ")…")
+                    : "Source properties…",
+              0xff9ad8ff);
+        py += 31.f;
+        entry(py, A::MacroSelectedOn, multi ? "Solo On selected" : "Solo On");
+        py += 31.f;
+        if (!multi) {
+            entry(py, A::Rename, "Rename");
+            py += 31.f;
+        }
+        d.fill({pop.x + 9, pop.y + py + 2, pop.w - 18, 1}, 0xff515153);
+        py += 6.f;
+        d.label("Track color", {pop.x + 14, pop.y + py, 165, 22}, 13, 0xffcccccc, true);
+        py += 25.f;
+        const unsigned curColor = s.tracks[selIndices.front()].color;
+        const bool allSameColor = std::all_of(selIndices.begin(), selIndices.end(), [&](size_t idx) {
+            return s.tracks[idx].color == curColor;
+        });
         for (int j = 0; j < int(trackColors); ++j) {
-            Rect sw{pop.x + 11 + (j % 8) * 23.f, pop.y + 63 + (j / 8) * 33.f, 20, 29};
+            Rect sw{pop.x + 14 + (j % 8) * 25.f, pop.y + py + (j / 8) * 33.f, 21, 29};
             d.gradient(sw, light[j], deep[j], 3);
-            if (d.hover(sw) || int(s.tracks[selected].color) == j)
+            if (d.hover(sw) || (allSameColor && int(curColor) == j))
                 d.border(sw, white, 3);
-            if (int(s.tracks[selected].color) == j) {
+            if (allSameColor && int(curColor) == j) {
                 d.line(sw.x + 5, sw.y + 15, sw.x + 9, sw.y + 19, white, 2);
                 d.line(sw.x + 9, sw.y + 19, sw.x + 16, sw.y + 10, white, 2);
             }
             panel.add(sw, A::Color, j);
         }
-        d.fill({pop.x + 9, pop.y + 143, 186, 1}, 0xff515153);
-        entry(150, A::Delete, "Remove track");
+        py += 74.f;
+        d.fill({pop.x + 9, pop.y + py, pop.w - 18, 1}, 0xff515153);
+        entry(py + 6.f, A::Delete,
+              multi ? ("Remove " + std::to_string(selIndices.size()) + " tracks") : "Remove track",
+              0xffffb075);
     } else if (popup.action != A::None) {
         std::vector<string> opts;
         if (popup.action == A::Ruler)
@@ -1281,7 +1507,8 @@ void Tracks::draw(Canvas& c) {
 void Tracks::rename(int i) {
     if (size_t(i) >= shell.session.tracks.size())
         return;
-    selected = editing = i;
+    selected = selectionAnchor = editing = i;
+    selectedTracks = {i};
     draft = visage::String::convertToUtf32(shell.session.tracks[i].name);
     caret = draft.size();
     selectAll = true;
@@ -1297,6 +1524,7 @@ void Tracks::finishRename(bool save) {
         draft.find_first_not_of(U" ") != std::u32string::npos) {
         s.tracks[editing].name = visage::String::convertToUtf8(draft);
         ++s.revision;
+        shell.notifySessionChanged();
     }
     editing = -1;
     redraw();
@@ -1354,19 +1582,68 @@ bool Tracks::editKey(const visage::KeyEvent& e) {
 }
 void Tracks::mouseDown(const Mouse& e) {
     requestKeyboardFocus();
+    panel.mouse = e.position;
     auto hit = panel.find(e.position);
     auto& s = shell.session;
     int i = hit.index;
     if (editing >= 0)
         finishRename(true);
+    if (sourceOverlay != SourceOverlay::None) {
+        if (!e.isLeftButton() || !sourceMenuRect.contains(e.position.x, e.position.y)) {
+            sourceOverlay = SourceOverlay::None;
+            draggingSourceLevel = false;
+            redraw();
+            return;
+        }
+        for (const auto& ctrl : sourceControls) {
+            if (!ctrl.box.contains(e.position.x, e.position.y))
+                continue;
+            if (ctrl.field == Stage::Field::Close) {
+                sourceOverlay = SourceOverlay::None;
+                draggingSourceLevel = false;
+            } else if (ctrl.field == Stage::Field::Pick) {
+                sourceOverlay = SourceOverlay::Icons;
+            } else if (ctrl.field == Stage::Field::IconChoice) {
+                applySourceProperty(registry, sourceTargets, ctrl.field, ctrl.value);
+                sourceOverlay = SourceOverlay::Properties;
+                shell.notifySessionChanged();
+            } else if (ctrl.field == Stage::Field::Level) {
+                draggingSourceLevel = true;
+                const float dbu = -80.f + 104.f * clamp((e.position.x - sourceLevelRect.x) /
+                                                        std::max(1.f, sourceLevelRect.w));
+                applySourceLevel(registry, sourceTargets, dbu);
+                shell.notifySessionChanged();
+            } else {
+                applySourceProperty(registry, sourceTargets, ctrl.field, ctrl.value);
+                shell.notifySessionChanged();
+            }
+            redraw();
+            return;
+        }
+        redraw();
+        return;
+    }
     if (e.shouldTriggerPopup()) {
         if (popup.action == A::None && e.position.x < header && e.position.y >= lanes &&
             e.position.y < height() - 30) {
             int index = int((e.position.y - lanes + scroll) / laneHeight);
             if (size_t(index) < s.tracks.size()) {
+                if (!selectedTracks.contains(index)) {
+                    selectedTracks = {index};
+                    selectionAnchor = index;
+                }
                 selected = index;
                 popup = {{e.position.x, e.position.y, 0, 0}, A::TrackMenu};
             }
+        } else if (popup.action == A::None &&
+                   (hit.action == A::Move || hit.action == A::TrimLeft || hit.action == A::TrimRight) &&
+                   size_t(hit.index) < s.tracks.size() &&
+                   size_t(hit.clip) < s.tracks[hit.index].clips.size()) {
+            selected = selectionAnchor = hit.index;
+            selectedTracks = {hit.index};
+            selectedClipTrack = hit.index;
+            selectedClipIdx = hit.clip;
+            popup = {{e.position.x, e.position.y, 0, 0}, A::ClipMenu, hit.index, hit.clip};
         } else
             popup = {};
         redraw();
@@ -1374,17 +1651,89 @@ void Tracks::mouseDown(const Mouse& e) {
     }
     if (!e.isLeftButton())
         return;
-    if (popup.action == A::TrackMenu) {
+    if (popup.action == A::TracksMenu) {
         popup = {};
-        if (hit.action == A::Rename)
-            rename(selected);
-        if (hit.action == A::Color && size_t(selected) < s.tracks.size()) {
-            s.tracks[selected].color = unsigned(i);
-            ++s.revision;
+        switch (hit.action) {
+        case A::MacroAllOn:
+            s.setAllOn(true);
+            shell.notifySessionChanged();
+            break;
+        case A::MacroAllOff:
+            s.setAllOn(false);
+            shell.notifySessionChanged();
+            break;
+        case A::MacroSelectedOn: {
+            auto sel = selectedTrackIndices();
+            if (!sel.empty()) {
+                s.soloOn(sel);
+                shell.notifySessionChanged();
+            }
+            break;
+        }
+        case A::MacroSoloOn:
+            if (size_t(selected) < s.tracks.size()) {
+                s.soloOn({size_t(selected)});
+                shell.notifySessionChanged();
+            } else if (!s.tracks.empty()) {
+                s.soloOn({0});
+                shell.notifySessionChanged();
+            }
+            break;
+        case A::MacroSelectAll:
+            selectedTracks.clear();
+            for (int k = 0; k < int(s.tracks.size()); ++k)
+                selectedTracks.insert(k);
+            if (!s.tracks.empty())
+                selected = selectionAnchor = 0;
+            break;
+        default:
+            break;
         }
         redraw();
-        if (hit.action != A::Delete)
-            return;
+        return;
+    }
+    if (popup.action == A::ClipMenu) {
+        const int cTrack = hit.index;
+        const int cIdx = hit.clip;
+        popup = {};
+        if (hit.action == A::DuplicateClip && size_t(cTrack) < s.tracks.size() &&
+            s.duplicateClip(size_t(cTrack), size_t(cIdx))) {
+            shell.notifySessionChanged();
+        } else if (hit.action == A::DeleteClip && size_t(cTrack) < s.tracks.size() &&
+                   s.deleteClip(size_t(cTrack), size_t(cIdx))) {
+            selectedClipTrack = selectedClipIdx = -1;
+            shell.notifySessionChanged();
+            shell.notifyTransportChanged(false);
+        }
+        redraw();
+        return;
+    }
+    if (popup.action == A::TrackMenu) {
+        const Point menuPos = e.position;
+        popup = {};
+        if (hit.action == A::SourceProps) {
+            openSourcePropertiesForSelected(menuPos);
+        } else if (hit.action == A::MacroSelectedOn) {
+            auto sel = selectedTrackIndices();
+            if (!sel.empty()) {
+                s.soloOn(sel);
+                shell.notifySessionChanged();
+            }
+        } else if (hit.action == A::Rename) {
+            rename(selected);
+        } else if (hit.action == A::Color) {
+            const auto sel = selectedTrackIndices();
+            if (!sel.empty()) {
+                for (size_t idx : sel)
+                    s.tracks[idx].color = unsigned(i);
+                ++s.revision;
+                shell.notifySessionChanged();
+            }
+        } else if (hit.action == A::Delete) {
+            deleteSelectedTracks();
+        }
+        redraw();
+        return;
     }
     // A full-length loop has no travel. Drag inside it to make the first selection.
     if (hit.action == A::Brace && e.repeatClickCount() != 2 &&
@@ -1403,6 +1752,7 @@ void Tracks::mouseDown(const Mouse& e) {
             }
         }
         popup = active = {};
+        redraw();
         return;
     }
     double prevCursor = s.cursor;
@@ -1415,13 +1765,21 @@ void Tracks::mouseDown(const Mouse& e) {
     if (size_t(i) < s.tracks.size()) {
         auto& tr = s.tracks[i];
         switch (hit.action) {
-        case A::Mute:
-            tr.mute = !tr.mute;
+        case A::TrackOn:
+            if (e.isAltDown())
+                s.soloOn({size_t(i)});
+            else
+                tr.on = !tr.on;
             shell.notifySessionChanged();
             break;
-        case A::Solo:
-            tr.solo = !tr.solo;
-            shell.notifySessionChanged();
+        case A::SourceBadge:
+            if (!selectedTracks.contains(i)) {
+                selectedTracks = {i};
+                selectionAnchor = i;
+            }
+            selected = i;
+            openSourcePropertiesForSelected(e.position);
+            active = {};
             break;
         case A::Gain:
             if (e.repeatClickCount() == 2) {
@@ -1431,10 +1789,23 @@ void Tracks::mouseDown(const Mouse& e) {
             } else
                 mouseDrag(e);
             break;
+        case A::TrimLeft:
+        case A::TrimRight:
+            if (size_t(hit.clip) >= tr.clips.size())
+                return;
+            selected = selectionAnchor = i;
+            selectedTracks = {i};
+            selectedClipTrack = i;
+            selectedClipIdx = hit.clip;
+            anchor = e.position.x;
+            break;
         case A::Move:
             if (size_t(hit.clip) >= tr.clips.size())
                 return;
-            selected = i;
+            selected = selectionAnchor = i;
+            selectedTracks = {i};
+            selectedClipTrack = i;
+            selectedClipIdx = hit.clip;
             anchor = e.position.x;
             clipStart = tr.clips[hit.clip].start;
             if (e.repeatClickCount() == 2) {
@@ -1443,22 +1814,53 @@ void Tracks::mouseDown(const Mouse& e) {
             }
             break;
         case A::Name:
-            selected = i;
-            if (e.repeatClickCount() == 2)
-                rename(i);
-            break;
         case A::Surface:
-            selected = i;
+            selectedClipTrack = selectedClipIdx = -1;
+            if (hit.action == A::Name && e.repeatClickCount() == 2 && !e.isMainModifier() &&
+                !e.isShiftDown()) {
+                rename(i);
+                return;
+            }
+            if (e.isMainModifier()) {
+                if (selectedTracks.contains(i)) {
+                    selectedTracks.erase(i);
+                    selected = selectedTracks.empty() ? -1 : *selectedTracks.begin();
+                } else {
+                    selectedTracks.insert(i);
+                    selected = selectionAnchor = i;
+                }
+            } else if (e.isShiftDown() && selectionAnchor >= 0) {
+                selectedTracks.clear();
+                const int lo = std::min(selectionAnchor, i);
+                const int hi = std::max(selectionAnchor, i);
+                for (int k = lo; k <= hi; ++k)
+                    selectedTracks.insert(k);
+                selected = i;
+            } else {
+                selectedTracks = {i};
+                selected = selectionAnchor = i;
+                reorderFrom = i;
+                reorderStartY = e.position.y;
+                reordering = false;
+                reorderInsert = -1;
+            }
             break;
         default:
             break;
         }
     }
     switch (hit.action) {
+    case A::TracksMenu:
     case A::Ruler:
     case A::Meter:
     case A::Tempo:
         popup = hit;
+        break;
+    case A::Snap:
+        snap = !snap;
+        break;
+    case A::Follow:
+        shell.follow = !shell.follow;
         break;
     case A::Fit:
         scale(0);
@@ -1498,17 +1900,7 @@ void Tracks::mouseDown(const Mouse& e) {
         importFromDialog();
         break;
     case A::Delete:
-        if (size_t(selected) < s.tracks.size()) {
-            s.tracks.erase(s.tracks.begin() + selected);
-            ++s.revision;
-            selected = -1;
-            s.setLoop(s.loopIn, s.loopOut);
-            s.cursor = std::min(s.cursor, s.duration());
-            scale(1);
-            shell.loadedAudioBytes = sessionAudioBytes(s);
-            shell.notifySessionChanged();
-            shell.notifyTransportChanged(true);
-        }
+        deleteSelectedTracks();
         break;
     default:
         break;
@@ -1516,9 +1908,29 @@ void Tracks::mouseDown(const Mouse& e) {
     redraw();
 }
 void Tracks::mouseDrag(const Mouse& e) {
+    panel.mouse = e.position;
+    if (draggingSourceLevel && sourceOverlay != SourceOverlay::None) {
+        const float dbu = -80.f + 104.f * clamp((e.position.x - sourceLevelRect.x) /
+                                                std::max(1.f, sourceLevelRect.w));
+        applySourceLevel(registry, sourceTargets, dbu);
+        shell.notifySessionChanged();
+        redraw();
+        return;
+    }
     auto& s = shell.session;
     float x = e.position.x;
     double at = seconds(x);
+    if ((active.action == A::Surface || active.action == A::Name) && reorderFrom >= 0 &&
+        size_t(reorderFrom) < s.tracks.size()) {
+        if (!reordering && std::abs(e.position.y - reorderStartY) >= 8.f)
+            reordering = true;
+        if (reordering) {
+            reorderInsert = std::clamp(int(std::round((e.position.y - lanes + scroll) / laneHeight)), 0,
+                                       int(s.tracks.size()));
+            redraw();
+            return;
+        }
+    }
     if (active.action == A::Seek) {
         shell.follow = true;
         double prev = s.cursor;
@@ -1568,6 +1980,20 @@ void Tracks::mouseDrag(const Mouse& e) {
         if (tr.gain != prevGain)
             shell.notifySessionChanged();
     }
+    if (active.action == A::TrimLeft && size_t(active.clip) < tr.clips.size()) {
+        double targetSec = at;
+        if (snap && !e.isAltDown() && gridStep > 0.0)
+            targetSec = std::round(targetSec / gridStep) * gridStep;
+        if (s.trimClipLeft(size_t(active.index), size_t(active.clip), targetSec))
+            shell.notifySessionChanged();
+    }
+    if (active.action == A::TrimRight && size_t(active.clip) < tr.clips.size()) {
+        double targetSec = at;
+        if (snap && !e.isAltDown() && gridStep > 0.0)
+            targetSec = std::round(targetSec / gridStep) * gridStep;
+        if (s.trimClipRight(size_t(active.index), size_t(active.clip), targetSec))
+            shell.notifySessionChanged();
+    }
     if (active.action == A::Move && size_t(active.clip) < tr.clips.size()) {
         auto& clip = tr.clips[active.clip];
         double prevStart = clip.start;
@@ -1575,17 +2001,40 @@ void Tracks::mouseDrag(const Mouse& e) {
             active.clip ? tr.clips[active.clip - 1].start + tr.clips[active.clip - 1].length : 0.;
         double right = size_t(active.clip + 1) < tr.clips.size()
                            ? tr.clips[active.clip + 1].start - clip.length
-                           : s.duration() - clip.length;
-        clip.start = std::clamp(clipStart + (x - anchor) * s.duration() / zoom / laneWidth, left,
-                                std::max(left, right));
+                           : std::max(s.duration(), clip.start + clip.length) - clip.length;
+        double candidate = clipStart + (x - anchor) * s.duration() / zoom / laneWidth;
+        if (snap && !e.isAltDown() && gridStep > 0.0)
+            candidate = std::round(candidate / gridStep) * gridStep;
+        clip.start = std::clamp(candidate, left, std::max(left, right));
         if (clip.start != prevStart)
             shell.notifySessionChanged();
     }
     redraw();
 }
+void Tracks::mouseUp(const Mouse& /*e*/) {
+    draggingSourceLevel = false;
+    if (reordering && reorderFrom >= 0 && reorderInsert >= 0) {
+        int to = reorderInsert > reorderFrom ? reorderInsert - 1 : reorderInsert;
+        if (shell.session.moveTrack(size_t(reorderFrom), size_t(to))) {
+            selected = selectionAnchor = to;
+            selectedTracks = {to};
+            shell.notifySessionChanged();
+        }
+    }
+    reordering = false;
+    reorderFrom = reorderInsert = -1;
+    if (active.action == Action::Timeline && !zoomDrag) {
+        shell.session.cursor = seconds(float(anchor));
+        shell.notifyTransportChanged(true);
+    }
+    active = panel.held = {};
+    redraw();
+}
 bool Tracks::mouseWheel(const Mouse& e) {
     if (editing >= 0)
         finishRename(true);
+    if (sourceOverlay != SourceOverlay::None)
+        return true;
     float ticks = std::clamp(e.wheel_delta_y, -6.f, 6.f);
     bool ruler = e.position.x >= header && e.position.y >= loopTop && e.position.y < lanes;
     if (popup.action != A::None || active.action != A::None)
@@ -1612,13 +2061,38 @@ bool Tracks::keyPress(const visage::KeyEvent& e) {
         return true;
     Key k = e.keyCode();
     if (k == Key::Escape) {
-        if (popup.action != A::None)
+        if (sourceOverlay == SourceOverlay::Icons)
+            sourceOverlay = SourceOverlay::Properties;
+        else if (sourceOverlay != SourceOverlay::None)
+            sourceOverlay = SourceOverlay::None;
+        else if (popup.action != A::None)
             popup = {};
         else
             hide();
+        redraw();
         return true;
     }
-    if (k == Key::E || k == Key::W) {
+    if (sourceOverlay != SourceOverlay::None)
+        return true;
+    if (k == Key::A && e.isMainModifier()) {
+        selectedTracks.clear();
+        for (int idx = 0; idx < int(shell.session.tracks.size()); ++idx)
+            selectedTracks.insert(idx);
+        if (!shell.session.tracks.empty())
+            selected = selectionAnchor = 0;
+    } else if (k == Key::D && e.isMainModifier() && selectedClipTrack >= 0 && selectedClipIdx >= 0) {
+        if (shell.session.duplicateClip(size_t(selectedClipTrack), size_t(selectedClipIdx)))
+            shell.notifySessionChanged();
+    } else if (k == Key::Delete || k == Key::Backspace) {
+        if (selectedClipTrack >= 0 && selectedClipIdx >= 0 &&
+            shell.session.deleteClip(size_t(selectedClipTrack), size_t(selectedClipIdx))) {
+            selectedClipTrack = selectedClipIdx = -1;
+            shell.notifySessionChanged();
+            shell.notifyTransportChanged(false);
+        } else if (!selectedTrackIndices().empty()) {
+            deleteSelectedTracks();
+        }
+    } else if (k == Key::E || k == Key::W) {
         if (e.isShiftDown())
             resizeLanes(k == Key::E ? 1.25f : .8f, lanes + viewHeight / 2);
         else

@@ -95,9 +95,6 @@ void AudioEngine::publishSessionAndPatch(
     auto sessionSnap = std::make_shared<dsp::AudioSessionSnapshot>();
     sessionSnap->sampleRate = static_cast<double>(activeSampleRate_);
 
-    const bool anySolo = std::any_of(lastSession_.tracks.begin(), lastSession_.tracks.end(),
-                                     [](const Track& t) { return t.solo; });
-
     std::unordered_map<TrackId, int> trackIdToIndex;
     int64_t maxClipEndFrame = 0;
 
@@ -106,7 +103,7 @@ void AudioEngine::publishSessionAndPatch(
         tr.id = track.id;
         tr.channels = track.channels;
         tr.linearGain = std::pow(10.0f, track.gain / 20.0f);
-        tr.active = !track.mute && (!anySolo || track.solo);
+        tr.active = track.on;
 
         bool hasDecodedClip = false;
         for (const auto& clip : track.clips) {
@@ -152,11 +149,16 @@ void AudioEngine::publishSessionAndPatch(
 
             if (reader) {
                 const int64_t startFrame = secondsToFrames(clip.start, activeSampleRate_);
+                const int64_t offsetFrame = std::clamp(
+                    secondsToFrames(clip.sourceOffset, activeSampleRate_), int64_t(0),
+                    reader->totalFrames());
+                const int64_t availFrames = std::max<int64_t>(0, reader->totalFrames() - offsetFrame);
                 const int64_t scaledLen = secondsToFrames(clip.length, activeSampleRate_);
                 const int64_t lengthFrames =
-                    std::min(reader->totalFrames(), std::max<int64_t>(0, scaledLen));
+                    std::min(availFrames, std::max<int64_t>(0, scaledLen));
                 if (lengthFrames > 0) {
-                    tr.clips.push_back(dsp::AudioClipRef{startFrame, lengthFrames, reader});
+                    tr.clips.push_back(
+                        dsp::AudioClipRef{startFrame, lengthFrames, reader, offsetFrame});
                     maxClipEndFrame = std::max(maxClipEndFrame, startFrame + lengthFrames);
                 }
             }

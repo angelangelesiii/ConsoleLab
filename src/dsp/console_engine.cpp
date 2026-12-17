@@ -87,7 +87,7 @@ void readTrackSegment(const AudioTrackRef& track, unsigned channel, int64_t fram
         }
         const size_t dstOff = static_cast<size_t>(ovStart - frameStart);
         const size_t ovCount = static_cast<size_t>(ovEnd - ovStart);
-        const int64_t localFrame = ovStart - clip.startFrame;
+        const int64_t localFrame = clip.sourceOffsetFrame + (ovStart - clip.startFrame);
         const size_t got = clip.reader->read(channel, localFrame, clipTemp, ovCount);
         const size_t valid = std::min(got, ovCount);
         for (size_t i = 0; i < valid; ++i) {

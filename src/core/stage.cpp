@@ -82,6 +82,16 @@ SourceLevels SourceRegistry::levels(const Session& s, double time) const {
     }
     return snapshot;
 }
+std::vector<SourceId> SourceRegistry::sourcesForTracks(const std::vector<TrackId>& trackIds) const {
+    std::set<TrackId> wanted(trackIds.begin(), trackIds.end());
+    std::vector<SourceId> out;
+    for (const auto& [id, source] : sources) {
+        (void)source;
+        if (!id.live() && wanted.contains(id.track))
+            out.push_back(id);
+    }
+    return out;
+}
 Icon Source::illustration() const {
     if (icon != Icon::Auto)
         return icon;

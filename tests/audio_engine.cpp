@@ -2417,8 +2417,8 @@ void testAudioEngineCalibrationAndControls(const lab::Kit& kit) {
     check(peakAbs(out48.right) > 0.08f && peakAbs(out48.left) < 1e-4f,
           "Latest setControl(ch1.pan=1) before rate switch must apply cleanly after switch");
 
-    // Verify Track::mute, outputGainDb, limiterEnabled, clearClip, and resetXruns.
-    session.tracks[0].mute = true;
+    // Verify Track::on, trimmed Clip::sourceOffset, outputGainDb, limiterEnabled, clearClip, and resetXruns.
+    session.tracks[0].on = false;
     engine.syncSessionAndPatch(session, reg, bay, board);
     auto outMuted = rawBackend->pumpBlocks(4);
     float tailPeakR = 0.0f;
@@ -2426,10 +2426,18 @@ void testAudioEngineCalibrationAndControls(const lab::Kit& kit) {
         tailPeakR = std::max(tailPeakR, std::abs(outMuted.right[i]));
     }
     check(tailPeakR < 1e-6f && engine.pollTelemetry().mainR < 1e-6f,
-          "Track mute in Session must silence playback");
+          "Track OFF in Session must silence playback");
 
-    session.tracks[0].mute = false;
+    session.tracks[0].on = true;
+    // Trim left edge of clip by 0.25s and verify AudioEngine still plays cleanly at trimmed offset.
+    check(session.trimClipLeft(0, 0, 0.25), "Trim left edge of decoded audio clip");
     engine.syncSessionAndPatch(session, reg, bay, board);
+    engine.sendTransport(true, 0.25, true, false, 0.0, 10.0);
+    auto outTrimmed = rawBackend->pumpBlocks(6);
+    check(peakAbs(outTrimmed.right) > 0.05f, "Trimmed clip must play audio at trimmed start time");
+    check(session.trimClipLeft(0, 0, 0.0), "Restore clip start");
+    engine.syncSessionAndPatch(session, reg, bay, board);
+    engine.sendTransport(true, 0.0, true, false, 0.0, 10.0);
     engine.setLimiterEnabled(false);
     check(!engine.limiterEnabled(), "limiterEnabled() must reflect false");
     engine.setControl("main.level", 1.0f); // +10 dB above unity to push > 0 dBFS

@@ -38,7 +38,7 @@ struct Desk : visage::ApplicationWindow {
     Location world(visage::Point p) const {
         return {cam.x + (p.x - width() * .5f) / cam.z, cam.y + (p.y - height() * .5f) / cam.z};
     }
-    ui::Tracks tracks{shell, paint};
+    ui::Tracks tracks{shell, paint, stage.registry};
     audio::AudioSettingsConfig audioSettings;
     audio::AudioEngine audioEngine;
     bool audioStarted = false, interactive = false, showAudioSettings = false;
@@ -251,7 +251,10 @@ struct Desk : visage::ApplicationWindow {
         if (shell.audioDriverName.empty())
             shell.audioDriverName = cachedAudioDrivers.empty() ? "WASAPI" : cachedAudioDrivers.front();
         audioSettings.driver = shell.audioDriverName;
-        shell.onSessionChanged = [this] { syncAudioSessionAndPatch(); };
+        shell.onSessionChanged = [this] {
+            stage.sync(shell.session, board);
+            syncAudioSessionAndPatch();
+        };
         shell.onTransportChanged = [this](bool /*playing*/, double /*seekSec*/, bool doSeek) {
             syncAudioTransport(doSeek);
         };
@@ -372,14 +375,14 @@ struct Desk : visage::ApplicationWindow {
         mix(shell.session.tracks.size());
         for (const auto& tr : shell.session.tracks) {
             mix(tr.id);
-            mix(tr.mute ? 1u : 0u);
-            mix(tr.solo ? 1u : 0u);
+            mix(tr.on ? 1u : 0u);
             mixFloat(tr.gain);
             mix(tr.channels);
             mix(tr.clips.size());
             for (const auto& clip : tr.clips) {
                 mixDouble(clip.start);
                 mixDouble(clip.length);
+                mixDouble(clip.sourceOffset);
                 mix(reinterpret_cast<uintptr_t>(clip.audio.get()));
             }
         }
@@ -1858,12 +1861,14 @@ struct Desk : visage::ApplicationWindow {
                     levels.try_emplace(id, 0.f);
                 stage.updateLamps(levels, kit.theme, fixedTime ? -1 : time);
             }
+            shell.sourceLevels = std::move(levels);
             s = audioEngine.toUiSnapshot(kit.spec, board, tempo, time);
         } else {
             if (workspace) {
                 auto levels = stage.registry.levels(shell.session, time);
                 stage.updateLamps(levels, kit.theme, fixedTime ? -1 : time);
                 sources = stage.bay.feeds(stage.registry, levels, board, controls);
+                shell.sourceLevels = std::move(levels);
             }
             s = simulate(kit.spec, board, controls, time, tempo, sources);
         }
@@ -2108,10 +2113,33 @@ struct Desk : visage::ApplicationWindow {
         check(std::none_of(shell.panel.zones.begin(), shell.panel.zones.end(),
                            [](const auto& z) { return z.action == A::Seek; }),
               "Transport bar has no track seeker");
-        click(tracks.panel, A::Mute, 0);
-        click(tracks.panel, A::Solo, 1);
+        click(tracks.panel, A::TrackOn, 0);
         click(tracks.panel, A::Gain, 1, -16);
-        check(s.tracks[0].mute && s.tracks[1].solo && s.tracks[1].gain < -12, "Mute solo and gain");
+        check(!s.tracks[0].on && s.tracks[1].on && s.tracks[1].gain < -12, "Track ON toggle and gain");
+        {
+            // Alt+Click ON button = Solo On (turns only track 1 ON and all others OFF).
+            auto onIt = std::find_if(tracks.panel.zones.begin(), tracks.panel.zones.end(),
+                                     [](const auto& z) { return z.action == A::TrackOn && z.index == 1; });
+            check(onIt != tracks.panel.zones.end(), "Track ON zone present");
+            Mouse altOn;
+            altOn.button_id = visage::kMouseButtonLeft;
+            altOn.modifiers = visage::kModifierAlt;
+            altOn.position = {onIt->box.x + onIt->box.w * .5f, onIt->box.y + onIt->box.h * .5f};
+            tracks.mouseDown(altOn);
+            tracks.mouseUp(altOn);
+            check(!s.tracks[0].on && s.tracks[1].on && !s.tracks[2].on && !s.tracks[3].on &&
+                      !s.tracks[4].on,
+                  "Alt+Click ON solos track ON and turns all others OFF");
+            repaint(tracks);
+            // Tracks macro menu: All Tracks On.
+            click(tracks.panel, A::TracksMenu);
+            repaint(tracks);
+            shot(tracks, "tracks-macro-menu");
+            click(tracks.panel, A::MacroAllOn);
+            check(std::all_of(s.tracks.begin(), s.tracks.end(), [](const Track& tr) { return tr.on; }),
+                  "Tracks menu All Tracks On restores every track");
+            repaint(tracks);
+        }
         repaint(tracks);
         click(tracks.panel, A::Tempo);
         repaint(tracks);
@@ -2261,10 +2289,109 @@ struct Desk : visage::ApplicationWindow {
                 tracks.mouseUp(e);
                 repaint(tracks);
             };
-            s.tracks[0].mute = false;
-            s.tracks[1].solo = false;
+            s.setAllOn(true);
             s.bars = true;
             repaint(tracks);
+            // Vertical drag-to-reorder tracks (Drums 0 -> 2, then back 2 -> 0) preserving TrackId.
+            {
+                const TrackId orig0 = s.tracks[0].id;
+                auto findName = [&](int idx) {
+                    auto it = std::find_if(tracks.panel.zones.begin(), tracks.panel.zones.end(),
+                                           [&](const auto& z) { return z.action == A::Name && z.index == idx; });
+                    check(it != tracks.panel.zones.end(), "Visible track name for reorder");
+                    return it->box;
+                };
+                Rect b0 = findName(0), b2 = findName(2);
+                Mouse re;
+                re.button_id = visage::kMouseButtonLeft;
+                re.position = {b0.x + 12, b0.y + 10};
+                tracks.mouseDown(re);
+                re.position.y = b2.y + tracks.laneHeight * 0.7f;
+                tracks.mouseDrag(re);
+                tracks.mouseUp(re);
+                repaint(tracks);
+                check(s.tracks[2].id == orig0, "Vertical drag reorders tracks preserving TrackId");
+                // Reorder back to original position 0.
+                b2 = findName(2);
+                b0 = findName(0);
+                re.position = {b2.x + 12, b2.y + 10};
+                tracks.mouseDown(re);
+                re.position.y = b0.y - tracks.laneHeight * 0.25f;
+                tracks.mouseDrag(re);
+                tracks.mouseUp(re);
+                repaint(tracks);
+                check(s.tracks[0].id == orig0, "Vertical drag restores track order");
+            }
+            // Multi-select tracks 0..3 via Shift+Click and batch-edit Source Properties to Condenser Mic.
+            {
+                auto findName = [&](int idx) {
+                    auto it = std::find_if(tracks.panel.zones.begin(), tracks.panel.zones.end(),
+                                           [&](const auto& z) { return z.action == A::Name && z.index == idx; });
+                    check(it != tracks.panel.zones.end(), "Visible track name for multi-select");
+                    return it->box;
+                };
+                Mouse sel;
+                sel.button_id = visage::kMouseButtonLeft;
+                Rect r0 = findName(0), r3 = findName(3);
+                sel.position = {r0.x + 12, r0.y + 10};
+                tracks.mouseDown(sel);
+                tracks.mouseUp(sel);
+                sel.modifiers = visage::kModifierShift;
+                sel.position = {r3.x + 12, r3.y + 10};
+                tracks.mouseDown(sel);
+                tracks.mouseUp(sel);
+                repaint(tracks);
+                check(tracks.selectedTracks.size() == 4, "Shift+Click selects 4 tracks");
+                // Right-click track 1 (keeps all 4 selected) -> Source properties...
+                Mouse ctx;
+                ctx.button_id = visage::kMouseButtonRight;
+                ctx.position = {r0.x + 20, r0.y + 10};
+                tracks.mouseDown(ctx);
+                tracks.mouseUp(ctx);
+                repaint(tracks);
+                click(tracks.panel, A::SourceProps);
+                repaint(tracks);
+                check(tracks.sourceOverlay == ui::Tracks::SourceOverlay::Properties &&
+                          tracks.sourceTargets.size() == 5,
+                      "Batch Source Properties opens for all 4 tracks (5 channels incl. stereo Keys)");
+                shot(tracks, "tracks-batch-props");
+                auto condBtn = std::find_if(tracks.sourceControls.begin(), tracks.sourceControls.end(),
+                                            [](const auto& ctrl) {
+                                                return ctrl.field == ui::Stage::Field::Preset &&
+                                                       ctrl.value == 1;
+                                            });
+                check(condBtn != tracks.sourceControls.end(), "Condenser preset button in Tracks popup");
+                Mouse pickCond;
+                pickCond.button_id = visage::kMouseButtonLeft;
+                pickCond.position = {condBtn->box.x + condBtn->box.w * .5f,
+                                     condBtn->box.y + condBtn->box.h * .5f};
+                tracks.mouseDown(pickCond);
+                tracks.mouseUp(pickCond);
+                repaint(tracks);
+                for (SourceId sid : tracks.sourceTargets) {
+                    const auto& pr = stage.registry.sources.at(sid).properties;
+                    check(pr.condenser && pr.requiresPhantom && pr.connector == Connector::Xlr,
+                          "One-click batch Condenser Mic updates all selected tracks & stereo sides");
+                }
+                // Restore balanced line preset for remaining checks and close overlay.
+                auto lineBtn = std::find_if(tracks.sourceControls.begin(), tracks.sourceControls.end(),
+                                            [](const auto& ctrl) {
+                                                return ctrl.field == ui::Stage::Field::Preset &&
+                                                       ctrl.value == 2;
+                                            });
+                check(lineBtn != tracks.sourceControls.end(), "Balanced line preset button");
+                pickCond.position = {lineBtn->box.x + lineBtn->box.w * .5f,
+                                     lineBtn->box.y + lineBtn->box.h * .5f};
+                tracks.mouseDown(pickCond);
+                tracks.mouseUp(pickCond);
+                tracks.keyPress(visage::KeyEvent(Key::Escape, 0, true));
+                repaint(tracks);
+                check(tracks.sourceOverlay == ui::Tracks::SourceOverlay::None,
+                      "Escape closes Tracks Source Properties overlay");
+                tracks.selectedTracks.clear();
+                tracks.selected = -1;
+                repaint(tracks);
+            }
             headerClick(0, true);
             shot(tracks, "track-menu");
             click(tracks.panel, A::Color, 7);
@@ -2459,6 +2586,26 @@ struct Desk : visage::ApplicationWindow {
             noticeUntil = tipUntil = 0;
             options();
             shot(*this, "options");
+            field(Field::Group, 2 * int(GroupSet::InheritNames));
+            check(paint.names.at("ch2") == "Live 2" && !paint.names.contains("ch3"),
+                  "Inherit source names populates patched scribble strips and leaves unpatched unchanged");
+            {
+                // Capture a zoomed scribble-strip view showing 2-line wrapping, FOH abbreviation, and stereo merge.
+                auto savedNames = paint.names;
+                paint.names["ch1"] = formatScribbleStripName("Acoustic Guitar");
+                paint.names["ch2"] = formatScribbleStripName("Background Vocals 1");
+                paint.names["ch3"] = formatScribbleStripName("Keys");
+                paint.names["ch4"] = formatScribbleStripName("Overhead Left Condenser");
+                auto savedCam = cam;
+                cam.frame({layout.desk.x - 4, layout.desk.y + board.bed - 26, board.pitch * 4.5f, 84},
+                          float(width()), float(height()));
+                target = cam;
+                shot(*this, "scribble-2line-closeup");
+                cam = target = savedCam;
+                paint.names = std::move(savedNames);
+            }
+            shot(*this, "inherit-names");
+            options();
             field(Field::Set, 1);
             shot(*this, "levels");
             field(Field::Group, int(GroupSet::Inputs) * 2 + 1);
@@ -2481,6 +2628,18 @@ struct Desk : visage::ApplicationWindow {
             gesture(screen(r.x + 2, r.y + 28), false, 158, 50);
             check(stage.selection.size() == 2, "Marquee select two sources");
             auto second = *stage.selection.rbegin();
+            // Batch-edit selected sources in Source Cloud via right-click.
+            gesture(pos(first), true);
+            check(stage.popup == ui::Stage::Popup::Properties && stage.propertyTargets.size() == 2,
+                  "Source Cloud multi-select right-click opens batch Source Properties");
+            shot(*this, "cloud-batch-props");
+            field(Field::Preset, 1);
+            check(registry.at(first).properties.condenser && registry.at(second).properties.condenser &&
+                      registry.at(first).properties.requiresPhantom &&
+                      registry.at(second).properties.requiresPhantom,
+                  "Source Cloud batch edit applies Condenser mic to all selected sources at once");
+            field(Field::Preset, 2);
+            field(Field::Close);
             auto otherX = layout.positions.at(second).x;
             auto dragOrigin = layout.positions.at(first);
             gesture(pos(first), false, 14, 0);

@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "paint.hpp"
+#include "stage.hpp"
 #include "audio/audio_decoder.hpp"
 #include "core/session.hpp"
 #include <functional>
 #include <future>
+#include <set>
 
 namespace lab {
 namespace ui {
@@ -46,13 +48,27 @@ enum class Action {
     Tempo,
     Meter,
     Gain,
-    Solo,
-    Mute,
+    TrackOn,
+    TracksMenu,
+    Snap,
+    Follow,
+    SourceBadge,
+    SourceProps,
+    MacroAllOn,
+    MacroAllOff,
+    MacroSelectedOn,
+    MacroSoloOn,
+    MacroSelectAll,
     Assign,
     Range,
     Start,
     End,
     Move,
+    TrimLeft,
+    TrimRight,
+    ClipMenu,
+    DuplicateClip,
+    DeleteClip,
     Delete,
     Name,
     TrackMenu,
@@ -97,6 +113,7 @@ struct Shell {
     size_t loadedAudioBytes = 0;
     float outGainDb = 0.f;
     float outPeakL = 0.f, outPeakR = 0.f;
+    SourceLevels sourceLevels;
     bool limiterEnabled = true, limiting = false, clipped = false;
     double limHoldUntil = 0;
     bool draggingOutput = false, outputPopupOpen = false;
@@ -126,11 +143,14 @@ struct ImportResult {
     string error;
 };
 struct Tracks : visage::ApplicationWindow {
-    Tracks(Shell&, Paint&);
+    Tracks(Shell&, Paint&, SourceRegistry&);
     Shell& shell;
     Paint& paint;
+    SourceRegistry& registry;
     Panel panel;
-    int selected = -1, editing = -1;
+    int selected = -1, editing = -1, selectionAnchor = -1;
+    std::set<int> selectedTracks;
+    int selectedClipTrack = -1, selectedClipIdx = -1;
     std::u32string draft;
     size_t caret = 0;
     bool selectAll = false;
@@ -140,16 +160,30 @@ struct Tracks : visage::ApplicationWindow {
     bool receivesTextInput() override { return editing >= 0; }
     void textInput(const string&) override;
     float scroll = 0, heightScale = 0, viewHeight = 1, dragY = 0;
-    bool zoomDrag = false;
-    double offset = 0, zoom = 1, anchor = 0, clipStart = 0;
+    bool zoomDrag = false, snap = true;
+    double offset = 0, zoom = 1, anchor = 0, clipStart = 0, gridStep = 1.0;
     float laneWidth = 1, laneHeight = 1;
     Hit active{}, popup{};
+    bool reordering = false;
+    int reorderFrom = -1, reorderInsert = -1;
+    float reorderStartY = 0.f;
+    enum class SourceOverlay { None, Properties, Icons };
+    SourceOverlay sourceOverlay = SourceOverlay::None;
+    std::vector<SourceId> sourceTargets;
+    visage::Point sourceAnchor{};
+    Rect sourceMenuRect{}, sourceLevelRect{};
+    std::vector<Stage::Control> sourceControls;
+    bool draggingSourceLevel = false;
     bool fileDragActive = false;
     float fileDragX = 0.f, fileDragY = 0.f;
     int fileDragCount = 0;
     std::function<std::vector<fs::path>(void*)> fileDialogFn;
     std::future<ImportResult> job;
     string status;
+    std::vector<size_t> selectedTrackIndices() const;
+    std::vector<TrackId> selectedTrackIds() const;
+    void openSourcePropertiesForSelected(visage::Point pos);
+    void deleteSelectedTracks();
     void open();
     void importFromDialog(void* ownerWindow = nullptr);
     void loadWaves(std::vector<fs::path>, double dropSeconds = 0.0, int targetTrack = -1);
@@ -160,14 +194,7 @@ struct Tracks : visage::ApplicationWindow {
     void draw(Canvas&) override;
     void mouseDown(const visage::MouseEvent&) override;
     void mouseDrag(const visage::MouseEvent&) override;
-    void mouseUp(const visage::MouseEvent&) override {
-        if (active.action == Action::Timeline && !zoomDrag) {
-            shell.session.cursor = seconds(float(anchor));
-            shell.notifyTransportChanged(true);
-        }
-        active = panel.held = {};
-        redraw();
-    }
+    void mouseUp(const visage::MouseEvent&) override;
     void mouseMove(const visage::MouseEvent& e) override {
         panel.mouse = e.position;
         redraw();
@@ -187,6 +214,10 @@ struct Tracks : visage::ApplicationWindow {
                 finishRename(true);
             active = panel.held = {};
             popup = {};
+            reordering = false;
+            reorderFrom = reorderInsert = -1;
+            draggingSourceLevel = false;
+            sourceOverlay = SourceOverlay::None;
             fileDragActive = false;
         }
     }

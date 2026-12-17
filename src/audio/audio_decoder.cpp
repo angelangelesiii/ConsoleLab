@@ -199,6 +199,8 @@ DecodeResult decodeFromInitializedDecoder(ma_decoder& decoder, fs::path sourcePa
     clip.start = 0.0;
     clip.length =
         static_cast<double>(decoded->frameCount) / static_cast<double>(decoded->targetSampleRate);
+    clip.sourceOffset = 0.0;
+    clip.sourceDuration = clip.length;
     clip.traces = buildEnvelopeTraces(*decoded);
     clip.audio = decoded;
 

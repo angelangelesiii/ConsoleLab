@@ -45,6 +45,7 @@ struct SourceRegistry {
     int liveCount = -1;
     bool sync(const Session&, int live);
     SourceLevels levels(const Session&, double time) const;
+    std::vector<SourceId> sourcesForTracks(const std::vector<TrackId>& trackIds) const;
 };
 struct Cable {
     SourceId source;

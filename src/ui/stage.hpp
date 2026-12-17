@@ -35,6 +35,7 @@ struct Stage {
     Popup popup = Popup::None;
     std::vector<Control> controls;
     SourceId active;
+    std::vector<SourceId> propertyTargets;
     visage::Point mouse{-1, -1}, menuPoint;
     Location grip;
     Rect menu{}, level{};
@@ -81,4 +82,12 @@ struct Stage {
     void drawMenu(Canvas&, Paint&, float width, float height);
 };
 string auditionLabel(AuditionTarget target, const Layout& board);
+const char* sourceIconAsset(Icon icon);
+void applySourceProperty(SourceRegistry& registry, const std::vector<SourceId>& targets,
+                         Stage::Field field, int value);
+void applySourceLevel(SourceRegistry& registry, const std::vector<SourceId>& targets, float dbu);
+void drawSourcePropertiesPopup(Canvas& c, Paint& paint, const SourceRegistry& registry,
+                               const std::vector<SourceId>& targets, bool iconsMode,
+                               visage::Point menuPoint, visage::Point mouse, float width, float height,
+                               Rect& outMenu, Rect& outLevel, std::vector<Stage::Control>& outControls);
 } // namespace lab::ui

@@ -91,6 +91,7 @@ struct AudioClipRef {
     int64_t startFrame = 0;
     int64_t lengthFrames = 0;
     std::shared_ptr<const TrackReader> reader;
+    int64_t sourceOffsetFrame = 0;
 };
 
 struct AudioTrackRef {
