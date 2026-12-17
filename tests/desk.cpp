@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core/console.hpp"
 #include <iostream>
+#include <sstream>
+#include "core/stage.hpp"
 using namespace lab;
 void check(bool ok, const string& msg) {
     if (!ok)
@@ -37,22 +39,24 @@ void checkMaster(const Layout& board, const Spec& spec, const Theme& theme) {
     for (const auto& id : {"display", "fx.select", "fx.value", "fx.tap", "fx.beat", "fx.brand"}) {
         auto r = box(id);
         check(r.x > panel.x && r.y > panel.y && r.x + r.w < panel.x + panel.w &&
-                  r.y + r.h < panel.y + panel.h, "FX panel bounds");
+                  r.y + r.h < panel.y + panel.h,
+              "FX panel bounds");
     }
     check(panel.y + panel.h < mon.y && mon.x > box("fx.afl").x + box("fx.afl").w,
           "Monitor and effects separation");
     check(near(x("phones.jack"), x("phones")) &&
               near(y("phones") - y("phones.jack"), theme.phonesClearance) &&
-              box("phones.jack").y > box("meter").y + box("meter").h, "Phones clearance");
+              box("phones.jack").y > box("meter").y + box("meter").h,
+          "Phones clearance");
     check(near((x("fx.select") + x("fx.value")) / 2, x("display")) &&
-              near(x("fx.value") - x("fx.select"), theme.fxSpacing) &&
-              box("display").w == 28 && box("display").h == 18 &&
-              box("display").y + box("display").h < box("fx.select").y, "Program display");
+              near(x("fx.value") - x("fx.select"), theme.fxSpacing) && box("display").w == 28 &&
+              box("display").h == 18 && box("display").y + box("display").h < box("fx.select").y,
+          "Program display");
     check(box("display").x + box("display").w < box("fx.tap").x &&
-              box("fx.beat").y + box("fx.beat").h < box("fx.tap").y &&
-              near(x("fx.tap"), x("fx.beat")), "Tap control clearance");
-    check(x("headphones") < box("phones.jack").x &&
-              y("switch.in") < y("switch.out"), "Connector and routing symbols");
+              box("fx.beat").y + box("fx.beat").h < box("fx.tap").y && near(x("fx.tap"), x("fx.beat")),
+          "Tap control clearance");
+    check(x("headphones") < box("phones.jack").x && y("switch.in") < y("switch.out"),
+          "Connector and routing symbols");
     for (auto id : {"room.dim", "room.mono"})
         check(near(box("room.mute").w, box(id).w) && near(box("room.mute").h, box(id).h),
               "Monitor switch size");
@@ -76,12 +80,13 @@ void checkMaster(const Layout& board, const Spec& spec, const Theme& theme) {
         const auto& id = strip.id;
         const auto pad = box(id + ".pad");
         const auto gain = box(id + ".gain");
-        check(near(x(id + ".pad"), x(id + ".gain")) && pad.y > theme.jacks &&
-                  pad.y + pad.h + 4 < gain.y, "PAD clearance");
+        check(near(x(id + ".pad"), x(id + ".gain")) && pad.y > theme.jacks && pad.y + pad.h + 4 < gain.y,
+              "PAD clearance");
         const auto legend = box(id + ".padLabel");
         check(near(y(id + ".padLabel"), y(id + ".pad")) && legend.x > pad.x + pad.w &&
                   legend.x + legend.w < (std::floor(pad.x / board.pitch) + 1) * board.pitch &&
-                  padLegend() == "−20 dB", "PAD attenuation legend");
+                  padLegend() == "−20 dB",
+              "PAD attenuation legend");
         const float flip = y(id + ".polarity"), main = y(id + ".main");
         const float subA = y(id + ".subA"), subB = y(id + ".subB");
         check(near(x(id + ".polarity"), x(id + ".main")) && main - flip >= 23 &&
@@ -120,11 +125,13 @@ void checkMaster(const Layout& board, const Spec& spec, const Theme& theme) {
     check(leftMono == spec.counts[1] && phantom == int(board.strips.size()), "Per-input markings");
     if (spec.counts[0])
         check(near(y("ch1.hi") - y("ch1.comp"), theme.compToHigh) &&
-                  near(y("ch1.aux1") - y("ch1.low"), theme.lowToSend), "Module spacing");
+                  near(y("ch1.aux1") - y("ch1.low"), theme.lowToSend),
+              "Module spacing");
     const auto& directory = board.directory;
     check(directory.x > box("fx.tap").x + box("fx.tap").w &&
-              near(directory.x + directory.w, panel.x + panel.w) &&
-              near(directory.y, panel.y) && near(directory.h, panel.h), "Program paint bounds");
+              near(directory.x + directory.w, panel.x + panel.w) && near(directory.y, panel.y) &&
+              near(directory.h, panel.h),
+          "Program paint bounds");
     std::vector<Rect> entries;
     size_t index = 0;
     for (const auto& it : board.items) {
@@ -135,8 +142,9 @@ void checkMaster(const Layout& board, const Spec& spec, const Theme& theme) {
         if (it.skin == "program")
             check(it.label == spec.effects.at(index++).name, "Directory order");
         auto r = it.box;
-        check(r.x >= directory.x && r.x + r.w <= directory.x + directory.w &&
-                  r.y >= directory.y && r.y + r.h <= directory.y + directory.h, "Directory bounds");
+        check(r.x >= directory.x && r.x + r.w <= directory.x + directory.w && r.y >= directory.y &&
+                  r.y + r.h <= directory.y + directory.h,
+              "Directory bounds");
         for (auto b : entries)
             check(r.x >= b.x + b.w || b.x >= r.x + r.w || r.y >= b.y + b.h || b.y >= r.y + r.h,
                   "Directory overlap");
@@ -170,22 +178,24 @@ void checkInputAndMonitoring(const Spec& spec, const Layout& board) {
     v["ch1.pan"] = 0;
     v["room"] = v["phones"] = .5f;
     auto left = run();
-    check(left.at("room.l") > 0 && left.at("room.r") == 0 &&
-              left.at("room.l") == left.at("phones.l"), "Stereo monitoring");
+    check(left.at("room.l") > 0 && left.at("room.r") == 0 && left.at("room.l") == left.at("phones.l"),
+          "Stereo monitoring");
     v["ch1.pad"] = 1;
     auto pad = run();
     check(near(pad.at("ch1.sig"), .1f * left.at("ch1.sig")) &&
-              near(pad.at("main.l"), .1f * left.at("main.l")), "PAD before gain and SIG");
+              near(pad.at("main.l"), .1f * left.at("main.l")),
+          "PAD before gain and SIG");
     v["ch1.pad"] = 0;
     v["room.mono"] = 1;
     auto mono = run();
     check(mono.at("room.l") == left.at("room.l") * .5f && mono.at("room.r") == mono.at("room.l") &&
-              mono.at("phones.r") == 0 && mono.at("R") == 0, "Control room mono isolation");
+              mono.at("phones.r") == 0 && mono.at("R") == 0,
+          "Control room mono isolation");
     v["room.dim"] = 1;
     auto dim = run();
     checkRoomMute();
-    check(near(dim.at("room.l"), mono.at("room.l") * .1f) &&
-              dim.at("phones.l") == left.at("phones.l") && dim.at("main.l") == left.at("main.l"),
+    check(near(dim.at("room.l"), mono.at("room.l") * .1f) && dim.at("phones.l") == left.at("phones.l") &&
+              dim.at("main.l") == left.at("main.l"),
           "DIM isolation");
     v["room.dim"] = v["room.mono"] = 0;
     v["phones.mono"] = 1;
@@ -202,7 +212,8 @@ void checkInputAndMonitoring(const Spec& spec, const Layout& board) {
     auto afl = run();
     checkRoomMute();
     check(afl.at("R") == 0 && near(afl.at("room.l"), left.at("room.l") * .1f) &&
-              afl.at("phones.r") == phones.at("phones.r"), "Monitor controls follow AFL");
+              afl.at("phones.r") == phones.at("phones.r"),
+          "Monitor controls follow AFL");
     v["ch1.pfl"] = 1;
     auto pfl = run();
     checkRoomMute();
@@ -228,7 +239,8 @@ void checkInputAndMonitoring(const Spec& spec, const Layout& board) {
     v["ch21/22.pad"] = 1;
     auto padded = run();
     check(near(padded.at("main.l"), pair.at("main.l") * .1f) &&
-              near(padded.at("main.r"), pair.at("main.r") * .1f), "Stereo PAD");
+              near(padded.at("main.r"), pair.at("main.r") * .1f),
+          "Stereo PAD");
 }
 
 void checkPhysicalLayout(Spec spec, Theme theme) {
@@ -249,7 +261,7 @@ void checkPhysicalLayout(Spec spec, Theme theme) {
                         channel += strip.stereo ? 2 : 1;
                     }
                     check(channel == inputs + 1, "Channel count");
-                    int faders = 0, tapes = 0, outputs = 0, mainOutputs = 0;
+                    int faders = 0, tapes = 0, outputs = 0, mainOutputs = 0, micInputs = 0;
                     float top = 0;
                     for (size_t i = 0; i < board.items.size(); ++i) {
                         auto& part = board.items[i];
@@ -260,7 +272,8 @@ void checkPhysicalLayout(Spec spec, Theme theme) {
                                                   ? board.master + theme.tapeOverhang
                                                   : (tapes + 1) * board.pitch;
                             check(std::abs(r.x - begin) < .001f && std::abs(r.x + r.w - end) < .001f &&
-                                      part.id == board.strips.at(tapes).id, "Input writing area");
+                                      part.id == board.strips.at(tapes).id,
+                                  "Input writing area");
                             tapes++;
                             check(r.h == theme.tapeHeight && r.y > board.bed, "Tape dimensions");
                             check(board.hit(r.x + r.w / 2, r.y + r.h / 2) == -1,
@@ -282,13 +295,20 @@ void checkPhysicalLayout(Spec spec, Theme theme) {
                                 check(board.hit(r.x + r.w / 2, y) == int(i), "GEQ cap hit");
                             }
                         }
-                        if (part.type == Part::Socket && r.x >= board.master) {
-                            ++outputs;
-                            if (part.skin == "out")
-                                ++mainOutputs;
-                            check(r.x + r.w <= board.w && r.y >= 0 &&
+                        if (part.type == Part::Socket) {
+                            if (r.x >= board.master) {
+                                ++outputs;
+                                if (part.skin == "out")
+                                    ++mainOutputs;
+                            }
+                            if (part.skin == "xlr")
+                                ++micInputs;
+                            if (part.skin == "xlr" || part.skin == "out")
+                                check(r.w == 25.42f && r.h == r.w,
+                                      "XLR screw and spring housing clearance");
+                            check(r.x >= 0 && r.x + r.w <= board.w && r.y >= 0 &&
                                       (part.id == "phones.jack" || r.y + r.h < theme.jacks - 8),
-                                  "Output outside top bay");
+                                  "Socket outside top bay");
                             for (size_t j = i + 1; j < board.items.size(); ++j) {
                                 auto& other = board.items[j];
                                 if (other.type != Part::Socket && !other.active())
@@ -300,6 +320,7 @@ void checkPhysicalLayout(Spec spec, Theme theme) {
                             }
                         }
                     }
+                    check(micInputs == int(board.strips.size()), "One mic socket per input strip");
                     check(mainOutputs == 2 &&
                               outputs == int(spec.groups.size()) * 2 + aux + 1 + 2 + 2 + 1,
                           "Output count");
@@ -325,16 +346,277 @@ void checkPhysicalLayout(Spec spec, Theme theme) {
     }
 }
 
+void checkTimeline(const Spec& spec, const Layout& board) {
+    auto s = Session::example();
+    check(!s.playing && s.duration() == 120 && s.bar() == 2.5, "Example timeline");
+    check(s.tracks.size() == 5 && s.tracks[3].channels == 2 &&
+              s.tracks[3].clips.front().traces.size() == 2,
+          "One stereo Keys track");
+    SourceRegistry reg;
+    reg.sync(s, 1);
+    SourceId l{s.tracks[3].id, 0}, r{l.track, 1};
+    check(reg.sources.size() == 7 && reg.sources.at(l).name == "Keys L" &&
+              reg.sources.at(r).name == "Keys R" && reg.sources.at(r).illustration() == Icon::Keys,
+          "Six demo channels");
+    auto activity = reg.levels(s, 0);
+    check(activity.at(l) == 0 && activity.at({0, 0}) > 0, "Unpatched live activity when stopped");
+    s.cursor = 42.385;
+    s.play();
+    activity = reg.levels(s, 1);
+    check(activity.at(l) > 0 && activity.at(r) > 0 && activity.at(l) != activity.at(r),
+          "Independent stereo envelopes");
+    PatchBay monitor;
+    auto stereoId = board.strips.back().id;
+    if (board.strips.back().stereo) {
+        check(monitor.connect({l, stereoId + ".line"}, reg, board) &&
+                  monitor.connect({r, stereoId + ".right"}, reg, board),
+              "Patch stereo keys");
+        auto a = monitor.feeds(reg, activity, board, board.defaults()).back();
+        check(std::abs(a.left / a.right - activity.at(l) / activity.at(r)) < 1e-5f,
+              "Stereo separation reaches desk");
+    }
+    reg.sources.at(l).icon = Icon::Ribbon;
+    check(reg.sources.at(l).properties.signal == Signal::Line && reg.levels(s, 1) == activity,
+          "Visual only icon");
+    s.tracks[3].mute = true;
+    check(reg.levels(s, 1).at(l) == 0 && reg.levels(s, 1).at(r) == 0, "Mute both sides");
+    s.tracks[3].mute = false;
+    s.tracks[0].solo = true;
+    check(reg.levels(s, 1).at(r) == 0, "Playback solo");
+    s.tracks[0].solo = false;
+    s.playing = false;
+    s.cursor = 0;
+    check(sourceSegments(0) == 0, "Unlit source");
+    for (int i = 0; i < int(sourceDb.size()); ++i) {
+        auto a = std::pow(10.f, sourceDb[i] / 20.f);
+        check(sourceSegments(a) == i + 1 && sourceSegments(.999f * a) == i, "Source meter threshold");
+    }
+    auto batch = board.defaults();
+    setGroup(board, batch, GroupSet::AllFaders, false);
+    setGroup(board, batch, GroupSet::Inputs, true);
+    check(batch.at("ch1.level") == unity && batch.at("main.level") == 0, "Set inputs only");
+    setGroup(board, batch, GroupSet::Aux, true);
+    check(batch.at("aux1.level") == sendUnity && batch.at("ch1.aux1") == sendUnity &&
+              batch.at("return.aux1") == sendUnity,
+          "Set all auxes at calibrated unity");
+    setGroup(board, batch, GroupSet::AuxSends, false);
+    check(batch.at("aux1.level") == sendUnity && batch.at("ch1.aux1") == 0, "Separate AUX masters");
+    batch.at("ch1.pfl") = batch.at("aux1.afl") = 1;
+    setGroup(board, batch, GroupSet::Listen);
+    check(!batch.at("ch1.pfl") && !batch.at("aux1.afl"), "Clear all listens");
+    batch.at("ch1.pan") = batch.at("ch1.mid") = batch.at("geq0") = 0;
+    setGroup(board, batch, GroupSet::Pan);
+    check(batch.at("ch1.pan") == .5f && batch.at("ch1.mid") == 0, "Center only pans");
+    setGroup(board, batch, GroupSet::Eq);
+    check(batch.at("ch1.mid") == .5f && batch.at("geq0") == .5f, "Flatten gain bands");
+    setGroup(board, batch, GroupSet::Outputs, true);
+    setGroup(board, batch, GroupSet::Subgroups, false);
+    check(batch.at("return.level") == unity && batch.at("main.level") == unity &&
+              batch.at("sub" + spec.groups.front() + ".left.level") == 0,
+          "Subgroup scope");
+    setGroup(board, batch, GroupSet::FxSends, true);
+    check(batch.at("ch1.fx") == sendUnity && batch.at("ch1.aux1") == 0, "FX only");
+    s.setLoop(20, 10);
+    s.cycling = true;
+    s.play();
+    s.advance(21.5);
+    check(s.cursor == 11.5, "Loop wraps with fractional remainder");
+    s.cycling = false;
+    s.advance(500);
+    check(!s.playing && s.cursor == s.duration(), "Transport end");
+    s.play();
+    check(s.cursor == 0 && s.playing, "Restart at end");
+    s.tracks[0].solo = true;
+    SourceRegistry sources;
+    sources.sync(s, 4);
+    PatchBay bay;
+    auto controls = board.defaults();
+    auto levels = [&] { return bay.feeds(sources, sources.levels(s, 1), board, controls); };
+    auto lamp = [&](string id) { return simulate(spec, board, controls, 1, {}, levels()).lamps.at(id); };
+    check(lamp("ch1.sig") == 0 && lamp("ch2.sig") == 0, "No implicit routing");
+    SourceId drums{s.tracks.front().id, 0}, live{0, 0}, other{0, 1};
+    check(bay.connect({drums, "ch2.line"}, sources, board) && lamp("ch2.sig") == 0,
+          "Inactive line socket");
+    controls["ch2.mic"] = 0;
+    float initial = lamp("ch2.sig");
+    check(initial > 0 && lamp("ch1.sig") == 0, "Patch playback");
+    s.tracks[0].gain = -6;
+    check(std::abs(lamp("ch2.sig") / initial - .501187f) < .0001f, "Track level");
+    s.tracks[0].mute = true;
+    check(lamp("ch2.sig") == 0, "Track mute");
+    s.playing = false;
+    check(!bay.connect({live, "ch1.line"}, sources, board), "Mismatch needs consent");
+    check(bay.connect({live, "ch2.xlr"}, sources, board) && lamp("ch2.sig") == 0, "XLR and LINE coexist");
+    controls["ch2.mic"] = 1;
+    float dynamic = lamp("ch2.sig");
+    check(dynamic > 0, "Live independent of transport");
+    sources.sources.at(live).properties.dbu -= 20;
+    check(std::abs(lamp("ch2.sig") / dynamic - .1f) < .0001f, "Nominal source level");
+    sources.sources.at(live).properties = presets[1];
+    check(lamp("ch2.sig") == 0, "Condenser needs phantom");
+    controls["ch2.phantom"] = 1;
+    check(lamp("ch2.sig") > 0, "Powered condenser");
+    check(!bay.connect({other, "ch2.xlr"}, sources, board) && bay.at("ch2.xlr") == live,
+          "Occupied socket");
+    check(bay.connect({other, "ch2.xlr"}, sources, board, true) && !bay.cables.contains(live),
+          "Replacement");
+    check(!bay.connect({other, "ch1.xlr"}, sources, board), "No splitter");
+    check(!bay.connect({live, "phones.jack"}, sources, board, true), "Reject output");
+    auto strip = board.strips.back();
+    if (strip.stereo) {
+        auto key = strip.id;
+        controls[key + ".mic"] = 0;
+        sources.sources.at(live).properties = presets[2];
+        check(bay.connect({live, key + ".line"}, sources, board), "Stereo L");
+        auto pair = levels().back();
+        check(pair.left > 0 && pair.left == pair.right, "L normalized");
+        check(bay.connect({drums, key + ".right"}, sources, board, true), "Stereo R");
+        pair = levels().back();
+        check(pair.left > 0 && pair.right == 0, "Silent R still breaks normalization");
+    }
+    sources.sync(s, 0);
+    bay.reconcile(sources, board);
+    check(bay.cables.size() == 1 && bay.cables.contains(drums), "Prune missing sources");
+    // A mono PCM16 wave with two opposite peaks, no hardware or filesystem needed.
+    string bytes("RIFF", 4);
+    auto le = [&](unsigned value, int n) {
+        for (int i = 0; i < n; ++i)
+            bytes.push_back(char((value >> (8 * i)) & 255));
+    };
+    le(40, 4);
+    bytes += "WAVEfmt ";
+    le(16, 4);
+    le(1, 2);
+    le(1, 2);
+    le(48000, 4);
+    le(96000, 4);
+    le(2, 2);
+    le(16, 2);
+    bytes += "data";
+    le(4, 4);
+    le(32767, 2);
+    le(32768, 2);
+    std::istringstream stream(bytes);
+    auto wav = scanWave(stream, bytes.size(), "Test");
+    check(wav.name == "Test" && wav.clips.at(0).at(0) == 1, "PCM peak extraction");
+    const auto& mono = wav.clips.front().traces.front();
+    check(mono.range(0, 1).low == -1 && mono.range(0, 1).high > .99f, "Signed PCM extrema");
+    string stereo = bytes;
+    stereo[22] = 2;
+    stereo[32] = 4;
+    stereo[28] = char(0x00);
+    stereo[29] = '\xee';
+    stereo[30] = 2;
+    std::istringstream two(stereo);
+    auto pair = scanWave(two, stereo.size(), "Pair");
+    const auto& traces = pair.clips.front().traces;
+    check(traces.size() == 2 && traces[0].range(0, 1).low > .99f && traces[1].range(0, 1).high == -1,
+          "Separate stereo channels");
+    Envelope impulse;
+    impulse.bins.resize(1024, {0, 0});
+    impulse.bins[459] = {-.65f, .9f};
+    impulse.build();
+    check(impulse.range(.02, .93).high == .9f && impulse.range(0, 459. / 1024).low == 0 &&
+              impulse.range(459. / 1024, 460. / 1024).low == -.65f &&
+              impulse.range(460. / 1024, 1).high == 0,
+          "Retain transient inside each pixel without crossing bin boundaries");
+    s.append({wav});
+    check(!s.demo && !s.playing && s.tracks.size() == 1, "First import replaces demo");
+    s.append({wav});
+    check(s.tracks.size() == 2 && s.tracks[1].id != s.tracks[0].id, "Distinct source IDs");
+    bool rejected = false;
+    try {
+        std::istringstream bad(bytes.substr(0, bytes.size() - 1));
+        scanWave(bad, bytes.size() - 1, "Incomplete");
+    } catch (const std::exception&) {
+        rejected = true;
+    }
+    check(rejected, "Truncated input rejected");
+}
+void checkStage() {
+    check(milliseconds(59.9999) == 59999 && milliseconds(60) == 60000 &&
+              milliseconds(3600.123) == 3600123,
+          "Clock precision");
+    Session s = Session::example();
+    std::vector<Track> added(9);
+    for (size_t i = 0; i < added.size(); ++i)
+        added[i].name = "Stem " + std::to_string(i + 1);
+    added[1].channels = 2;
+    added[1].name = "Accordion";
+    s.append(std::move(added));
+    SourceRegistry registry;
+    check(registry.sync(s, 10) && registry.sources.size() == 20, "Ten playback channels and ten live");
+    SourceId l{s.tracks[1].id, 0}, r{l.track, 1};
+    auto& data = registry.sources;
+    check(data.at(l).name == "Accordion L" && data.at(r).name == "Accordion R", "Stereo labels");
+    data.at(r).icon = Icon::Bass;
+    data.at(r).properties = presets[4];
+    WorkspaceLayout stage;
+    stage.init(800);
+    stage.sync(registry);
+    auto& pos = stage.positions;
+    check(pos.size() == 20 && pos.at(l).y < pos.at({0, 0}).y, "Initial type arrangement");
+    auto start = stage.cloud;
+    stage.resize(registry, 3 * WorkspaceLayout::cellWidth + 2 * WorkspaceLayout::margin, 50);
+    check(stage.cloud.h > start.h && stage.columns == 3, "Narrow reflow");
+    stage.resize(registry, start.w, start.h);
+    auto left = pos.at(l);
+    stage.place(r, {210, 65});
+    check(pos.at(l).x == left.x && pos.at(r).x == 210, "Independent stereo movement");
+    auto oldWidth = stage.cloud.w;
+    stage.resize(registry, 252, 1);
+    check(stage.cloud.w == oldWidth && !stage.automatic, "Manual bounds");
+    auto d = pos.at(r).x - pos.at(l).x;
+    stage.moveGroup({{l, pos.at(l)}, {r, pos.at(r)}}, {-400, 0});
+    check(pos.at(r).x - pos.at(l).x == d, "Group clamp");
+    stage.place(l, left);
+    stage.place(r, {210, 65});
+    s.tracks[1].name = "Acoustic";
+    s.tracks[1].color = 9;
+    s.tracks.erase(s.tracks.begin());
+    ++s.revision;
+    Track last;
+    last.name = "Zen";
+    s.append({last});
+    registry.sync(s, 10);
+    stage.sync(registry);
+    check(pos.at(r).x == 210 && data.at(r).color == 9 && data.at(r).illustration() == Icon::Bass &&
+              data.at(l).name == "Acoustic L" && data.at(r).properties.signal == Signal::Instrument &&
+              data.at(l).properties.signal == Signal::Line,
+          "Identity through rename, removal and append");
+    stage.arrange(registry, Arrangement::Number);
+    check(pos.at(r).x - pos.at(l).x == WorkspaceLayout::cellWidth && pos.at({0, 0}).x > pos.at(r).x,
+          "Order by number and preserve pairs");
+    stage.arrange(registry, Arrangement::Name);
+    check(pos.at(l).x == WorkspaceLayout::margin && pos.at(l).y == WorkspaceLayout::header,
+          "Order by name");
+    stage.arrange(registry, Arrangement::Type);
+    float oldHeight = stage.cloud.h;
+    registry.sync(s, 64);
+    stage.sync(registry);
+    check(stage.cloud.h > oldHeight && pos.size() == 74, "Cloud grows");
+    stage.place(r, {-400, 1e6f});
+    check(pos.at(r).x == WorkspaceLayout::margin &&
+              pos.at(r).y + WorkspaceLayout::cellHeight < stage.cloud.h,
+          "Drag bounded");
+    registry.sync(s, 0);
+    stage.sync(registry);
+    check(pos.size() == 10 && !registry.sync(s, 0), "Live inputs removed and unchanged sync skipped");
+}
 int main(int argc, char** argv) {
+
     try {
         if (argc != 2)
             return 2;
         Kit k = readKit(argv[1]);
         auto spec = k.spec;
         checkPhysicalLayout(spec, k.theme);
+        checkTimeline(spec, compose(spec, k.theme));
+        checkStage();
         checkInputAndMonitoring(spec, compose(spec, k.theme));
         check(sendGain(0) == 0 && sendGain(sendUnity) == 1 && sendUnity > .7f &&
-                  std::abs(sendGain(1) - std::sqrt(10.f)) < .00001f, "Send calibration");
+                  std::abs(sendGain(1) - std::sqrt(10.f)) < .00001f,
+              "Send calibration");
         for (int i = 1; i <= 1000; ++i)
             check(sendGain(i * .001f) > sendGain((i - 1) * .001f), "Monotonic send taper");
         TapTempo tempo;
@@ -394,7 +676,8 @@ int main(int argc, char** argv) {
                       "Aux range");
                 for (const auto& group : spec.groups)
                     check(v.at("sub" + group + ".left.level") == unity &&
-                              v.at("sub" + group + ".right.level") == unity, "Stereo pair unity");
+                              v.at("sub" + group + ".right.level") == unity,
+                          "Stereo pair unity");
                 for (size_t i = 0; i < l.items.size(); i++) {
                     auto& a = l.items[i];
                     if (!a.active())
@@ -467,15 +750,17 @@ int main(int argc, char** argv) {
         for (int j = 1; j <= 1000; ++j)
             check(db(j * .001f) > db((j - 1) * .001f), "Monotone taper");
         auto l = compose(spec, k.theme);
-        check(l.strips.size() == 19 && l.strips[15].number == "16" &&
-                  l.strips[16].number == "17/18" && l.strips[17].number == "19/20" &&
-                  l.strips.back().number == "21/22", "16 mono inputs and three stereo pairs");
+        check(l.strips.size() == 19 && l.strips[15].number == "16" && l.strips[16].number == "17/18" &&
+                  l.strips[17].number == "19/20" && l.strips.back().number == "21/22",
+              "16 mono inputs and three stereo pairs");
         const auto defaults = l.defaults(true);
         for (size_t i = 0; i < l.strips.size(); ++i) {
             const auto& strip = l.strips[i];
-            check(strip.stereo == (i >= 16) && defaults.contains(strip.id + ".insertBypass") == !strip.stereo &&
+            check(strip.stereo == (i >= 16) &&
+                      defaults.contains(strip.id + ".insertBypass") == !strip.stereo &&
                       defaults.contains(strip.id + ".comp") == !strip.stereo &&
-                      defaults.contains(strip.id + ".freq") == !strip.stereo, "Full mono controls");
+                      defaults.contains(strip.id + ".freq") == !strip.stereo,
+                  "Full mono controls");
         }
         auto v = l.defaults(true);
         for (auto& st : l.strips)
@@ -575,7 +860,8 @@ int main(int argc, char** argv) {
         v["ch1.subA"] = v["ch1.subB"] = v["subB.mute"] = 0;
         v["return.subA"] = v["subA.main"] = 1;
         check(wet > 0 && read("subA.l") == wet && read("subA.r") == read("return.r") &&
-                  read("subB.l") == 0 && read("main.l") == wet, "Wet stereo subgroup A");
+                  read("subB.l") == 0 && read("main.l") == wet,
+              "Wet stereo subgroup A");
         v["return.subB"] = 1;
         check(read("subB.r") == read("return.r") && read("main.l") == 2 * wet, "Wet subgroup sum");
         v["return.main"] = 1;

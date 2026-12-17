@@ -23,6 +23,8 @@ Run only the applicable final command. The first example regenerates the standar
 ```sh
 blender -b --factory-startup --python-exit-code 1 -P tools/parts.py -- key lit smallMuteLit
 blender -b --factory-startup --python-exit-code 1 -P tools/parts.py -- freq xlr trs
+blender -b --factory-startup --python-exit-code 1 -P tools/parts.py -- sourceXlr sourceTRS sourceTS plugXlr plugJack grip
+blender -b --factory-startup --python-exit-code 1 -P tools/parts.py -- iconDynamic iconCondenser iconRibbon iconElectric iconBass iconAcoustic iconDrums iconKeys
 cmake -P tests/artwork.cmake
 git status --short -- studio/art studio/assets.json tools/parts.py
 ```
@@ -49,7 +51,8 @@ Use `finish()` and Principled BSDF. It converts each input component with `(byte
 
 - **Grips.** Revolve the profile in `knob()` at 192 samples per ring. Vary the radius with twelve scallops that diminish toward the slightly dished crown. Use roughness 0.37. The contrasting rounded pointer is a raised 1.08 × 4.58 × 0.53 solid. Rotate grip and pointer together. A flat rotated photograph would rotate the shadows and highlights as well.
 - **Fader caps.** Build the physical saddle and overlapping calibration bar together. Use roughness 0.43, a dark line on ivory and a light line on colored caps. Use the dedicated narrow `slider` geometry inside GEQ wells.
-- **Connectors.** Use the ring profiles, recesses, cutouts and separate contacts in `jack()`. Scale TRS by 6.35 / 8 for the bore and XLR assemblies by 1.22. Leave the shadow allowance inside the field. Preserve the difference between socket and pin faces.
+- **Source Cloud.** Reuse the male contact geometry with a separate 34 mm mounting flange. The TS and TRS outputs use a 6.35 mm bore, a chrome lip, a hex nut and a dark or light insulating collar. Add TS and TRS legends at runtime. Use the same lighting, mip selection and millimeter scale as the hardware.
+- **Connectors.** Use the ring profiles, recesses, cutouts and separate contacts in `jack()`. Scale TRS by 6.35 / 8 for the bore. Model XLR parts directly in millimeters. The black polymer shell is 21.8 mm across inside a 22 mm cutout. Fastener centers lie at (+9.9, -9.9) and (-9.9, +9.9) mm. Both connectors have 25.42 mm square clearance including the screw seats. Retain the 38 mm render field. Mating centers are (-4.05, 0), (4.05, 0) and (0, -3.95) mm in model space. The input uses 2.5 mm bores, a 15.47 mm molded insert and a recessed spring. The output uses 2.38 mm pin shafts and a cup extending from +2.7 to -10.7 mm with an opening in the shadow catcher. These nominal dimensions were checked against public 3D models. Shoulder profiles, spring shape, screw heads and finishes are original visual approximations. Review native views 9 and 16 for clearance.
 - **Keys and optics.** Render the housing and recessed cap geometry for both states with the same origin. Keep changing legends and symbols in the application. Use distinct red MUTE and phantom materials. Round indicators and rectangular meter lenses have independent off and emissive variants. Review the light spill over graphite, not on a checkerboard alone.
 - **Surface tiles.** Use the procedural wood shader in `walnut()`. Enamel uses a neutral `#bdbdbd` source with roughness 0.62, noise scale 245 and bump strength 0.82, distance 0.18. Its luminance supplies relief to the runtime paint. Tape uses seeded randomness (2442), 384 edge subdivisions, paper grain and 0.1 mm thickness. Keep the middle free of torn edges for horizontal repetition.
 
@@ -64,6 +67,11 @@ A field is the square millimeter extent of **one frame**, including the transpar
 | `slider` | 256 | 15 | 0, 0.42 |
 | `xlr out` | 512 | 38 | 0, 0 |
 | `trs` | 512 | 22 | 0, 0 |
+| `iconDynamic iconCondenser iconRibbon iconElectric iconBass iconAcoustic iconDrums iconKeys` | 256 | 48 | 0, 0 |
+| `plugJack grip` | 256 | 24 | 0, 0 |
+| `plugXlr` | 256 | 32 | 0, 0 |
+| `sourceXlr` | 512 | 42 | 0, 0 |
+| `sourceTS sourceTRS` | 512 | 32 | 0, 0 |
 | `key lit prekey prelit widekey widelit` | 256 | 21 | 0, 0 |
 | `muteLit smallMuteLit phantomOff phantomOn` | 256 | 21 | 0, 0 |
 | `off amber green clip redLed` | 256 | 11 | 0, 0 |
@@ -85,3 +93,7 @@ The atlas is an 8 × 8 row-major grid from top left, 256 pixels per final frame.
 3. Build alpha-weighted levels by halving each cell down to 32 px at load time. Choose the level using projected size, zoom and display density with the existing 1.62 factor. Sample on the GPU. Preserve [sprite sizing and clipping](../tools/sprite.patch) and [batch order](../tools/order.patch). Avoid per-frame CPU resizing and atlas bleed.
 4. Composite panel finishes and section rules, calibrated legends, hardware and optical feedback in their intended order. Use Lato Regular for the faceplate, Permanent Marker and the Shantell Sans fallback for tape. Keep the two original SVG marks separate. Record every external asset in [the licensing inventory](../THIRD_PARTY_LICENSES.md).
 5. Run [headless and native verification](STUDIO.md#verification). The [artwork check](../tests/artwork.cmake) covers every registered export path, grid count, field, offset, PNG dimensions and RGBA header. It cannot validate lighting, decoded content or frame order. Follow [the visual review](UI_UX_DESIGN.md#review-the-result). For new parts update the generator, manifest, selector use, export checks and this table together. Commit the generator and final PNGs with the change.
+
+### Source miniatures
+
+Use the small instrument models in `instrument()` with the standard Cycles lights, shadow plane and transparent field. Keep the guitar neck clear of the foreground plug, angle microphones toward the upper left, and use a different body, string hardware and headstock for bass. Check both the picker and the stacked connector at workspace scale. The source meters reuse the existing four lens renders and elapsed-time optical response.

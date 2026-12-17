@@ -36,12 +36,14 @@ Layout compose(const Spec& s, const Theme& t) {
     auto lamp = [&](string id, float x, float y, float d = 3.5f) { add(Part::Lamp, x, y, d, d, id, ""); };
     auto socket = [&](string type, float x, float y, string id = "") {
         bool phone = type == "trs";
-        add(Part::Socket, x, y, phone ? 14.2875f : 24.7f, phone ? 14.2875f : 27.f, id, "", type);
+        // Both spring-retained jacks include a 2.81 mm seat at each 9.9 mm offset.
+        const float span = phone ? 14.2875f : 25.42f;
+        add(Part::Socket, x, y, span, span, id, "", type);
     };
     auto track = [&](float center, const string& id, const string& label, const string& skin,
                      float initial) {
-        add(Part::Fader, center, (top + end) / 2, faderCapWidth, t.travel, id + ".level",
-            label, skin, initial, unity);
+        add(Part::Fader, center, (top + end) / 2, faderCapWidth, t.travel, id + ".level", label, skin,
+            initial, unity);
     };
     auto fader = [&](float x, float width, float axis, const string& id, const string& name,
                      const string& skin, float initial) {
@@ -69,9 +71,10 @@ Layout compose(const Spec& s, const Theme& t) {
             l.strips.push_back({id, number, pair});
             n += pair ? 2 : 1;
             float cx = x + p * t.knobX, right = x + p * t.routeX;
-            socket("xlr", x + p / 2, 18);
-            socket("trs", x + p / 2, 44);
-            socket("trs", x + p / 2, 63);
+            socket("xlr", x + p / 2, 18, id + ".xlr");
+            text("MIC", x + p / 2, 33, p - 2, t.legend);
+            socket("trs", x + p / 2, 44, id + ".line");
+            socket("trs", x + p / 2, 63, pair ? id + ".right" : "");
             const float labelWidth = p / 2 - 8;
             text(pair ? "L (mono)" : "LINE", x + (labelWidth + .7f) / 2, 44, labelWidth,
                  pair ? std::min(t.scale, labelWidth / 4.2f) : t.scale);
@@ -132,8 +135,8 @@ Layout compose(const Spec& s, const Theme& t) {
             // The paper is shared. Each input still owns its own writing area.
             const float start = x == 0 ? -t.tapeOverhang : x;
             const float stop = x + p + (n > s.inputs ? t.tapeOverhang : 0.f);
-            add(Part::Tape, (start + stop) / 2, l.bed + 2 + t.tapeHeight / 2, stop - start,
-                t.tapeHeight, id, number);
+            add(Part::Tape, (start + stop) / 2, l.bed + 2 + t.tapeHeight / 2, stop - start, t.tapeHeight,
+                id, number);
             fader(x, p, t.faderX, id, number, "channelFader", .52f + .047f * ((n * 3) % 7));
             key(id + ".polarity", "POLARITY", right, top + .09f * t.travel);
             line(right, top + .21f * t.travel, 11);
@@ -176,8 +179,8 @@ Layout compose(const Spec& s, const Theme& t) {
         key(id + ".afl", "AFL", right, end - .16f * t.travel);
     };
     const float returnCenter = x + t.returnLane / 2;
-    text("FX RETURN", returnCenter + t.tapeOverhang / 2, heading,
-         t.returnLane - t.tapeOverhang - 3, 4.7f);
+    text("FX RETURN", returnCenter + t.tapeOverhang / 2, heading, t.returnLane - t.tapeOverhang - 3,
+         4.7f);
     muteKey("return", returnCenter);
     fader(x, t.returnLane, t.faderX, "return", "FX RTN", "fxFader", unity);
     assignments("return", x + t.returnLane * t.routeX);
@@ -288,8 +291,8 @@ Layout compose(const Spec& s, const Theme& t) {
         if (column && i % rows == 0)
             rule(col, listTop + listHeight / 2, .32f, listHeight, "accent");
         add(Part::Text, col + 6, yy, 7, 3.9f, "", (i < 9 ? "0" : "") + num(i + 1), "number");
-        add(Part::Text, col + 10.5f + (columnWidth - 13) / 2, yy, columnWidth - 13,
-            3.85f, "", s.effects[i].name, "program");
+        add(Part::Text, col + 10.5f + (columnWidth - 13) / 2, yy, columnWidth - 13, 3.85f, "",
+            s.effects[i].name, "program");
     }
 
     // The short two-send version puts the monitor stations alongside each other.
@@ -299,9 +302,8 @@ Layout compose(const Spec& s, const Theme& t) {
     const float roomX = monitorLeft + 16 + t.monitorKeyOffset;
     const float phonesX = roomX + (stacked ? 0 : t.monitorSpacing);
     const float phonesY = monitorTop + monitorHeight - 16;
-    const float roomY = stacked ? monitorTop + 6 + t.monitorKeySpacing +
-                                      (monitorHeight - stackHeight) * .18f
-                                : phonesY;
+    const float roomY =
+        stacked ? monitorTop + 6 + t.monitorKeySpacing + (monitorHeight - stackHeight) * .18f : phonesY;
     const float jackY = phonesY - t.phonesClearance;
     socket("trs", phonesX, jackY, "phones.jack");
     add(Part::Symbol, phonesX - 15, jackY, 9, 9, "headphones", "");
@@ -313,8 +315,7 @@ Layout compose(const Spec& s, const Theme& t) {
     key("room.dim", "DIM", switches, roomY);
     key("room.mono", "MONO", switches, roomY + t.monitorKeySpacing);
     key("phones.mono", "MONO", phonesX - t.monitorKeyOffset, phonesY);
-    rule(monitorLeft, sends - 18 + (bandTop - sends + 18) / 2, .48f,
-         bandTop - sends + 18, "divider");
+    rule(monitorLeft, sends - 18 + (bandTop - sends + 18) / 2, .48f, bandTop - sends + 18, "divider");
     if (stacked)
         line(monitorCenter, (roomY + 15.5f + jackY - 7.2f) / 2, monitorWidth - 9);
     const float mx = x + p, mw = monitorLeft - mx;
@@ -343,8 +344,7 @@ Layout compose(const Spec& s, const Theme& t) {
     }
     line(mid, bandTop, w - 6);
     const float logoWidth = .87f * std::min({w - 18, 176.f, bandHeight * 6.f});
-    add(Part::Symbol, mid, bandTop + bandHeight * .5f, logoWidth, logoWidth / 12,
-        "wordmark", boardName);
+    add(Part::Symbol, mid, bandTop + bandHeight * .5f, logoWidth, logoWidth / 12, "wordmark", boardName);
     line(mid, mute - 8, w - 6);
     return l;
 }

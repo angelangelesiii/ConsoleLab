@@ -157,11 +157,14 @@ Kit readKit(const fs::path& root) {
                 "Invalid image dimensions");
         k.art.emplace(name, a);
     }
-    for (auto id : {"xlr",        "trs",     "out",    "lit",    "key",    "off",     "amber",
-                    "green",      "clip",    "enamel", "screw",  "walnut", "redLed",  "phantomOn",
-                    "phantomOff", "muteLit", "smallMuteLit", "slider", "prekey", "prelit",
-                    "widekey", "widelit",
-                    "meterOff", "meterGreen", "meterAmber", "meterRed", "tape"})
+    for (auto id :
+         {"iconDynamic",  "iconCondenser", "iconRibbon", "iconElectric", "iconBass",   "iconAcoustic",
+          "iconDrums",    "iconKeys",      "grip",       "plugJack",     "plugXlr",    "sourceXlr",
+          "sourceTS",     "sourceTRS",     "xlr",        "trs",          "out",        "lit",
+          "key",          "off",           "amber",      "green",        "clip",       "enamel",
+          "screw",        "walnut",        "redLed",     "phantomOn",    "phantomOff", "muteLit",
+          "smallMuteLit", "slider",        "prekey",     "prelit",       "widekey",    "widelit",
+          "meterOff",     "meterGreen",    "meterAmber", "meterRed",     "tape"})
         require(k.art.at(id).frames == 1, "Expected static art");
     for (auto id : {"gain", "comp", "pan", "freq", "eq", "aux", "fx", "channelFader", "subFader",
                     "forest", "fxFader", "masterFader"}) {

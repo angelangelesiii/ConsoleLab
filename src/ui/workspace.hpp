@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "paint.hpp"
+#include "core/session.hpp"
+#include <future>
+
+namespace lab {
+namespace ui {
+enum class Action {
+    None,
+    Surface,
+    Menu,
+    Import,
+    Demo,
+    Exit,
+    Setup,
+    Reset,
+    Camera,
+    Tracks,
+    Collapse,
+    Theme,
+    Fullscreen,
+    Values,
+    Help,
+    Home,
+    Stop,
+    Play,
+    Pause,
+    Next,
+    Loop,
+    Seek,
+    Zoom,
+    Fit,
+    Timeline,
+    Brace,
+    VerticalScroll,
+    Ruler,
+    Tempo,
+    Meter,
+    Gain,
+    Solo,
+    Mute,
+    Assign,
+    Range,
+    Start,
+    End,
+    Move,
+    Delete,
+    Name,
+    TrackMenu,
+    Rename,
+    Color,
+    Grid,
+    Choose,
+    Folder,
+    Cancel,
+    Load,
+    Scroll
+};
+struct Hit {
+    Rect box{};
+    Action action = Action::None;
+    int index = -1, clip = -1;
+};
+struct Panel {
+    std::vector<Hit> zones;
+    Hit held{};
+    visage::Point mouse{-1, -1};
+    Hit find(visage::Point p) const;
+    void add(Rect r, Action a, int i = -1, int clip = -1);
+};
+struct TransportViewState {
+    bool minimized = false;
+    float amount = 0;
+    void tick(double dt) {
+        float delta = float(dt / .15);
+        amount = clamp(amount + (minimized ? delta : -delta));
+    }
+};
+struct Shell {
+    TransportViewState transportView;
+    double phase = 0;
+    Panel panel;
+    Session session = Session::example();
+    bool dark = false, grid = true, seek = false, follow = true;
+    Rect rail{};
+    int menu = -1;
+    bool transport(Action action);
+    void draw(Canvas&, Paint&, float w, float h, bool showTracks, bool values);
+    Hit click(visage::Point);
+    void move(visage::Point);
+    void drag(float x);
+    bool overMenu(visage::Point p) const;
+};
+struct ImportResult {
+    std::vector<Track> tracks;
+    int failed = 0;
+};
+struct Tracks : visage::ApplicationWindow {
+    Tracks(Shell&, Paint&);
+    Shell& shell;
+    Paint& paint;
+    Panel panel;
+    int selected = -1, editing = -1;
+    std::u32string draft;
+    size_t caret = 0;
+    bool selectAll = false;
+    void rename(int i);
+    void finishRename(bool save);
+    bool editKey(const visage::KeyEvent&);
+    bool receivesTextInput() override { return editing >= 0; }
+    void textInput(const string&) override;
+    float scroll = 0, heightScale = 0, viewHeight = 1, dragY = 0;
+    bool zoomDrag = false;
+    double offset = 0, zoom = 1, anchor = 0, clipStart = 0;
+    float laneWidth = 1, laneHeight = 1;
+    Hit active{}, popup{};
+    bool files = false;
+    fs::path folder;
+    std::vector<fs::path> entries, chosen;
+    int fileTop = 0;
+    std::future<ImportResult> job;
+    string status;
+    void open();
+    void browse(fs::path);
+    void loadWaves(std::vector<fs::path>);
+    void poll();
+    void resetView();
+    void scale(double factor, float x = -1);
+    void resizeLanes(float factor, float y);
+    void draw(Canvas&) override;
+    void mouseDown(const visage::MouseEvent&) override;
+    void mouseDrag(const visage::MouseEvent&) override;
+    void mouseUp(const visage::MouseEvent&) override {
+        if (active.action == Action::Timeline && !zoomDrag)
+            shell.session.cursor = seconds(float(anchor));
+        active = panel.held = {};
+        redraw();
+    }
+    void mouseMove(const visage::MouseEvent& e) override {
+        panel.mouse = e.position;
+        redraw();
+    }
+    bool mouseWheel(const visage::MouseEvent&) override;
+    bool keyPress(const visage::KeyEvent&) override;
+    bool receivesDragDropFiles() override { return true; }
+    bool receivesMultipleDragDropFiles() override { return true; }
+    void dropFiles(const std::vector<string>& paths) override;
+    void focusChanged(bool focus, bool) override {
+        if (!focus) {
+            if (editing >= 0)
+                finishRename(true);
+            active = panel.held = {};
+            popup = {};
+        }
+    }
+    void drawBrowser(Canvas&);
+    double seconds(float x) const;
+};
+} // namespace ui
+} // namespace lab

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "paint.hpp"
+#include "core/stage.hpp"
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
 #define STBI_NO_STDIO
@@ -94,8 +95,8 @@ void Paint::label(Canvas& c, const string& str, float x, float y, float w, float
     int key = std::max(3, int(std::round(size)));
     const bool measure = tape || (alignLeft && key > 3 && str.size() >= 8);
     const auto text = measure ? visage::String::convertToUtf32(str) : std::u32string{};
-    const bool fallback = tape && std::any_of(text.begin(), text.end(),
-                                              [](char32_t ch) { return ch > 0x024f; });
+    const bool fallback =
+        tape && std::any_of(text.begin(), text.end(), [](char32_t ch) { return ch > 0x024f; });
     auto& cache = !tape ? fonts : fallback ? fallbackHand : hand;
     auto& data = !tape ? font : fallback ? fallbackMarker : marker;
     auto it = cache.find(key);
@@ -110,8 +111,28 @@ void Paint::label(Canvas& c, const string& str, float x, float y, float w, float
         }
     }
     c.setColor(color);
-    c.text(str, it->second, alignLeft ? visage::Font::kLeft : visage::Font::kCenter,
-           x - w * .5f, y - key, w, float(2 * key));
+    c.text(str, it->second, alignLeft ? visage::Font::kLeft : visage::Font::kCenter, x - w * .5f, y - key,
+           w, float(2 * key));
+}
+void Paint::sprite(Canvas& c, const string& id, float x, float y, float scale, int frame, unsigned tint) {
+    const auto& sheet = *images.at(id);
+    const auto& a = sheet.asset;
+    float w = a.width * scale;
+    const auto& levels = sheet.cells.at(frame);
+    size_t m = 0;
+    while (m + 1 < levels.size() && levels[m].size > 1.62f * c.dpiScale() * w)
+        ++m;
+    auto& tile = levels[m];
+    visage::Image src(tile.rgba.data(), int(tile.rgba.size()), tile.size, tile.size);
+    src.raw = true;
+    c.setColor(tint);
+    c.sprite(src, x + a.x * scale - w * .5f, y + a.y * scale - w * .5f, w, w);
+}
+void Paint::glass(Canvas& c, Rect r, float scale, float radius) {
+    c.setColor(visage::Brush::vertical(visage::Color(0xac47494d), visage::Color(0x88323338)));
+    c.roundedRectangle(r.x, r.y, r.w, r.h, radius * scale);
+    c.setColor(0x628d939a);
+    c.roundedRectangleBorder(r.x, r.y, r.w, r.h, radius * scale, 1.2f * scale);
 }
 void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const Kit& kit, const Layout& l,
                  const Values& state, const Snapshot& s, double time) {
@@ -174,18 +195,7 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
     auto image = [&](const string& id, float x, float y, float scale = 1, int frame = 0,
                      unsigned tint = 0xffffffff) { sprites.push_back({id, x, y, scale, frame, tint}); };
     auto sprite = [&](const string& id, float x, float y, float scale, int frame, unsigned color) {
-        const auto& a = kit.art.at(id);
-        float w = a.width * scale, h = w;
-        const auto& levels = images.at(id)->cells.at(frame);
-        size_t m = 0;
-        while (m + 1 < levels.size() && levels[m].size > 1.62f * z * c.dpiScale() * std::max(w, h))
-            ++m;
-        auto& level = levels[m];
-        visage::Image src(level.rgba.data(), int(level.rgba.size()), level.size, level.size);
-        src.raw = true;
-        c.setColor(color);
-        c.sprite(src, (x - left + a.x * scale - w * .5f) * z, (y - top + a.y * scale - h * .5f) * z,
-                 w * z, h * z);
+        this->sprite(c, id, (x - left) * z, (y - top) * z, z * scale, frame, color);
     };
     // One shared, smoothly decaying optical halo. Tint on the GPU per emitter.
     auto halo = [&](float x, float y, float diameter, unsigned color) {
@@ -227,8 +237,59 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
                 image("clip", x, y, scale, 0, alpha(0xffffff, power * hot));
         }
     };
-    c.setColor(0xff18191b);
-    c.fill(0, 0, width, height);
+    if (workspace) {
+        c.setColor(visage::Brush::vertical(visage::Color(0xff232324), visage::Color(0xff0d0d0e)));
+        c.fill(0, 0, width, height);
+        if (grid) {
+            // A shared transparent dot tile keeps the canvas independent of desk zoom.
+            static const auto dots = [] {
+                std::array<unsigned char, 256 * 256 * 4> pixels{};
+                for (int y = 15; y < 255; y += 32)
+                    for (int x = 15; x < 255; x += 32)
+                        for (int k : {0, 1, 256, 257}) {
+                            int i = ((y * 256 + x) + k) * 4;
+                            pixels[i] = pixels[i + 1] = pixels[i + 2] = 255;
+                            pixels[i + 3] = k == 0 ? 34 : 14;
+                        }
+                return pixels;
+            }();
+            visage::Image texture(dots.data(), int(dots.size()), 256, 256);
+            texture.raw = true;
+            c.setColor(0xffffffff);
+            for (float y = 0; y < height; y += 256)
+                for (float x = 0; x < width; x += 256)
+                    c.sprite(texture, x, y, 256.f, 256.f);
+        }
+        auto grip = WorkspaceLayout::grabTab(l.w), opts = WorkspaceLayout::optionsTab(l.w, l.h);
+        auto tab = [&](Rect b, float dy) {
+            glass(c, {(b.x - left) * z, (b.y + dy - top) * z, b.w * z, (b.h + 8) * z}, z, 6);
+        };
+        tab(grip, 0);
+        tab(opts, -8);
+        for (int j = -1; j <= 1; ++j)
+            for (int i = -7; i <= 7; ++i) {
+                float x = (l.w * .5f + i * 4.6f - left - 1.25f) * z,
+                      y = (grip.y + 9 + j * 4.3f - top - 1.25f) * z;
+                c.setColor(0xb0000000);
+                c.circle(x + .3f * z, y + .65f * z, 2.65f * z);
+                c.setColor(visage::Brush::vertical(visage::Color(0xffdae0e5), visage::Color(0xff555b61)));
+                c.circle(x, y, 2.5f * z);
+            }
+        label(c, "OPTIONS", (l.w * .5f - 6 - left) * z, (opts.y + 10.6f - top) * z, 69 * z, 12 * z,
+              0xffe1e6ec);
+        float arrowX = (l.w * .5f + 30 - left) * z, arrowY = (opts.y + 11 - top) * z;
+        c.setColor(0xffd3d8df);
+        c.triangle(arrowX - 4 * z, arrowY + 2 * z, arrowX + 4 * z, arrowY + 2 * z, arrowX,
+                   arrowY - 2 * z);
+        for (int i = 10; i > 0; --i) {
+            float spread = 1.6f * i / z;
+            rect(-t.wood - 2 - spread, -9 - spread + 4 / z, l.w + 2 * t.wood + 4 + 2 * spread,
+                 l.h + 20 + 2 * spread, 0x0a000000, 3 + spread);
+        }
+    } else {
+        c.setColor(0xff18191b);
+        c.fill(0, 0, width, height);
+    }
     float side = t.wood;
     rect(-side - 2, -10, l.w + 2 * side + 4, l.h + 21, 0xff101011, 3);
     rect(-1, -9, l.w + 2, l.h + 18, t.rail, 2);
@@ -311,8 +372,8 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
     // Clip the center of the Cycles paper tile between the two unique torn ends.
     // All joins are in desk coordinates, independent of channel pitch or camera.
     const auto& paper = l.tape;
-    if (left < paper.x + paper.w + 2 && right > paper.x - 2 &&
-        top < paper.y + paper.h + 2 && bottom > paper.y - 1) {
+    if (left < paper.x + paper.w + 2 && right > paper.x - 2 && top < paper.y + paper.h + 2 &&
+        bottom > paper.y - 1) {
         const float scale = paper.h / 21.f;
         const float d = kit.art.at("tape").width * scale;
         const float cy = paper.y + paper.h / 2;
@@ -380,13 +441,17 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
             break;
         }
         case Part::Text:
-            ink(it.label, x, y, w, h, directory.contains(x, y) ? 0xffffffff :
-                it.skin == "fxInk" ? fxInk : t.labels, it.skin == "program");
+            ink(it.label, x, y, w, h,
+                directory.contains(x, y) ? 0xffffffff
+                : it.skin == "fxInk"     ? fxInk
+                                         : t.labels,
+                it.skin == "program");
             break;
         case Part::Line:
             rect(a, b, std::max(.75f / z, w), std::max(.75f / z, h),
-                 directory.contains(x, y) ? 0xdfffffff :
-                 it.skin == "accent" ? t.fxAccent : 0xb5e9e6da);
+                 directory.contains(x, y) ? 0xdfffffff
+                 : it.skin == "accent"    ? t.fxAccent
+                                          : 0xb5e9e6da);
             break;
         case Part::Symbol: {
             if (it.id == "wordmark" || it.id == "fx.brand") {
@@ -552,14 +617,14 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
             rect(a - .5f, b - .4f, w + 1, h + 1, 0xff616162, 1.3f);
             rect(a, b, w, h, 0xff08080a, 1.1f);
             c.setColor(visage::Brush::vertical(0xff341d21, 0xff120a0e));
-            c.roundedRectangle((a + .95f - left) * z, (b + .9f - top) * z, (w - 1.9f) * z,
-                               (h - 1.8f) * z, .6f * z);
+            c.roundedRectangle((a + .95f - left) * z, (b + .9f - top) * z, (w - 1.9f) * z, (h - 1.8f) * z,
+                               .6f * z);
             // Segment order runs clockwise from the top, then across the middle.
             constexpr unsigned masks[]{0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x6f};
-            constexpr float bars[][4] = {
-                {-1.72f, -4, 1.72f, -4}, {2.2f, -3.45f, 2.2f, -.55f}, {2.2f, .55f, 2.2f, 3.45f},
-                {-1.72f, 4, 1.72f, 4}, {-2.2f, .55f, -2.2f, 3.45f}, {-2.2f, -3.45f, -2.2f, -.55f},
-                {-1.72f, 0, 1.72f, 0}};
+            constexpr float bars[][4] = {{-1.72f, -4, 1.72f, -4},     {2.2f, -3.45f, 2.2f, -.55f},
+                                         {2.2f, .55f, 2.2f, 3.45f},   {-1.72f, 4, 1.72f, 4},
+                                         {-2.2f, .55f, -2.2f, 3.45f}, {-2.2f, -3.45f, -2.2f, -.55f},
+                                         {-1.72f, 0, 1.72f, 0}};
             int program = kit.spec.program(state.at("fx.select")) + 1;
             const float scale = std::min(w / 22, h / 14);
             for (int i : {0, 1}) {
@@ -587,8 +652,8 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
         case Part::Meter: {
             auto glass = [&](float inset, unsigned upper, unsigned lower) {
                 c.setColor(visage::Brush::vertical(upper, lower));
-                c.roundedRectangle((a + inset - left) * z, (b + inset - top) * z,
-                                   (w - 2 * inset) * z, (h - 2 * inset) * z, 1.9f * z);
+                c.roundedRectangle((a + inset - left) * z, (b + inset - top) * z, (w - 2 * inset) * z,
+                                   (h - 2 * inset) * z, 1.9f * z);
             };
             glass(0, 0xff131416, 0xff78797a);
             glass(.45f, 0xff07080a, 0xff121316);
@@ -612,7 +677,9 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
                         sprite("meterOff", cx, yy, 1, 0, 0xffffffff);
                     if (glow > .001f) {
                         unsigned col = red ? 0xff2613 : amber ? 0xffa212 : 0x48f854;
-                        sprite(red ? "meterRed" : amber ? "meterAmber" : "meterGreen",
+                        sprite(red     ? "meterRed"
+                               : amber ? "meterAmber"
+                                       : "meterGreen",
                                cx, yy, 1, 0, alpha(0xffffff, glow));
                         for (float dx : {-3.6f, 0.f, 3.6f})
                             halo(cx + dx, yy, 13.f, alpha(col, .34f * glow));
@@ -625,8 +692,8 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
                 float glow = intensity(i ? "aflActive" : "pflActive", active ? 1.f : 0.f);
                 rect(center - w * .21f, b + h - 13, w * .42f, 8, 0xff07080a, .84f);
                 rect(center - w * .21f + .5f, b + h - 12.5f, w * .42f - 1, 7, 0xff27282a, .52f);
-                rect(center - w * .21f + .5f, b + h - 12.5f, w * .42f - 1, 7,
-                     alpha(0xffb44a, glow), .52f);
+                rect(center - w * .21f + .5f, b + h - 12.5f, w * .42f - 1, 7, alpha(0xffb44a, glow),
+                     .52f);
                 ink(i ? "AFL ACTIVE" : "PFL ACTIVE", center, b + h - 9, w * .405f, 3.7f,
                     glow > .48f ? 0xff221709 : 0xff999a99);
             }
