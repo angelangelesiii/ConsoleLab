@@ -59,10 +59,6 @@ enum class Action {
     Rename,
     Color,
     Grid,
-    Choose,
-    Folder,
-    Cancel,
-    Load,
     Scroll
 };
 struct Hit {
@@ -123,6 +119,8 @@ struct Shell {
 };
 struct ImportResult {
     std::vector<Track> tracks;
+    double dropSeconds = 0.0;
+    int targetTrack = -1;
     int failed = 0;
     bool budgetExceeded = false;
     string error;
@@ -146,15 +144,15 @@ struct Tracks : visage::ApplicationWindow {
     double offset = 0, zoom = 1, anchor = 0, clipStart = 0;
     float laneWidth = 1, laneHeight = 1;
     Hit active{}, popup{};
-    bool files = false;
-    fs::path folder;
-    std::vector<fs::path> entries, chosen;
-    int fileTop = 0;
+    bool fileDragActive = false;
+    float fileDragX = 0.f, fileDragY = 0.f;
+    int fileDragCount = 0;
+    std::function<std::vector<fs::path>(void*)> fileDialogFn;
     std::future<ImportResult> job;
     string status;
     void open();
-    void browse(fs::path);
-    void loadWaves(std::vector<fs::path>);
+    void importFromDialog(void* ownerWindow = nullptr);
+    void loadWaves(std::vector<fs::path>, double dropSeconds = 0.0, int targetTrack = -1);
     void poll();
     void resetView();
     void scale(double factor, float x = -1);
@@ -178,17 +176,22 @@ struct Tracks : visage::ApplicationWindow {
     bool keyPress(const visage::KeyEvent&) override;
     bool receivesDragDropFiles() override { return true; }
     bool receivesMultipleDragDropFiles() override { return true; }
+    void dragFilesEnter(const std::vector<string>& paths) override;
+    void dragFilesMove(float x, float y, const std::vector<string>& paths) override;
+    void dragFilesExit() override;
     void dropFiles(const std::vector<string>& paths) override;
+    void dropFilesAt(float x, float y, const std::vector<string>& paths) override;
     void focusChanged(bool focus, bool) override {
         if (!focus) {
             if (editing >= 0)
                 finishRename(true);
             active = panel.held = {};
             popup = {};
+            fileDragActive = false;
         }
     }
-    void drawBrowser(Canvas&);
     double seconds(float x) const;
+    int laneAtY(float y) const;
 };
 } // namespace ui
 } // namespace lab

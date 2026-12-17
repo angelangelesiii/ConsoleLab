@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "workspace.hpp"
+#include "platform/platform.hpp"
 #include "track_colors.hpp"
 #include <cstdlib>
 #include <cstdio>
@@ -26,10 +27,6 @@ string clockText(double t) {
     char buf[32];
     std::snprintf(buf, sizeof(buf), "%02d:%02d", n / 60, n % 60);
     return buf;
-}
-string utf8(const fs::path& p) {
-    auto str = p.u8string();
-    return string(str.begin(), str.end());
 }
 struct Theme {
     unsigned base, face, key, line, text, soft, hot, track, light, shade, cap, rim, foot;
@@ -933,6 +930,15 @@ void Tracks::resizeLanes(float factor, float y) {
 double Tracks::seconds(float x) const {
     return offset + clamp((x - header) / laneWidth) * shell.session.duration() / zoom;
 }
+int Tracks::laneAtY(float y) const {
+    const float bottom = float(height()) - 30.f;
+    if (y < lanes || y >= bottom || laneHeight <= 0.f)
+        return -1;
+    const int idx = int((y - lanes + scroll) / laneHeight);
+    if (idx < 0 || idx >= int(shell.session.tracks.size()))
+        return -1;
+    return idx;
+}
 void Tracks::draw(Canvas& c) {
     auto& s = shell.session;
     Draw d{c, paint, panel, chromeColors(shell.dark)};
@@ -1148,6 +1154,50 @@ void Tracks::draw(Canvas& c) {
         c.triangle(head - 6, lanes - 6, head + 7, lanes - 6, head + .5f, lanes + 2);
         d.fill({head - 4, lanes - 9, 9, 2}, 0xffeeeeee);
     }
+    if (fileDragActive) {
+        const double dropSec = fileDragX >= header ? std::max(0.0, seconds(fileDragX)) : 0.0;
+        const float dropPx = std::clamp(pixel(dropSec), header, header + laneWidth);
+        const int targetLane = laneAtY(fileDragY);
+        c.saveState();
+        c.trimClampBounds(header, lanes, laneWidth, viewHeight);
+        if (targetLane >= 0) {
+            const float ly = lanes + float(targetLane) * laneHeight - scroll;
+            d.fill({header, ly, laneWidth, laneHeight}, 0x223cbfff);
+            const float ghostW = std::clamp(laneWidth * 0.16f, 76.f, 180.f);
+            Rect ghost{dropPx, ly + 4.f, std::min(ghostW, header + laneWidth - dropPx),
+                       laneHeight - 8.f};
+            if (ghost.w > 4.f) {
+                d.fill(ghost, 0x4233baff, 3.f);
+                d.border(ghost, 0xff62dcff, 3.f);
+            }
+        } else {
+            const float ghostH = std::clamp(laneHeight - 8.f, 34.f, 64.f);
+            const float rawY = lanes + float(count) * laneHeight - scroll + 4.f;
+            const float ghostY = std::clamp(rawY, lanes + 4.f, std::max(lanes + 4.f, bottom - ghostH - 4.f));
+            const float ghostW = std::clamp(laneWidth * 0.16f, 76.f, 180.f);
+            Rect ghost{dropPx, ghostY, std::min(ghostW, header + laneWidth - dropPx), ghostH};
+            if (ghost.w > 4.f) {
+                d.fill(ghost, 0x3833baff, 3.f);
+                d.border(ghost, 0xff62dcff, 3.f);
+            }
+        }
+        c.restoreState();
+        d.fill({dropPx - 1.f, rulerY, 2.f, bottom - rulerY}, 0xff54d6ff);
+        c.setColor(0xff54d6ff);
+        c.triangle(dropPx - 5.f, rulerY, dropPx + 5.f, rulerY, dropPx, rulerY + 8.f);
+        char tsBuf[48];
+        const auto ms = milliseconds(dropSec);
+        const int sec = int(ms / 1000);
+        std::snprintf(tsBuf, sizeof(tsBuf), "%02d:%02d.%03d · Drop %d %s", sec / 60, sec % 60,
+                      int(ms % 1000), std::max(1, fileDragCount),
+                      fileDragCount == 1 ? "file" : "files");
+        const float badgeW = 166.f;
+        const float bx = std::clamp(dropPx + 8.f, header + 6.f, std::max(header + 6.f, w - badgeW - 14.f));
+        const float by = lanes + 8.f;
+        d.fill({bx, by, badgeW, 24.f}, 0xe614212e, 4.f);
+        d.border({bx, by, badgeW, 24.f}, 0xff54d6ff, 4.f);
+        d.label(tsBuf, {bx + 4.f, by, badgeW - 8.f, 24.f}, 12.f, 0xffe6f7ff);
+    }
     d.plate({0, bottom, w, 30});
     d.label("Drop WAV / FLAC / MP3 files here", {14, bottom, header - 22, 29}, 13, t.soft, true);
     if (zoom > 1) {
@@ -1226,8 +1276,6 @@ void Tracks::draw(Canvas& c) {
             d.label(opts[i], r, 14);
         }
     }
-    if (files)
-        drawBrowser(c);
     c.batchInDrawOrder(false);
 }
 void Tracks::rename(int i) {
@@ -1312,7 +1360,7 @@ void Tracks::mouseDown(const Mouse& e) {
     if (editing >= 0)
         finishRename(true);
     if (e.shouldTriggerPopup()) {
-        if (!files && popup.action == A::None && e.position.x < header && e.position.y >= lanes &&
+        if (popup.action == A::None && e.position.x < header && e.position.y >= lanes &&
             e.position.y < height() - 30) {
             int index = int((e.position.y - lanes + scroll) / laneHeight);
             if (size_t(index) < s.tracks.size()) {
@@ -1343,28 +1391,6 @@ void Tracks::mouseDown(const Mouse& e) {
         (e.isShiftDown() || (s.loopIn == 0 && s.loopOut >= s.duration())))
         hit.action = A::Range;
     active = panel.held = hit;
-    if (files) {
-        if (hit.action == A::Cancel)
-            files = false;
-        if (hit.action == A::Folder)
-            browse(i < 0 ? (folder == folder.root_path() ? fs::path{} : folder.parent_path())
-                         : entries.at(i));
-        if (hit.action == A::Choose) {
-            auto file = entries.at(i);
-            if (e.repeatClickCount() == 2)
-                loadWaves({file});
-            else {
-                auto it = std::find(chosen.begin(), chosen.end(), file);
-                if (it == chosen.end())
-                    chosen.push_back(file);
-                else
-                    chosen.erase(it);
-            }
-        }
-        if (hit.action == A::Load && !chosen.empty())
-            loadWaves(chosen);
-        return;
-    }
     if (popup.action != A::None) {
         if (hit.action == A::Assign) {
             if (popup.action == A::Ruler)
@@ -1469,7 +1495,7 @@ void Tracks::mouseDown(const Mouse& e) {
         shell.notifyTransportChanged(true);
         break;
     case A::Import:
-        browse(folder);
+        importFromDialog();
         break;
     case A::Delete:
         if (size_t(selected) < s.tracks.size()) {
@@ -1562,9 +1588,7 @@ bool Tracks::mouseWheel(const Mouse& e) {
         finishRename(true);
     float ticks = std::clamp(e.wheel_delta_y, -6.f, 6.f);
     bool ruler = e.position.x >= header && e.position.y >= loopTop && e.position.y < lanes;
-    if (files)
-        fileTop = std::max(0, fileTop + (ticks < 0 ? 3 : -3));
-    else if (popup.action != A::None || active.action != A::None)
+    if (popup.action != A::None || active.action != A::None)
         return true;
     else if ((e.isMainModifier() && e.isShiftDown()) ||
              (ruler && !e.isShiftDown() && !e.isMainModifier()))
@@ -1588,17 +1612,10 @@ bool Tracks::keyPress(const visage::KeyEvent& e) {
         return true;
     Key k = e.keyCode();
     if (k == Key::Escape) {
-        if (files)
-            files = false;
-        else if (popup.action != A::None)
+        if (popup.action != A::None)
             popup = {};
         else
             hide();
-        return true;
-    }
-    if (files) {
-        if (k == Key::Return && !chosen.empty())
-            loadWaves(chosen);
         return true;
     }
     if (k == Key::E || k == Key::W) {
@@ -1615,7 +1632,7 @@ bool Tracks::keyPress(const visage::KeyEvent& e) {
     } else if (k == Key::Z && e.isAltDown())
         scale(0);
     else if (k == Key::I && e.isMainModifier())
-        browse(folder);
+        importFromDialog();
     else if (k == Key::Space) {
         double prev = shell.session.cursor;
         shell.transport(A::Play);
@@ -1637,123 +1654,92 @@ bool Tracks::keyPress(const visage::KeyEvent& e) {
     redraw();
     return true;
 }
-void Tracks::browse(fs::path dir) {
+void Tracks::importFromDialog(void* ownerWindow) {
     if (job.valid())
         return;
-    if (!files) {
-        chosen.clear();
-        if (dir.empty()) {
-            dir = fs::current_path();
-        }
+    void* owner = ownerWindow ? ownerWindow : (window() ? window()->nativeHandle() : nullptr);
+    auto picked = fileDialogFn ? fileDialogFn(owner) : platform::openAudioFilesDialog(owner);
+    if (!picked.empty()) {
+        loadWaves(std::move(picked), 0.0, -1);
     }
-    files = true;
-    entries.clear();
-    fileTop = 0;
-    folder = dir;
-    std::error_code ec;
-    if (dir.empty()) {
-#ifdef _WIN32
-        for (char letter = 'A'; letter <= 'Z'; ++letter) {
-            fs::path root = string(1, letter) + ":/";
-            if (fs::is_directory(root, ec))
-                entries.push_back(root);
-        }
-        return;
-#else
-        folder = dir = "/";
-#endif
-    }
-    fs::directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec);
-    for (; !ec && it != fs::directory_iterator(); it.increment(ec)) {
-        auto path = it->path();
-        auto name = utf8(path.filename());
-        if (name.starts_with("."))
-            continue;
-        std::error_code ignored;
-        if (it->is_directory(ignored) ||
-            (audio::isSupportedAudioExtension(path) && it->is_regular_file(ignored)))
-            entries.push_back(path);
-    }
-    std::sort(entries.begin(), entries.end());
 }
-void Tracks::drawBrowser(Canvas& c) {
-    panel.zones.clear();
-    Draw d{c, paint, panel, chromeColors(shell.dark)};
-    auto t = d.t;
-    d.fill({0, 34, float(width()), float(height() - 34)}, 0x79000000);
-    float x = width() * .5f - 290, y = 54;
-    int n = std::max(1, int((height() - 182) / 30));
-    Rect modal{x, y, 580, 118 + n * 30.f};
-    d.shadow(modal);
-    d.fill(modal, t.base, 9);
-    d.button({x + 14, y + 12, 58, 28}, A::Folder, "Up");
-    d.label(folder.empty() ? "Volumes" : utf8(folder), {x + 84, y + 12, 478, 28}, 16, t.text, true);
-    fileTop = std::clamp(fileTop, 0, std::max(0, int(entries.size()) - n));
-    if (entries.empty())
-        d.label("No audio files or folders here", {x, y + 60, 580, 30}, 15, t.soft);
-    for (int i = fileTop; i < std::min(fileTop + n, int(entries.size())); i++) {
-        Rect row{x + 12, y + 47 + (i - fileTop) * 30.f, 556, 29};
-        auto& path = entries[i];
-        std::error_code error;
-        bool folderEntry = fs::is_directory(path, error);
-        bool marked = std::find(chosen.begin(), chosen.end(), path) != chosen.end();
-        if (d.hover(row) || marked)
-            d.fill(row, t.hot, 4);
-        panel.add(row, folderEntry ? A::Folder : A::Choose, i);
-        d.label(folderEntry ? ">" : marked ? "✓" : "·", {row.x, row.y, 32, 29}, 17);
-        d.label(utf8(path.has_filename() ? path.filename() : path), {row.x + 34, row.y, 506, 29}, 15,
-                t.text, true);
-    }
-    float bottom = modal.y + modal.h - 47;
-    d.label(std::to_string(chosen.size()) + " selected   /   WAV / FLAC / MP3",
-            {x + 19, bottom, 305, 32}, 14, t.soft, true);
-    d.button({x + 336, bottom, 98, 32}, A::Cancel, "Cancel");
-    d.button({x + 444, bottom, 118, 32}, A::Load, "Import", 0, !chosen.empty());
+void Tracks::dragFilesEnter(const std::vector<string>& paths) {
+    fileDragActive = !paths.empty();
+    fileDragCount = int(paths.size());
+    redraw();
+}
+void Tracks::dragFilesMove(float x, float y, const std::vector<string>& paths) {
+    fileDragActive = !paths.empty();
+    fileDragX = x;
+    fileDragY = y;
+    fileDragCount = int(paths.size());
+    redraw();
+}
+void Tracks::dragFilesExit() {
+    fileDragActive = false;
+    fileDragCount = 0;
+    redraw();
 }
 void Tracks::dropFiles(const std::vector<string>& paths) {
-    std::vector<fs::path> result;
-    for (auto& path : paths)
-        result.push_back(fs::path(std::u8string(path.begin(), path.end())));
-    loadWaves(std::move(result));
+    dropFilesAt(header, float(height()), paths);
 }
-void Tracks::loadWaves(std::vector<fs::path> paths) {
+void Tracks::dropFilesAt(float x, float y, const std::vector<string>& paths) {
+    fileDragActive = false;
+    fileDragCount = 0;
+    std::vector<fs::path> result;
+    result.reserve(paths.size());
+    for (const auto& path : paths)
+        result.push_back(fs::path(std::u8string(path.begin(), path.end())));
+    const double dropSec = x >= header ? std::max(0.0, seconds(x)) : 0.0;
+    const int targetLane = laneAtY(y);
+    loadWaves(std::move(result), dropSec, targetLane);
+    redraw();
+}
+void Tracks::loadWaves(std::vector<fs::path> paths, double dropSeconds, int targetTrack) {
     if (editing >= 0)
         finishRename(true);
     if (job.valid() || paths.empty())
         return;
-    files = false;
     status = "Decoding audio…";
     const unsigned targetRate = shell.audioSampleRate > 0 ? shell.audioSampleRate : 48000u;
     const size_t usedBytes = sessionAudioBytes(shell.session);
     shell.loadedAudioBytes = usedBytes;
-    job = std::async(std::launch::async, [paths = std::move(paths), targetRate, usedBytes] {
-        ImportResult result;
-        size_t budgetUsed = usedBytes;
-        for (const auto& path : paths) {
-            try {
-                auto decoded = audio::decodeAudioFile(path, targetRate, budgetUsed);
-                if (decoded.audio)
-                    budgetUsed += decoded.audio->memoryBytes();
-                result.tracks.push_back(std::move(decoded.track));
-            } catch (const std::exception& e) {
-                ++result.failed;
-                const string msg = e.what();
-                if (msg.find("budget") != string::npos)
-                    result.budgetExceeded = true;
-                if (result.error.empty())
-                    result.error = msg;
+    const double clampedDrop = std::max(0.0, dropSeconds);
+    job = std::async(
+        std::launch::async, [paths = std::move(paths), targetRate, usedBytes, clampedDrop, targetTrack] {
+            ImportResult result;
+            result.dropSeconds = clampedDrop;
+            result.targetTrack = targetTrack;
+            size_t budgetUsed = usedBytes;
+            for (const auto& path : paths) {
+                try {
+                    auto decoded = audio::decodeAudioFile(path, targetRate, budgetUsed);
+                    if (decoded.audio)
+                        budgetUsed += decoded.audio->memoryBytes();
+                    result.tracks.push_back(std::move(decoded.track));
+                } catch (const std::exception& e) {
+                    ++result.failed;
+                    const string msg = e.what();
+                    if (msg.find("budget") != string::npos)
+                        result.budgetExceeded = true;
+                    if (result.error.empty())
+                        result.error = msg;
+                }
             }
-        }
-        return result;
-    });
+            return result;
+        });
 }
 void Tracks::poll() {
     if (!job.valid() || job.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
         return;
     auto result = job.get();
     if (!result.tracks.empty()) {
-        shell.session.append(std::move(result.tracks));
-        resetView();
+        const bool wasDemo = shell.session.demo;
+        shell.session.appendAt(std::move(result.tracks), result.dropSeconds, result.targetTrack);
+        if (wasDemo)
+            resetView();
+        else
+            scale(1);
         shell.loadedAudioBytes = sessionAudioBytes(shell.session);
         shell.notifySessionChanged();
         shell.notifyTransportChanged(true);

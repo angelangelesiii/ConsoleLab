@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "audio/audio_engine.hpp"
+#include "platform/platform.hpp"
 #include "workspace.hpp"
 #include "stage.hpp"
 #include <chrono>
@@ -8,12 +9,7 @@
 #include <fstream>
 #include <visage_graphics/screenshot.h>
 namespace lab {
-struct AudioSettingsState {
-    string deviceId;
-    unsigned bufferSize = 256;
-    float outputGainDb = 0.f;
-    bool limiterEnabled = true;
-};
+enum class AudioDropdown { None, Driver, Device, Buffer, Rate };
 using Clock = std::chrono::steady_clock;
 #ifdef _WIN32
 void fullscreenWindow(void*, bool);
@@ -43,11 +39,14 @@ struct Desk : visage::ApplicationWindow {
         return {cam.x + (p.x - width() * .5f) / cam.z, cam.y + (p.y - height() * .5f) / cam.z};
     }
     ui::Tracks tracks{shell, paint};
-    AudioSettingsState audioSettings;
+    audio::AudioSettingsConfig audioSettings;
     audio::AudioEngine audioEngine;
     bool audioStarted = false, interactive = false, showAudioSettings = false;
     std::vector<audio::AudioDeviceInfo> cachedAudioDevices;
-    int audioDeviceScroll = 0;
+    std::vector<string> cachedAudioDrivers;
+    AudioDropdown audioDropdown = AudioDropdown::None;
+    int audioOutScroll = 0, audioInScroll = 0;
+    Rect audioOutListRect{}, audioInListRect{};
     uint64_t lastAudioSyncFingerprint = 0;
     double ignoreTransportTelUntil = 0, expectedTransportSeekSec = 0;
     bool expectTransportSeek = false;
@@ -130,12 +129,6 @@ struct Desk : visage::ApplicationWindow {
             icon = Cursor::Pointing;
         setCursorStyle(icon);
     }
-    bool receivesDragDropFiles() override { return true; }
-    bool receivesMultipleDragDropFiles() override { return true; }
-    void dropFiles(const std::vector<string>& files) override {
-        tracks.open();
-        tracks.dropFiles(files);
-    }
     void command(ui::Hit hit) {
         using A = ui::Action;
         double prevCursor = shell.session.cursor;
@@ -146,10 +139,13 @@ struct Desk : visage::ApplicationWindow {
         }
         auto press = [&](visage::KeyCode k) { keyPress(visage::KeyEvent(k, 0, true)); };
         switch (hit.action) {
-        case A::Import:
-            tracks.open();
-            tracks.browse(tracks.folder);
+        case A::Import: {
+            void* owner = window() ? window()->nativeHandle() : nullptr;
+            tracks.importFromDialog(owner);
+            if (tracks.job.valid())
+                tracks.open();
             break;
+        }
         case A::Demo:
             replaceExample = true;
             break;
@@ -250,9 +246,11 @@ struct Desk : visage::ApplicationWindow {
         stage.sync(shell.session, board);
         shell.outGainDb = audioSettings.outputGainDb;
         shell.limiterEnabled = audioSettings.limiterEnabled;
+        cachedAudioDrivers = audioEngine.availableDrivers();
         shell.audioDriverName = audioEngine.status().driverName;
         if (shell.audioDriverName.empty())
-            shell.audioDriverName = "WASAPI";
+            shell.audioDriverName = cachedAudioDrivers.empty() ? "WASAPI" : cachedAudioDrivers.front();
+        audioSettings.driver = shell.audioDriverName;
         shell.onSessionChanged = [this] { syncAudioSessionAndPatch(); };
         shell.onTransportChanged = [this](bool /*playing*/, double /*seekSec*/, bool doSeek) {
             syncAudioTransport(doSeek);
@@ -460,29 +458,57 @@ struct Desk : visage::ApplicationWindow {
     }
     void openAudioSettings() {
         showAudioSettings = true;
+        audioDropdown = AudioDropdown::None;
         setup = confirm = help = replaceExample = false;
         shell.menu = -1;
         shell.outputPopupOpen = false;
-        audioDeviceScroll = 0;
+        audioOutScroll = audioInScroll = 0;
         buttons.clear();
         dragged = -1;
         tipUntil = 0;
+        cachedAudioDrivers = audioEngine.availableDrivers();
+        if (audioSettings.driver.empty() && !cachedAudioDrivers.empty())
+            audioSettings.driver = cachedAudioDrivers.front();
         cachedAudioDevices = audioEngine.outputDevices();
     }
-    void reconfigureAudio(const string& deviceId, unsigned bufferSize) {
-        audioSettings.deviceId = deviceId;
-        audioSettings.bufferSize = bufferSize > 0 ? bufferSize : 256u;
+    void closeAudioSettings() {
+        if (audioEngine.testToneEnabled())
+            audioEngine.setTestTone(false);
+        showAudioSettings = false;
+        audioDropdown = AudioDropdown::None;
+        buttons.clear();
+    }
+    void reconfigureAudio(const audio::AudioSettingsConfig& nextCfg) {
+        const bool driverChanged = nextCfg.driver != audioSettings.driver;
+        audioSettings = nextCfg;
+        if (audioSettings.bufferSize == 0)
+            audioSettings.bufferSize = 256u;
+        if (audioSettings.sampleRate == 0)
+            audioSettings.sampleRate = 48000u;
+        if (driverChanged) {
+            audioSettings.deviceId.clear();
+            audioSettings.outputPairIndex = 0;
+            audioOutScroll = audioInScroll = 0;
+        }
+        shell.audioSampleRate = audioSettings.sampleRate;
+        if (!audioSettings.driver.empty())
+            shell.audioDriverName = audioSettings.driver;
         if (!interactive)
             return;
         const bool wasStarted = audioStarted;
-        if (audioEngine.reconfigureDevice(audioSettings.deviceId, audioSettings.bufferSize)) {
+        if (audioEngine.reconfigureAudio(audioSettings)) {
             audioStarted = true;
             auto st = audioEngine.status();
-            shell.audioSampleRate = st.sampleRate > 0 ? st.sampleRate : 48000u;
-            if (!st.driverName.empty())
+            shell.audioSampleRate = st.sampleRate > 0 ? st.sampleRate : audioSettings.sampleRate;
+            if (!st.driverName.empty()) {
+                audioSettings.driver = st.driverName;
                 shell.audioDriverName = st.driverName;
+            }
             audioSettings.deviceId = st.deviceId;
+            audioSettings.sampleRate = shell.audioSampleRate;
             audioSettings.bufferSize = st.bufferSize > 0 ? st.bufferSize : audioSettings.bufferSize;
+            audioSettings.outputPairIndex = st.outputPairIndex;
+            cachedAudioDevices = audioEngine.outputDevices();
             if (!wasStarted) {
                 audioEngine.syncTopology(kit.spec, board, controls);
                 audioEngine.setAudition(audition);
@@ -495,12 +521,14 @@ struct Desk : visage::ApplicationWindow {
                 flash(st.error, 4);
             } else {
                 const string devName = st.deviceName.empty() ? "System Default" : st.deviceName;
-                flash("Audio: " + devName + " (" + std::to_string(shell.audioSampleRate) + " Hz, " +
+                flash("Audio: " + st.driverName + " · " + devName + " (" +
+                      std::to_string(shell.audioSampleRate) + " Hz, " +
                       std::to_string(audioSettings.bufferSize) + " smp)");
             }
         } else {
             audioStarted = false;
             auto st = audioEngine.status();
+            cachedAudioDevices = audioEngine.outputDevices();
             flash("Audio unavailable: " + (st.error.empty() ? string("device error") : st.error), 5);
         }
     }
@@ -727,12 +755,18 @@ struct Desk : visage::ApplicationWindow {
         last = p;
         stage.mouse = p;
         if (setup || confirm || showAudioSettings) {
-            if (e.isLeftButton())
-                for (auto& [box, action] : buttons)
-                    if (box.contains(p.x, p.y)) {
-                        choose(action);
+            if (e.isLeftButton()) {
+                bool hitAny = false;
+                for (auto it = buttons.rbegin(); it != buttons.rend(); ++it)
+                    if (it->first.contains(p.x, p.y)) {
+                        hitAny = true;
+                        choose(it->second);
                         break;
                     }
+                if (showAudioSettings && !hitAny && audioDropdown != AudioDropdown::None)
+                    audioDropdown = AudioDropdown::None;
+                redraw();
+            }
             return;
         }
         if (workspace) {
@@ -963,10 +997,15 @@ struct Desk : visage::ApplicationWindow {
     }
     bool mouseWheel(const Mouse& e) override {
         if (showAudioSettings) {
-            int totalRows = 1 + int(cachedAudioDevices.size());
-            int maxScroll = std::max(0, totalRows - 5);
+            const auto st = audioEngine.status();
             int delta = e.wheel_delta_y < 0 ? 1 : (e.wheel_delta_y > 0 ? -1 : 0);
-            audioDeviceScroll = std::clamp(audioDeviceScroll + delta, 0, maxScroll);
+            if (audioOutListRect.contains(e.position.x, e.position.y)) {
+                int maxScroll = std::max(0, int(st.outputPairs.size()) - 3);
+                audioOutScroll = std::clamp(audioOutScroll + delta, 0, maxScroll);
+            } else if (audioInListRect.contains(e.position.x, e.position.y)) {
+                int maxScroll = std::max(0, int(st.inputChannels.size()) - 3);
+                audioInScroll = std::clamp(audioInScroll + delta, 0, maxScroll);
+            }
             redraw();
             return true;
         }
@@ -1015,8 +1054,10 @@ struct Desk : visage::ApplicationWindow {
         Key k = e.keyCode();
         if (showAudioSettings) {
             if (k == Key::Escape) {
-                showAudioSettings = false;
-                buttons.clear();
+                if (audioDropdown != AudioDropdown::None)
+                    audioDropdown = AudioDropdown::None;
+                else
+                    closeAudioSettings();
             }
             return true;
         }
@@ -1154,14 +1195,29 @@ struct Desk : visage::ApplicationWindow {
     }
     void choose(const string& action) {
         if (action == "audio:close") {
-            showAudioSettings = false;
-            buttons.clear();
+            closeAudioSettings();
             return;
         }
-        if (action == "audio:refresh") {
-            cachedAudioDevices = audioEngine.outputDevices();
-            audioDeviceScroll = 0;
-            flash("Audio devices refreshed");
+        if (action == "audio:open:driver") {
+            audioDropdown =
+                audioDropdown == AudioDropdown::Driver ? AudioDropdown::None : AudioDropdown::Driver;
+            return;
+        }
+        if (action == "audio:open:device") {
+            if (audioDropdown != AudioDropdown::Device)
+                cachedAudioDevices = audioEngine.outputDevices();
+            audioDropdown =
+                audioDropdown == AudioDropdown::Device ? AudioDropdown::None : AudioDropdown::Device;
+            return;
+        }
+        if (action == "audio:open:buf") {
+            audioDropdown =
+                audioDropdown == AudioDropdown::Buffer ? AudioDropdown::None : AudioDropdown::Buffer;
+            return;
+        }
+        if (action == "audio:open:rate") {
+            audioDropdown =
+                audioDropdown == AudioDropdown::Rate ? AudioDropdown::None : AudioDropdown::Rate;
             return;
         }
         if (action == "audio:xruns") {
@@ -1173,13 +1229,58 @@ struct Desk : visage::ApplicationWindow {
             setLimiterEnabled(!audioSettings.limiterEnabled);
             return;
         }
-        if (action.starts_with("audio:buf:")) {
-            unsigned bs = static_cast<unsigned>(std::stoul(action.substr(10)));
-            reconfigureAudio(audioSettings.deviceId, bs);
+        if (action == "audio:panel") {
+            void* owner = window() ? window()->nativeHandle() : nullptr;
+            if (!audioEngine.openControlPanel(owner))
+                flash("Driver control panel unavailable");
+            return;
+        }
+        if (action == "audio:testtone") {
+            audioEngine.setTestTone(!audioEngine.testToneEnabled());
+            return;
+        }
+        if (action.starts_with("audio:driver:")) {
+            audioDropdown = AudioDropdown::None;
+            auto next = audioSettings;
+            next.driver = action.substr(13);
+            reconfigureAudio(next);
             return;
         }
         if (action.starts_with("audio:dev:")) {
-            reconfigureAudio(action.substr(10), audioSettings.bufferSize);
+            audioDropdown = AudioDropdown::None;
+            auto next = audioSettings;
+            next.deviceId = action.substr(10);
+            reconfigureAudio(next);
+            return;
+        }
+        if (action.starts_with("audio:buf:")) {
+            audioDropdown = AudioDropdown::None;
+            auto next = audioSettings;
+            next.bufferSize = static_cast<unsigned>(std::stoul(action.substr(10)));
+            reconfigureAudio(next);
+            return;
+        }
+        if (action.starts_with("audio:rate:")) {
+            audioDropdown = AudioDropdown::None;
+            auto next = audioSettings;
+            next.sampleRate = static_cast<unsigned>(std::stoul(action.substr(11)));
+            reconfigureAudio(next);
+            return;
+        }
+        if (action.starts_with("audio:outpair:")) {
+            auto next = audioSettings;
+            next.outputPairIndex = std::stoi(action.substr(14));
+            reconfigureAudio(next);
+            return;
+        }
+        if (action.starts_with("audio:in:")) {
+            const int ch = std::stoi(action.substr(9));
+            auto& v = audioSettings.enabledInputs;
+            auto it = std::find(v.begin(), v.end(), ch);
+            if (it == v.end())
+                v.push_back(ch);
+            else
+                v.erase(it);
             return;
         }
         if (action == "cancel") {
@@ -1262,122 +1363,361 @@ struct Desk : visage::ApplicationWindow {
             c.setColor(0x99040507);
             c.fill(0, 0, width(), height());
             buttons.clear();
-            auto button = [&](string id, string label, float x, float y, float w, bool on = false) {
-                box(x, y, w, 32, on ? honey : 0xff3a3e44);
-                text(label, x, y, w, 15, on ? base : ink);
-                buttons.emplace_back(Rect{x - w / 2, y - 16, w, 32}, id);
-            };
-            float mw = 564.f, mh = 446.f;
-            float y = std::max(40.f, cy - mh / 2);
-            box(cx, y + mh / 2, mw, mh, base);
-            c.setColor(0xff383c42);
-            c.roundedRectangleBorder(cx - mw / 2, y, mw, mh, 5.f, 1.f);
-            text("Audio settings", cx, y + 30, 510, 23, ink);
-            paint.label(c, "Output device", cx - 146, y + 58, 200, 13, dim, false, true);
-
-            Rect listBox{cx - 246, y + 70, 492, 154};
-            c.setColor(0xff121417);
-            c.roundedRectangle(listBox.x, listBox.y, listBox.w, listBox.h, 6.f);
-            c.setColor(0xff2d3137);
-            c.roundedRectangleBorder(listBox.x, listBox.y, listBox.w, listBox.h, 6.f, 1.f);
-
-            struct DeviceRow {
-                string id;
-                string name;
-                bool isDefault = false;
-            };
-            std::vector<DeviceRow> rows;
-            rows.push_back({"", "System Default", true});
-            for (const auto& d : cachedAudioDevices)
-                rows.push_back({d.id, d.name, d.isDefault});
-
             const auto st = audioEngine.status();
-            constexpr int visibleRows = 5;
-            const int totalRows = int(rows.size());
-            const int maxScroll = std::max(0, totalRows - visibleRows);
-            audioDeviceScroll = std::clamp(audioDeviceScroll, 0, maxScroll);
-            const float rowW = totalRows > visibleRows ? listBox.w - 18.f : listBox.w - 12.f;
+            const float mw = 468.f, mh = 466.f;
+            const float mx = std::round(cx - mw * .5f);
+            const float my = std::round(std::clamp(cy - mh * .5f, 38.f, std::max(38.f, height() - mh - 6.f)));
+            const float labelX = mx + 20.f;
+            const float labelW = 112.f;
+            const float ctrlX = mx + 138.f;
+            const float ctrlW = mw - 158.f;
 
-            for (int rIdx = 0; rIdx < std::min(visibleRows, totalRows - audioDeviceScroll); ++rIdx) {
-                const auto& entry = rows[size_t(audioDeviceScroll + rIdx)];
-                Rect rowR{listBox.x + 6.f, listBox.y + 6.f + float(rIdx) * 29.f, rowW, 27.f};
-                const bool selectedDev = (audioSettings.deviceId == entry.id);
-                const bool activeStream =
-                    st.running &&
-                    ((entry.id.empty() && st.deviceId.empty()) ||
-                     (!entry.id.empty() && st.deviceId == entry.id));
-                const bool hovered = rowR.contains(stage.mouse.x, stage.mouse.y);
-                if (selectedDev) {
-                    c.setColor(0xff283b4d);
-                    c.roundedRectangle(rowR.x, rowR.y, rowR.w, rowR.h, 4.f);
-                    c.setColor(honey);
-                    c.roundedRectangleBorder(rowR.x, rowR.y, rowR.w, rowR.h, 4.f, 1.f);
-                } else if (hovered) {
-                    c.setColor(0xff24282e);
-                    c.roundedRectangle(rowR.x, rowR.y, rowR.w, rowR.h, 4.f);
-                }
-                if (selectedDev) {
-                    c.setColor(honey);
-                    c.circle(rowR.x + 10.f, rowR.y + 9.5f, 8.f);
-                } else {
-                    c.setColor(0xff3e434a);
-                    c.circle(rowR.x + 11.f, rowR.y + 10.5f, 6.f);
-                }
-                paint.label(c, entry.name, rowR.x + 26.f + (rowW - 102.f) * .5f, rowR.y + 13.5f,
-                            rowW - 102.f, 14.5f, selectedDev ? ink : 0xffdcdfe4, false, true);
-                if (activeStream)
-                    paint.label(c, "Active", rowR.x + rowW - 36.f, rowR.y + 13.5f, 64.f, 12.f,
-                                0xff70ef97);
-                else if (entry.isDefault && !entry.id.empty())
-                    paint.label(c, "Default", rowR.x + rowW - 36.f, rowR.y + 13.5f, 64.f, 12.f, dim);
-                buttons.emplace_back(rowR, "audio:dev:" + entry.id);
-            }
-            if (totalRows > visibleRows) {
-                float trackH = listBox.h - 12.f;
-                float thumbH = std::max(20.f, trackH * float(visibleRows) / float(totalRows));
-                float thumbY =
-                    listBox.y + 6.f +
-                    (maxScroll > 0 ? (trackH - thumbH) * float(audioDeviceScroll) / float(maxScroll)
-                                   : 0.f);
-                c.setColor(0xff23272c);
-                c.roundedRectangle(listBox.x + listBox.w - 9.f, listBox.y + 6.f, 4.f, trackH, 2.f);
-                c.setColor(0xff676d76);
-                c.roundedRectangle(listBox.x + listBox.w - 9.f, thumbY, 4.f, thumbH, 2.f);
-            }
+            // Modal surface + top title bar.
+            c.setColor(0xff1e2024);
+            c.roundedRectangle(mx, my, mw, mh, 7.f);
+            c.setColor(0xff15171a);
+            c.roundedRectangle(mx, my, mw, 32.f, 7.f);
+            c.rectangle(mx, my + 24.f, mw, 8.f);
+            c.setColor(0xff383c44);
+            c.roundedRectangleBorder(mx, my, mw, mh, 7.f, 1.f);
+            c.setColor(0xff2a2e35);
+            c.rectangle(mx + 1.f, my + 32.f, mw - 2.f, 1.f);
 
-            paint.label(c, "Buffer size (samples)", cx - 156, y + 250, 180, 15, ink, false, true);
-            constexpr std::array<unsigned, 4> kBuffers{128, 256, 512, 1024};
-            for (int bIdx = 0; bIdx < 4; ++bIdx) {
-                const unsigned bs = kBuffers[size_t(bIdx)];
-                button("audio:buf:" + std::to_string(bs), std::to_string(bs),
-                       cx - 28.f + float(bIdx) * 74.f, y + 250, 66,
-                       audioSettings.bufferSize == bs);
-            }
-
-            paint.label(c, "Safety Limiter (−0.5 dBFS)", cx - 116, y + 298, 260, 15, ink, false,
+            // Title bar speaker icon + title + close X.
+            c.setColor(0xffd2d6dc);
+            c.roundedRectangleBorder(mx + 16.f, my + 9.f, 11.f, 14.f, 2.f, 1.2f);
+            c.circle(mx + 19.5f, my + 17.5f, 4.f);
+            paint.label(c, "Audio Settings", mx + 34.f + 120.f, my + 16.f, 240.f, 15.5f, ink, false,
                         true);
-            button("audio:limiter", audioSettings.limiterEnabled ? "ON" : "OFF", cx + 194, y + 298,
-                   104, audioSettings.limiterEnabled);
+            Rect closeBtn{mx + mw - 30.f, my + 4.f, 24.f, 24.f};
+            if (closeBtn.contains(stage.mouse.x, stage.mouse.y)) {
+                c.setColor(0xff2e3239);
+                c.roundedRectangle(closeBtn.x, closeBtn.y, closeBtn.w, closeBtn.h, 4.f);
+            }
+            paint.label(c, "×", closeBtn.x + closeBtn.w * .5f, closeBtn.y + closeBtn.h * .5f, 20.f,
+                        18.f, dim);
+            buttons.emplace_back(closeBtn, "audio:close");
 
+            paint.label(c, "Adjust the audio settings to your setup.", labelX + (mw - 40.f) * .5f,
+                        my + 46.f, mw - 40.f, 12.5f, 0xff9fa6b0, false, true);
+
+            auto formatLatency = [](unsigned bs, unsigned sr) -> string {
+                unsigned rate = sr > 0 ? sr : 48000u;
+                char buf[48];
+                std::snprintf(buf, sizeof(buf), "%u samples (%.1f ms)", bs,
+                              (double(bs) * 1000.0) / double(rate));
+                return buf;
+            };
+
+            auto drawCombo = [&](float ry, const string& lbl, const string& value, const string& id,
+                                 bool open) -> Rect {
+                paint.label(c, lbl, labelX + labelW * .5f, ry + 13.f, labelW, 13.f, 0xffcfd4dc,
+                            false, true);
+                Rect r{ctrlX, ry, ctrlW, 26.f};
+                const bool hov = r.contains(stage.mouse.x, stage.mouse.y);
+                c.setColor(open ? 0xff1c222a : hov ? 0xff191c20 : 0xff121417);
+                c.roundedRectangle(r.x, r.y, r.w, r.h, 4.f);
+                c.setColor(open ? 0xff00aeff : 0xff343840);
+                c.roundedRectangleBorder(r.x, r.y, r.w, r.h, 4.f, 1.f);
+                // Up/down selector chevrons on the left (matching reference screenshot).
+                float ax = r.x + 11.f, ay = r.y + 13.f;
+                c.setColor(0xffc8ced6);
+                c.triangle(ax - 3.5f, ay - 2.f, ax + 3.5f, ay - 2.f, ax, ay - 5.5f);
+                c.triangle(ax - 3.5f, ay + 2.f, ax + 3.5f, ay + 2.f, ax, ay + 5.5f);
+                paint.label(c, value, r.x + 24.f + (r.w - 30.f) * .5f, r.y + 13.f, r.w - 30.f,
+                            13.5f, ink, false, true);
+                buttons.emplace_back(r, id);
+                return r;
+            };
+
+            const string activeDriver =
+                !audioSettings.driver.empty()
+                    ? audioSettings.driver
+                    : (!st.driverName.empty() ? st.driverName : string("WASAPI"));
+            const bool isAsio = (activeDriver == "ASIO");
+
+            string activeDevLabel = isAsio ? "No ASIO device" : "System Default";
+            if (!audioSettings.deviceId.empty()) {
+                for (const auto& d : cachedAudioDevices)
+                    if (d.id == audioSettings.deviceId) {
+                        activeDevLabel = d.name;
+                        break;
+                    }
+                if ((activeDevLabel == "System Default" || activeDevLabel == "No ASIO device") &&
+                    !st.deviceName.empty())
+                    activeDevLabel = st.deviceName;
+            } else if (!st.deviceName.empty() && st.running) {
+                activeDevLabel = st.deviceName;
+            } else if (isAsio && !cachedAudioDevices.empty()) {
+                activeDevLabel = cachedAudioDevices.front().name;
+            }
+
+            const unsigned activeSr =
+                audioSettings.sampleRate > 0 ? audioSettings.sampleRate
+                                             : (st.sampleRate > 0 ? st.sampleRate : 48000u);
+            const unsigned activeBuf =
+                audioSettings.bufferSize > 0 ? audioSettings.bufferSize
+                                             : (st.bufferSize > 0 ? st.bufferSize : 256u);
+
+            const Rect driverRect = drawCombo(my + 62.f, "Audio Driver", activeDriver,
+                                              "audio:open:driver",
+                                              audioDropdown == AudioDropdown::Driver);
+            const Rect deviceRect = drawCombo(my + 94.f, "Audio Device", activeDevLabel,
+                                              "audio:open:device",
+                                              audioDropdown == AudioDropdown::Device);
+
+            // Output channels scrollable checklist (stereo pairs).
+            paint.label(c, "Output channels", labelX + labelW * .5f, my + 140.f, labelW, 13.f,
+                        0xffcfd4dc, false, true);
+            audioOutListRect = {ctrlX, my + 128.f, ctrlW, 74.f};
             c.setColor(0xff121417);
-            c.roundedRectangle(cx - 246, y + 328, 492, 36, 5.f);
-            c.setColor(0xff2a2e34);
-            c.roundedRectangleBorder(cx - 246, y + 328, 492, 36, 5.f, 1.f);
-            unsigned sr = st.sampleRate > 0 ? st.sampleRate
-                                            : (shell.audioSampleRate > 0 ? shell.audioSampleRate : 48000u);
-            unsigned bs = st.bufferSize > 0 ? st.bufferSize : audioSettings.bufferSize;
-            char latBuf[24];
-            std::snprintf(latBuf, sizeof(latBuf), "%.1f", (double(bs) * 1000.0) / double(sr));
-            string stateStr = st.running ? "Running"
-                                         : (!st.error.empty() ? "Unavailable" : "Stopped");
-            string statusLine = "Sample rate: " + std::to_string(sr) + " Hz  ·  Latency: " +
-                                string(latBuf) + " ms  ·  State: " + stateStr +
-                                "  ·  Underruns: " + std::to_string(st.xrunCount);
-            text(statusLine, cx, y + 346, 480, 13.5f, st.running ? 0xff9ec8e2 : dim);
+            c.roundedRectangle(audioOutListRect.x, audioOutListRect.y, audioOutListRect.w,
+                               audioOutListRect.h, 4.f);
+            c.setColor(0xff2e3239);
+            c.roundedRectangleBorder(audioOutListRect.x, audioOutListRect.y, audioOutListRect.w,
+                                     audioOutListRect.h, 4.f, 1.f);
+            std::vector<audio::ChannelPairInfo> outPairs = st.outputPairs;
+            if (outPairs.empty())
+                outPairs.push_back({0, "Output 1 + 2"});
+            const int outTotal = int(outPairs.size());
+            const int outMaxScroll = std::max(0, outTotal - 3);
+            audioOutScroll = std::clamp(audioOutScroll, 0, outMaxScroll);
+            const float outRowW = outTotal > 3 ? audioOutListRect.w - 10.f : audioOutListRect.w - 2.f;
+            for (int rIdx = 0; rIdx < std::min(3, outTotal - audioOutScroll); ++rIdx) {
+                const auto& pair = outPairs[size_t(audioOutScroll + rIdx)];
+                Rect row{audioOutListRect.x + 1.f, audioOutListRect.y + 1.f + float(rIdx) * 24.f,
+                         outRowW, 24.f};
+                const bool checked = (audioSettings.outputPairIndex == pair.index);
+                const bool hov = row.contains(stage.mouse.x, stage.mouse.y);
+                c.setColor(hov ? 0xff272b33 : (rIdx % 2 == 1 ? 0xff1c1f24 : 0xff15171b));
+                c.rectangle(row.x, row.y, row.w, row.h);
+                Rect cb{row.x + 10.f, row.y + 5.f, 14.f, 14.f};
+                c.setColor(checked ? 0xff00a8f0 : 0xff181b1f);
+                c.roundedRectangle(cb.x, cb.y, cb.w, cb.h, 3.f);
+                c.setColor(checked ? 0xff4fd2ff : 0xff4c515b);
+                c.roundedRectangleBorder(cb.x, cb.y, cb.w, cb.h, 3.f, 1.f);
+                if (checked) {
+                    c.setColor(0xff0b1218);
+                    c.segment(cb.x + 3.5f, cb.y + 7.2f, cb.x + 6.2f, cb.y + 10.2f, 1.8f, true);
+                    c.segment(cb.x + 6.2f, cb.y + 10.2f, cb.x + 10.8f, cb.y + 4.2f, 1.8f, true);
+                }
+                paint.label(c, pair.name, row.x + 32.f + (row.w - 38.f) * .5f, row.y + 12.f,
+                            row.w - 38.f, 13.f, checked ? ink : 0xffcfd4dc, false, true);
+                buttons.emplace_back(row, "audio:outpair:" + std::to_string(pair.index));
+            }
+            if (outTotal > 3) {
+                float trackH = audioOutListRect.h - 8.f;
+                float thumbH = std::max(16.f, trackH * 3.f / float(outTotal));
+                float thumbY = audioOutListRect.y + 4.f +
+                               (outMaxScroll > 0 ? (trackH - thumbH) * float(audioOutScroll) /
+                                                       float(outMaxScroll)
+                                                 : 0.f);
+                c.setColor(0xff525862);
+                c.roundedRectangle(audioOutListRect.x + audioOutListRect.w - 6.f, thumbY, 3.5f,
+                                   thumbH, 1.5f);
+            }
 
-            button("audio:xruns", "Reset Xruns", cx - 164, y + 402, 140);
-            button("audio:refresh", "Refresh Devices", cx - 10, y + 402, 148);
-            button("audio:close", "Close", cx + 166, y + 402, 140, true);
+            // Input channels scrollable checklist.
+            paint.label(c, "Input channels", labelX + labelW * .5f, my + 222.f, labelW, 13.f,
+                        0xffcfd4dc, false, true);
+            audioInListRect = {ctrlX, my + 210.f, ctrlW, 74.f};
+            c.setColor(0xff121417);
+            c.roundedRectangle(audioInListRect.x, audioInListRect.y, audioInListRect.w,
+                               audioInListRect.h, 4.f);
+            c.setColor(0xff2e3239);
+            c.roundedRectangleBorder(audioInListRect.x, audioInListRect.y, audioInListRect.w,
+                                     audioInListRect.h, 4.f, 1.f);
+            const int inTotal = int(st.inputChannels.size());
+            if (inTotal == 0) {
+                paint.label(c, "No hardware input channels detected",
+                            audioInListRect.x + audioInListRect.w * .5f,
+                            audioInListRect.y + audioInListRect.h * .5f, audioInListRect.w - 16.f,
+                            12.5f, 0xff6e7580);
+            } else {
+                const int inMaxScroll = std::max(0, inTotal - 3);
+                audioInScroll = std::clamp(audioInScroll, 0, inMaxScroll);
+                const float inRowW = inTotal > 3 ? audioInListRect.w - 10.f : audioInListRect.w - 2.f;
+                for (int rIdx = 0; rIdx < std::min(3, inTotal - audioInScroll); ++rIdx) {
+                    const auto& ch = st.inputChannels[size_t(audioInScroll + rIdx)];
+                    Rect row{audioInListRect.x + 1.f, audioInListRect.y + 1.f + float(rIdx) * 24.f,
+                             inRowW, 24.f};
+                    const bool checked =
+                        std::find(audioSettings.enabledInputs.begin(),
+                                  audioSettings.enabledInputs.end(), ch.index) !=
+                        audioSettings.enabledInputs.end();
+                    const bool hov = row.contains(stage.mouse.x, stage.mouse.y);
+                    c.setColor(hov ? 0xff272b33 : (rIdx % 2 == 1 ? 0xff1c1f24 : 0xff15171b));
+                    c.rectangle(row.x, row.y, row.w, row.h);
+                    Rect cb{row.x + 10.f, row.y + 5.f, 14.f, 14.f};
+                    c.setColor(checked ? 0xff00a8f0 : 0xff181b1f);
+                    c.roundedRectangle(cb.x, cb.y, cb.w, cb.h, 3.f);
+                    c.setColor(checked ? 0xff4fd2ff : 0xff4c515b);
+                    c.roundedRectangleBorder(cb.x, cb.y, cb.w, cb.h, 3.f, 1.f);
+                    if (checked) {
+                        c.setColor(0xff0b1218);
+                        c.segment(cb.x + 3.5f, cb.y + 7.2f, cb.x + 6.2f, cb.y + 10.2f, 1.8f, true);
+                        c.segment(cb.x + 6.2f, cb.y + 10.2f, cb.x + 10.8f, cb.y + 4.2f, 1.8f, true);
+                    }
+                    paint.label(c, ch.name, row.x + 32.f + (row.w - 38.f) * .5f, row.y + 12.f,
+                                row.w - 38.f, 13.f, checked ? ink : 0xffcfd4dc, false, true);
+                    buttons.emplace_back(row, "audio:in:" + std::to_string(ch.index));
+                }
+                if (inTotal > 3) {
+                    float trackH = audioInListRect.h - 8.f;
+                    float thumbH = std::max(16.f, trackH * 3.f / float(inTotal));
+                    float thumbY = audioInListRect.y + 4.f +
+                                   (inMaxScroll > 0 ? (trackH - thumbH) * float(audioInScroll) /
+                                                          float(inMaxScroll)
+                                                    : 0.f);
+                    c.setColor(0xff525862);
+                    c.roundedRectangle(audioInListRect.x + audioInListRect.w - 6.f, thumbY, 3.5f,
+                                       thumbH, 1.5f);
+                }
+            }
+
+            const Rect bufRect = drawCombo(my + 292.f, "Buffer size",
+                                           formatLatency(activeBuf, activeSr), "audio:open:buf",
+                                           audioDropdown == AudioDropdown::Buffer);
+            const Rect rateRect = drawCombo(my + 324.f, "Sample rate",
+                                            std::to_string(activeSr) + " Hz", "audio:open:rate",
+                                            audioDropdown == AudioDropdown::Rate);
+
+            // Show Control Panel button (active on ASIO, dimmed on WASAPI).
+            const bool canPanel = st.supportsControlPanel || isAsio;
+            Rect panelBtn{ctrlX, my + 356.f, ctrlW, 26.f};
+            const bool panelHov = canPanel && panelBtn.contains(stage.mouse.x, stage.mouse.y);
+            c.setColor(canPanel ? (panelHov ? 0xff282c33 : 0xff181b1f) : 0xff16181b);
+            c.roundedRectangle(panelBtn.x, panelBtn.y, panelBtn.w, panelBtn.h, 4.f);
+            c.setColor(canPanel ? 0xff3b4049 : 0xff25282e);
+            c.roundedRectangleBorder(panelBtn.x, panelBtn.y, panelBtn.w, panelBtn.h, 4.f, 1.f);
+            paint.label(c, "Show Control Panel", panelBtn.x + panelBtn.w * .5f, panelBtn.y + 13.f,
+                        panelBtn.w - 16.f, 13.5f, canPanel ? ink : 0xff626872);
+            if (canPanel)
+                buttons.emplace_back(panelBtn, "audio:panel");
+
+            // Test Audio row: label + speaker icon + Play / Stop button.
+            paint.label(c, "Test Audio", labelX + 38.f, my + 401.f, 76.f, 13.f, 0xffcfd4dc, false,
+                        true);
+            {
+                const float sx = labelX + 86.f, sy = my + 401.f;
+                const bool toneOn = audioEngine.testToneEnabled();
+                c.setColor(toneOn ? 0xff4fd2ff : 0xffcfd4dc);
+                c.rectangle(sx - 5.5f, sy - 2.2f, 3.2f, 4.4f);
+                c.triangle(sx - 2.6f, sy - 2.2f, sx - 2.6f, sy + 2.2f, sx + 1.8f, sy - 4.8f);
+                c.triangle(sx - 2.6f, sy + 2.2f, sx + 1.8f, sy - 4.8f, sx + 1.8f, sy + 4.8f);
+                c.segment(sx + 4.f, sy - 2.5f, sx + 5.2f, sy, 1.3f, true);
+                c.segment(sx + 5.2f, sy, sx + 4.f, sy + 2.5f, 1.3f, true);
+                c.segment(sx + 6.4f, sy - 4.2f, sx + 7.8f, sy, 1.3f, true);
+                c.segment(sx + 7.8f, sy, sx + 6.4f, sy + 4.2f, 1.3f, true);
+            }
+            const bool toneOn = audioEngine.testToneEnabled();
+            Rect testBtn{ctrlX + 44.f, my + 388.f, 140.f, 26.f};
+            const bool testHov = testBtn.contains(stage.mouse.x, stage.mouse.y);
+            c.setColor(toneOn ? 0xff226688 : (testHov ? 0xff3d424a : 0xff2e3239));
+            c.roundedRectangle(testBtn.x, testBtn.y, testBtn.w, testBtn.h, 4.f);
+            c.setColor(toneOn ? 0xff4fd2ff : 0xff484d56);
+            c.roundedRectangleBorder(testBtn.x, testBtn.y, testBtn.w, testBtn.h, 4.f, 1.f);
+            paint.label(c, toneOn ? "Stop" : "Play", testBtn.x + testBtn.w * .5f, testBtn.y + 13.f,
+                        testBtn.w - 12.f, 13.5f, ink);
+            buttons.emplace_back(testBtn, "audio:testtone");
+
+            // Footer divider + Safety Limiter toggle + status/xruns + blue OK button.
+            c.setColor(0xff2c3037);
+            c.rectangle(mx + 14.f, my + 422.f, mw - 28.f, 1.f);
+
+            Rect limBtn{mx + 18.f, my + 431.f, 126.f, 26.f};
+            c.setColor(audioSettings.limiterEnabled ? 0xff3b2d18 : 0xff23262b);
+            c.roundedRectangle(limBtn.x, limBtn.y, limBtn.w, limBtn.h, 4.f);
+            c.setColor(audioSettings.limiterEnabled ? honey : 0xff3d4149);
+            c.roundedRectangleBorder(limBtn.x, limBtn.y, limBtn.w, limBtn.h, 4.f, 1.f);
+            paint.label(c, audioSettings.limiterEnabled ? "Limiter: ON" : "Limiter: OFF",
+                        limBtn.x + limBtn.w * .5f, limBtn.y + 13.f, limBtn.w - 8.f, 12.5f,
+                        audioSettings.limiterEnabled ? honey : dim);
+            buttons.emplace_back(limBtn, "audio:limiter");
+
+            const string stateTxt =
+                (st.running ? "Running" : (!st.error.empty() ? "Offline" : "Ready")) +
+                string(" · ") + std::to_string(st.xrunCount) + " xruns";
+            paint.label(c, stateTxt, mx + 152.f + 98.f, my + 444.f, 194.f, 12.f,
+                        st.running ? 0xff8dc4e6 : 0xff8a919c, false, true);
+            if (st.xrunCount > 0) {
+                Rect xrBtn{mx + 152.f, my + 432.f, 180.f, 24.f};
+                buttons.emplace_back(xrBtn, "audio:xruns");
+            }
+
+            Rect okBtn{mx + mw - 114.f, my + 430.f, 96.f, 28.f};
+            const bool okHov = okBtn.contains(stage.mouse.x, stage.mouse.y);
+            c.setColor(visage::Brush::vertical(
+                visage::Color(okHov ? 0xff24c6ff : 0xff0cb8ff),
+                visage::Color(okHov ? 0xff099ce0 : 0xff0092d6)));
+            c.roundedRectangle(okBtn.x, okBtn.y, okBtn.w, okBtn.h, 5.f);
+            paint.label(c, "OK", okBtn.x + okBtn.w * .5f, okBtn.y + 14.f, okBtn.w, 14.f, 0xffffffff);
+            buttons.emplace_back(okBtn, "audio:close");
+
+            // Render active dropdown menu on top so its clicks take priority.
+            auto drawDropdownList = [&](Rect anchor, const std::vector<std::pair<string, string>>& items,
+                                        const string& selectedId) {
+                if (items.empty())
+                    return;
+                const float itemH = 26.f;
+                const int maxVis = std::min(int(items.size()), 6);
+                const float popH = float(maxVis) * itemH + 6.f;
+                const float popY = (anchor.y + anchor.h + 2.f + popH <= height() - 6.f)
+                                       ? (anchor.y + anchor.h + 2.f)
+                                       : std::max(38.f, anchor.y - popH - 2.f);
+                Rect pop{anchor.x, popY, anchor.w, popH};
+                c.setColor(0xff14161a);
+                c.roundedRectangle(pop.x, pop.y, pop.w, pop.h, 5.f);
+                c.setColor(0xff4a515d);
+                c.roundedRectangleBorder(pop.x, pop.y, pop.w, pop.h, 5.f, 1.f);
+                for (int idx = 0; idx < maxVis; ++idx) {
+                    Rect row{pop.x + 3.f, pop.y + 3.f + float(idx) * itemH, pop.w - 6.f, itemH};
+                    const bool sel = (items[size_t(idx)].first == selectedId);
+                    const bool hov = row.contains(stage.mouse.x, stage.mouse.y);
+                    if (sel || hov) {
+                        c.setColor(sel ? 0xff1d4460 : 0xff2b3038);
+                        c.roundedRectangle(row.x, row.y, row.w, row.h, 3.f);
+                    }
+                    paint.label(c, items[size_t(idx)].second, row.x + 10.f + (row.w - 16.f) * .5f,
+                                row.y + itemH * .5f, row.w - 16.f, 13.f, sel ? 0xff7ce0ff : ink,
+                                false, true);
+                    buttons.emplace_back(row, items[size_t(idx)].first);
+                }
+            };
+
+            if (audioDropdown == AudioDropdown::Driver) {
+                std::vector<std::pair<string, string>> items;
+                for (const auto& drv : cachedAudioDrivers)
+                    items.emplace_back("audio:driver:" + drv, drv);
+                drawDropdownList(driverRect, items, "audio:driver:" + activeDriver);
+            } else if (audioDropdown == AudioDropdown::Device) {
+                std::vector<std::pair<string, string>> items;
+                if (!isAsio)
+                    items.emplace_back("audio:dev:", "System Default");
+                for (const auto& d : cachedAudioDevices)
+                    items.emplace_back("audio:dev:" + d.id, d.name);
+                if (items.empty())
+                    items.emplace_back("audio:dev:", "No ASIO drivers installed");
+                drawDropdownList(deviceRect, items, "audio:dev:" + audioSettings.deviceId);
+            } else if (audioDropdown == AudioDropdown::Buffer) {
+                std::vector<unsigned> sizes = st.supportedBufferSizes;
+                if (sizes.empty())
+                    sizes = {64u, 128u, 256u, 512u, 1024u};
+                std::vector<std::pair<string, string>> items;
+                for (unsigned bs : sizes)
+                    items.emplace_back("audio:buf:" + std::to_string(bs),
+                                       formatLatency(bs, activeSr));
+                drawDropdownList(bufRect, items, "audio:buf:" + std::to_string(activeBuf));
+            } else if (audioDropdown == AudioDropdown::Rate) {
+                std::vector<unsigned> rates = st.supportedSampleRates;
+                if (rates.empty())
+                    rates = {44100u, 48000u, 88200u, 96000u};
+                std::vector<std::pair<string, string>> items;
+                for (unsigned r : rates)
+                    items.emplace_back("audio:rate:" + std::to_string(r),
+                                       std::to_string(r) + " Hz");
+                drawDropdownList(rateRect, items, "audio:rate:" + std::to_string(activeSr));
+            }
         } else if (setup || confirm) {
             c.setColor(0x99040507);
             c.fill(0, 0, width(), height());
@@ -1756,12 +2096,68 @@ struct Desk : visage::ApplicationWindow {
         repaint(tracks);
         click(tracks.panel, A::Zoom, 1);
         check(tracks.zoom == 2, "Zoom timeline");
-        click(tracks.panel, A::Import);
-        repaint(tracks);
-        check(tracks.files, "Import browser opens");
-        click(tracks.panel, A::Cancel);
-        check(!tracks.files, "Import cancel");
-        repaint(tracks);
+        {
+            bool dialogCalled = false;
+            tracks.fileDialogFn = [&](void*) {
+                dialogCalled = true;
+                return std::vector<fs::path>{};
+            };
+            click(tracks.panel, A::Import);
+            tracks.fileDialogFn = nullptr;
+            check(dialogCalled, "Import invokes native OS file picker");
+            check(!receivesDragDropFiles() && tracks.receivesDragDropFiles(),
+                  "Explorer drag-and-drop accepted only in Tracks window");
+
+            tracks.dragFilesEnter({"C:/stems/guitar.wav", "C:/stems/keys.flac"});
+            tracks.dragFilesMove(560.f, 235.f, {"C:/stems/guitar.wav", "C:/stems/keys.flac"});
+            repaint(tracks);
+            check(tracks.fileDragActive && tracks.fileDragCount == 2,
+                  "Tracks shows Studio One drop guide while dragging files");
+            shot(tracks, "tracks-drop-preview");
+            tracks.dragFilesExit();
+            repaint(tracks);
+            check(!tracks.fileDragActive, "Tracks clears drop guide on drag exit");
+
+            // Drop a real WAV at a specific timeline coordinate and verify exact clip timestamp.
+            const fs::path dropWav = path / "drop-clip.wav";
+            {
+                std::ofstream out(dropWav, std::ios::binary);
+                const uint32_t sr = 48000, frames = 24000, dataBytes = frames * 2;
+                const uint32_t riffSize = 36 + dataBytes, fmtSize = 16, byteRate = sr * 2;
+                const uint16_t pcm = 1, ch = 1, align = 2, bps = 16;
+                out.write("RIFF", 4);
+                out.write(reinterpret_cast<const char*>(&riffSize), 4);
+                out.write("WAVEfmt ", 8);
+                out.write(reinterpret_cast<const char*>(&fmtSize), 4);
+                out.write(reinterpret_cast<const char*>(&pcm), 2);
+                out.write(reinterpret_cast<const char*>(&ch), 2);
+                out.write(reinterpret_cast<const char*>(&sr), 4);
+                out.write(reinterpret_cast<const char*>(&byteRate), 4);
+                out.write(reinterpret_cast<const char*>(&align), 2);
+                out.write(reinterpret_cast<const char*>(&bps), 2);
+                out.write("data", 4);
+                out.write(reinterpret_cast<const char*>(&dataBytes), 4);
+                std::vector<int16_t> samples(frames, 8000);
+                out.write(reinterpret_cast<const char*>(samples.data()),
+                          std::streamsize(samples.size() * sizeof(int16_t)));
+            }
+            const auto savedSession = s;
+            const double expectedSec = tracks.seconds(560.f);
+            tracks.dropFilesAt(560.f, 235.f, {dropWav.string()});
+            for (int w = 0; w < 200 && tracks.job.valid(); ++w) {
+                tracks.poll();
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            check(!tracks.job.valid() && !s.demo && s.tracks.size() == 1 &&
+                      s.tracks[0].clips.size() == 1 &&
+                      std::abs(s.tracks[0].clips[0].start - expectedSec) < 0.01,
+                  "Studio One drop places audio clip at exact timeline drop timestamp");
+            std::error_code ec;
+            fs::remove(dropWav, ec);
+            s = savedSession;
+            tracks.resetView();
+            repaint(tracks);
+        }
         click(tracks.panel, A::Fit);
         s.setLoop(0, s.duration());
         repaint(tracks);
@@ -2271,9 +2667,9 @@ struct Desk : visage::ApplicationWindow {
                       "Output popover opens Audio Settings modal");
                 shot(*this, "audio-settings");
                 auto clickModalBtn = [&](const string& id) {
-                    auto it = std::find_if(buttons.begin(), buttons.end(),
+                    auto it = std::find_if(buttons.rbegin(), buttons.rend(),
                                            [&](const auto& pair) { return pair.second == id; });
-                    if (it == buttons.end())
+                    if (it == buttons.rend())
                         throw std::runtime_error("Missing Audio Settings button " + id);
                     Mouse e;
                     e.button_id = visage::kMouseButtonLeft;
@@ -2282,16 +2678,30 @@ struct Desk : visage::ApplicationWindow {
                     mouseUp(e);
                     repaint(*this);
                 };
+                clickModalBtn("audio:open:buf");
+                check(audioDropdown == AudioDropdown::Buffer, "Buffer dropdown opens");
                 clickModalBtn("audio:buf:512");
-                check(audioSettings.bufferSize == 512, "Audio Settings changes buffer size");
+                check(audioSettings.bufferSize == 512 && audioDropdown == AudioDropdown::None,
+                      "Audio Settings changes buffer size via dropdown");
+                clickModalBtn("audio:open:rate");
+                check(audioDropdown == AudioDropdown::Rate, "Sample rate dropdown opens");
+                clickModalBtn("audio:rate:44100");
+                check(audioSettings.sampleRate == 44100 && shell.audioSampleRate == 44100,
+                      "Audio Settings changes sample rate via dropdown");
+                clickModalBtn("audio:open:rate");
+                clickModalBtn("audio:rate:48000");
+                clickModalBtn("audio:testtone");
+                check(audioEngine.testToneEnabled(), "Test Audio Play starts test tone");
                 clickModalBtn("audio:limiter");
                 check(!audioSettings.limiterEnabled && !shell.limiterEnabled,
                       "Audio Settings toggles Safety Limiter");
                 clickModalBtn("audio:limiter");
+                clickModalBtn("audio:open:buf");
                 clickModalBtn("audio:buf:256");
                 keyPress(visage::KeyEvent(Key::Escape, 0, true));
                 repaint(*this);
-                check(!showAudioSettings, "Escape closes Audio Settings modal");
+                check(!showAudioSettings && !audioEngine.testToneEnabled(),
+                      "Escape closes Audio Settings modal and stops Test Audio");
                 check(!audioEngine.status().running,
                       "Headless review never opens OS audio device");
                 shell.outPeakL = shell.outPeakR = 0.f;
@@ -2791,6 +3201,7 @@ struct Desk : visage::ApplicationWindow {
 } // namespace lab
 int main(int argc, char** argv) {
     using namespace lab;
+    platform::ComStaGuard comGuard;
     auto bin = fs::absolute(argv[0]).parent_path();
     try {
         auto data = bin / "studio";

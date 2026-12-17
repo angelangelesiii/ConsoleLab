@@ -6,7 +6,7 @@ The active build is defined by the root CMake project. The source, original Cycl
 
 | Component | Use and attribution | License |
 |---|---|---|
-| [Visage](https://github.com/VitalAudio/visage/tree/c4b9f297693f1241c12312f4d3121c1c4b4017c5) | Vital Audio, LLC. Pinned runtime with local sprite sizing, clipping and ordered batch support in `tools/sprite.patch` and `tools/order.patch`. | MIT |
+| [Visage](https://github.com/VitalAudio/visage/tree/c4b9f297693f1241c12312f4d3121c1c4b4017c5) | Vital Audio, LLC. Pinned runtime with local sprite sizing, clipping, ordered batch, and drag-drop coordinate support in `tools/sprite.patch`, `tools/order.patch`, and `tools/dragdrop.patch`. | MIT |
 | [JSON for Modern C++](https://github.com/nlohmann/json/tree/v3.12.0) | Niels Lohmann, v3.12.0. Configuration parser. | MIT |
 | [stb](https://github.com/nothings/stb) | Sean Barrett and contributors, shipped by Visage. Image decoding and atlas utilities. | MIT or public domain |
 | [FreeType](https://freetype.org/) | Font rasterization, 2.14.1. Portions of this software are copyright © The FreeType Project. All rights reserved. | FreeType License |
