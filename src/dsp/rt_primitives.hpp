@@ -147,7 +147,9 @@ class DenormalGuard {
         const uint64_t next = prevFpcr_ | (uint64_t{1} << 24);
         __asm__ __volatile__("msr fpcr, %0" : : "r"(next));
 #elif defined(_M_ARM64)
-        _controlfp_s(&prevFpcr_, _DN_FLUSH, _MCW_DN);
+        _controlfp_s(&prevFpcr_, 0, 0);
+        unsigned int updated = 0;
+        _controlfp_s(&updated, _DN_FLUSH, _MCW_DN);
 #endif
     }
 

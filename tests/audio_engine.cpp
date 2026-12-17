@@ -174,10 +174,14 @@ void check(bool ok, const char* msg) {
 
 void testAllocTrapSelfCheck() {
     ScopedNoAlloc guard;
-    std::vector<int> v;
-    v.reserve(16);
-    check(guard.allocations() > 0, "ScopedNoAlloc must catch heap allocation");
+    volatile std::size_t n = 16;
+    std::vector<int> v(n, 42);
+    volatile int* volatile ptr = v.data();
+    volatile int sink = ptr[0];
+    (void)sink;
+    const std::size_t allocs = guard.allocations();
     guard.disarm();
+    check(allocs > 0, "ScopedNoAlloc must catch heap allocation");
 }
 
 void testSpscQueue() {
