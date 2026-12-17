@@ -12,7 +12,7 @@ void BrickwallLimiter::prepare(double sampleRate, size_t /*maxBlockSize*/) {
     delayL_.assign(lookaheadSamples_, 0.0f);
     delayR_.assign(lookaheadSamples_, 0.0f);
     deque_.assign(lookaheadSamples_ + 2, PeakEntry{});
-    gainRing_.assign(lookaheadSamples_ + 1, 1.0);
+    gainRing_.assign(lookaheadSamples_, 1.0);
     releaseCoeff_ = std::exp(-1.0 / (sampleRate_ * 0.060));
     bypassStep_ = 1.0f / static_cast<float>(std::max<long long>(1, std::llround(sampleRate_ * 0.005)));
     reset();
@@ -105,8 +105,8 @@ bool BrickwallLimiter::process(float* left, float* right, size_t frames) noexcep
             envGain_ = reqGain + releaseCoeff_ * (envGain_ - reqGain);
         }
 
-        // Boxcar average over L+1 samples turns instantaneous lookahead attack into a smooth ramp
-        // that guarantees limitGain <= reqGain by the time the peak exits the delay line.
+        // Boxcar average over L samples turns instantaneous lookahead attack into a smooth ramp
+        // that reaches <= reqGain on the exact sample the delayed peak exits the delay line.
         gainRingSum_ -= gainRing_[gainRingPos_];
         gainRing_[gainRingPos_] = envGain_;
         gainRingSum_ += envGain_;
@@ -134,7 +134,7 @@ bool BrickwallLimiter::process(float* left, float* right, size_t frames) noexcep
             }
         }
 
-        if (effectiveGain < 0.98855) {
+        if (isEnabled && effectiveGain < 0.98855) {
             activelyLimiting = true;
         }
 

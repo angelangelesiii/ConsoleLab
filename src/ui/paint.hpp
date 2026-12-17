@@ -25,8 +25,35 @@ struct Paint {
     std::vector<unsigned char> font, marker, fallbackMarker;
     std::map<int, visage::Font> fonts, hand, fallbackHand;
     visage::Svg wordmark, fxBrand;
-    Values brightness;
+    std::vector<float> itemGlow, peakGlow;
+    std::array<std::array<float, 12>, 2> meterGlow{};
+    std::array<float, 2> listenGlow{};
+    size_t cachedItemCount = 0;
     double lastLight = -1;
+    struct Legend {
+        string str;
+        float x, y, w, size;
+        unsigned color;
+        bool alignLeft;
+    };
+    struct SpriteCmd {
+        string id;
+        float x, y, scale;
+        int frame;
+        unsigned tint;
+    };
+    struct ButtonMark {
+        float x, y;
+        bool polarity;
+    };
+    struct AuditionGlow {
+        float x, y;
+        bool xlr;
+    };
+    std::vector<ButtonMark> marksScratch;
+    std::vector<AuditionGlow> glowsScratch;
+    std::vector<Legend> lettersScratch;
+    std::vector<SpriteCmd> spritesScratch;
     std::map<string, string> names;
     string editing, draft;
     void load(const Kit&, bool force);

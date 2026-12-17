@@ -65,8 +65,8 @@ Get-Content build/perf/checks.txt
 ## Last verification and open work
 
 - **Windows x64 MSVC 2022 (`/W4`, 0 warnings):**
-  - `build-core` (`CONSOLE_UI=OFF`): **3/3 CTests PASS** (`desk`, `artwork`, `audio_engine`), including full `.clsession` round-trip, system-setting exclusion, relative/absolute media resolution, folder relink, `RecentSessions`, and clean default board checks.
-  - `build` (`CONSOLE_UI=ON`): **3/3 CTests PASS**, **`--workspace-shots` 193/193 PASS** (`~70.1 FPS` workspace with 11 cables, `~200.3 FPS` tracks; covers empty default startup, File menu & Open Recent flyout, Save/Open `.clsession`, dirty `*` & OS close-guard Unsaved Changes modal, Missing Audio Files relink/offline modal, and system-setting isolation), **`--verify` 39/39 PASS**, **`--capture` 31/31 bare hardware views clean**.
+  - `build-core` (`CONSOLE_UI=OFF`): **3/3 CTests PASS** (`desk`, `artwork`, `audio_engine`), including full `.clsession` round-trip, system-setting exclusion, relative/absolute media resolution, folder relink, `RecentSessions`, clean default board checks, and all audit regression tests.
+  - `build` (`CONSOLE_UI=ON`): **3/3 CTests PASS**, **`--workspace-shots` 202/202 PASS** (`~87.7 FPS` workspace with 11 cables, `~224.4 FPS` tracks; covers empty default startup, File menu & Open Recent flyout, Save/Open `.clsession`, dirty `*` & OS close-guard Unsaved Changes modal, Missing Audio Files relink/offline modal, system-setting isolation, scrollable ASIO/Hidden drawers, and Reset board sendUnity regression), **`--verify` 39/39 PASS** (`66.6 FPS` meter / `66.5 FPS` drag on default 22-in desk; `62.0 FPS` meter / `57.4 FPS` drag on 32-mono stress case), **`--capture` 31/31 bare hardware views clean**.
   - Unverified platforms: macOS and Linux (POSIX dialog & config shims implemented in `src/platform/posix/platform_posix.cpp`, pending CI/hardware build).
 - **Open / Future work (see [docs/ROADMAP.md](docs/ROADMAP.md) for the full 7-milestone roadmap):**
   - **M1 (Phase 2):** Portable project bundles (`Save Bundle / Collect Audio…`) and one-click `.zip` session export/import.

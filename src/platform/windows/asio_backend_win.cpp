@@ -133,7 +133,36 @@ std::vector<AsioRegistryEntry> queryAsioRegistry() {
     }
 
     RegCloseKey(root);
+    std::sort(entries.begin(), entries.end(), [](const AsioRegistryEntry& a,
+                                                 const AsioRegistryEntry& b) {
+        const size_t n = std::min(a.description.size(), b.description.size());
+        for (size_t i = 0; i < n; ++i) {
+            const int ca = std::tolower(static_cast<unsigned char>(a.description[i]));
+            const int cb = std::tolower(static_cast<unsigned char>(b.description[i]));
+            if (ca != cb) {
+                return ca < cb;
+            }
+        }
+        return a.description.size() < b.description.size();
+    });
     return entries;
+}
+
+bool isSupportedAsioSampleType(ASIOSampleType type) noexcept {
+    switch (type) {
+    case ASIOSTInt32LSB:
+    case ASIOSTInt24LSB:
+    case ASIOSTInt16LSB:
+    case ASIOSTFloat32LSB:
+    case ASIOSTFloat64LSB:
+    case ASIOSTInt32LSB24:
+    case ASIOSTInt32LSB20:
+    case ASIOSTInt32LSB18:
+    case ASIOSTInt32LSB16:
+        return true;
+    default:
+        return false;
+    }
 }
 
 std::string safeAsioString(const char* buf, size_t maxLen) {
@@ -205,8 +234,7 @@ void writeAsioChannelBuffer(ASIOSampleType type, const float* src, void* dst,
         break;
     }
     default:
-        // Zero-fill unsupported exotic/big-endian/DSD buffer formats safely.
-        std::memset(dst, 0, frames * sizeof(int32_t));
+        // Unsupported formats are rejected during start() before createBuffers().
         break;
     }
 }
@@ -242,10 +270,12 @@ bool isValidAsioBufferSize(long size, long minSz, long maxSz, long prefSz, long 
 } // namespace
 
 struct AsioBackend::Impl {
+    mutable std::mutex driverMutex;
     mutable std::mutex statusMutex;
     AudioStatus status;
 
     IASIO* driver = nullptr;
+    HWND ownerHwnd = nullptr;
     bool comOwned = false;
     bool buffersCreated = false;
     bool postOutput = false;
@@ -310,7 +340,11 @@ struct AsioBackend::Impl {
         return params;
     }
 
-    static void sampleRateDidChangeCb(ASIOSampleRate /*sRate*/) {}
+    static void sampleRateDidChangeCb(ASIOSampleRate /*sRate*/) {
+        if (auto* impl = activeImpl.load(std::memory_order_acquire)) {
+            impl->resetRequested.store(true, std::memory_order_release);
+        }
+    }
 
     static long asioMessageCb(long selector, long value, void* /*message*/, double* /*opt*/) {
         auto* impl = activeImpl.load(std::memory_order_acquire);
@@ -377,7 +411,35 @@ std::vector<AudioDeviceInfo> AsioBackend::enumerateOutputDevices() const {
 
 bool AsioBackend::start(const std::string& deviceId, unsigned sampleRate, unsigned bufferSize,
                         int outputPairIndex, AudioCallback callback) {
-    stop();
+    std::lock_guard<std::mutex> driverLock(impl_->driverMutex);
+    auto stopLocked = [&]() {
+        impl_->running.store(false, std::memory_order_release);
+        if (impl_->driver != nullptr) {
+            (void)impl_->driver->stop();
+            if (impl_->buffersCreated) {
+                (void)impl_->driver->disposeBuffers();
+                impl_->buffersCreated = false;
+            }
+        }
+        AsioBackend::Impl* self = impl_.get();
+        Impl::activeImpl.compare_exchange_strong(self, nullptr, std::memory_order_acq_rel);
+        if (impl_->driver != nullptr) {
+            impl_->driver->Release();
+            impl_->driver = nullptr;
+        }
+        if (impl_->comOwned) {
+            CoUninitialize();
+            impl_->comOwned = false;
+        }
+        impl_->activeBufferCount = 0;
+        impl_->postOutput = false;
+        impl_->callback = nullptr;
+        std::lock_guard<std::mutex> lock(impl_->statusMutex);
+        impl_->status.running = false;
+        impl_->status.driverName = "ASIO";
+        impl_->status.supportsControlPanel = true;
+    };
+    stopLocked();
 
     auto setError = [&](const std::string& msg) -> bool {
         std::lock_guard<std::mutex> lock(impl_->statusMutex);
@@ -388,231 +450,262 @@ bool AsioBackend::start(const std::string& deviceId, unsigned sampleRate, unsign
         return false;
     };
 
+    if (!callback) {
+        return setError("Audio callback must not be null");
+    }
+
     const auto entries = queryAsioRegistry();
     if (entries.empty()) {
         return setError("No ASIO drivers installed on this system");
     }
 
-    const AsioRegistryEntry* chosen = nullptr;
+    std::vector<const AsioRegistryEntry*> candidates;
     if (deviceId.empty()) {
-        chosen = &entries.front();
+        candidates.reserve(entries.size());
+        for (const auto& e : entries) {
+            candidates.push_back(&e);
+        }
     } else {
         for (const auto& e : entries) {
             if (equalsIgnoreCase(e.clsidStr, deviceId) ||
                 equalsIgnoreCase(e.description, deviceId)) {
-                chosen = &e;
+                candidates.push_back(&e);
                 break;
             }
         }
     }
-    if (chosen == nullptr) {
+    if (candidates.empty()) {
         return setError("ASIO driver not found: " + deviceId);
     }
 
-    const HRESULT comHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    impl_->comOwned = (comHr == S_OK || comHr == S_FALSE);
+    std::string lastError;
+    for (const AsioRegistryEntry* chosen : candidates) {
+        const HRESULT comHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        impl_->comOwned = (comHr == S_OK || comHr == S_FALSE);
 
-    IASIO* drv = nullptr;
-    const HRESULT createHr = CoCreateInstance(chosen->clsid, nullptr, CLSCTX_INPROC_SERVER,
-                                              chosen->clsid, reinterpret_cast<void**>(&drv));
-    if (FAILED(createHr) || drv == nullptr) {
-        if (impl_->comOwned) {
-            CoUninitialize();
-            impl_->comOwned = false;
+        IASIO* drv = nullptr;
+        const HRESULT createHr = CoCreateInstance(chosen->clsid, nullptr, CLSCTX_INPROC_SERVER,
+                                                  chosen->clsid, reinterpret_cast<void**>(&drv));
+        if (FAILED(createHr) || drv == nullptr) {
+            if (impl_->comOwned) {
+                CoUninitialize();
+                impl_->comOwned = false;
+            }
+            lastError = "Failed to create ASIO driver instance (" + chosen->description + ")";
+            continue;
         }
-        return setError("Failed to create ASIO driver instance (" + chosen->description + ")");
-    }
-    impl_->driver = drv;
+        impl_->driver = drv;
 
-    auto abortInit = [&](const std::string& msg) -> bool {
-        stop();
-        return setError(msg);
-    };
+        auto failCandidate = [&](const std::string& msg) {
+            lastError = msg;
+            stopLocked();
+        };
 
-    if (drv->init(GetDesktopWindow()) != ASIOTrue) {
-        char errBuf[128]{};
-        drv->getErrorMessage(errBuf);
-        const std::string drvMsg = safeAsioString(errBuf, sizeof(errBuf));
-        return abortInit(drvMsg.empty() ? ("ASIO init failed for " + chosen->description) : drvMsg);
-    }
-
-    long numIn = 0;
-    long numOut = 0;
-    if (drv->getChannels(&numIn, &numOut) != ASE_OK || numOut <= 0) {
-        return abortInit("ASIO driver reported no output channels");
-    }
-
-    std::vector<std::string> outNames;
-    outNames.reserve(static_cast<size_t>(numOut));
-    for (long c = 0; c < numOut; ++c) {
-        ASIOChannelInfo ci{};
-        ci.channel = c;
-        ci.isInput = ASIOFalse;
-        if (drv->getChannelInfo(&ci) == ASE_OK) {
-            outNames.push_back(safeAsioString(ci.name, sizeof(ci.name)));
-        } else {
-            outNames.push_back("Out " + std::to_string(c + 1));
+        HWND sysHandle = impl_->ownerHwnd != nullptr ? impl_->ownerHwnd : GetDesktopWindow();
+        if (drv->init(sysHandle) != ASIOTrue) {
+            char errBuf[128]{};
+            drv->getErrorMessage(errBuf);
+            const std::string drvMsg = safeAsioString(errBuf, sizeof(errBuf));
+            failCandidate(drvMsg.empty() ? ("ASIO init failed for " + chosen->description) : drvMsg);
+            continue;
         }
-    }
-    const auto outputPairs = buildStereoChannelPairs(outNames);
 
-    std::vector<InputChannelInfo> inputChannels;
-    if (numIn > 0) {
-        inputChannels.reserve(static_cast<size_t>(numIn));
-        for (long c = 0; c < numIn; ++c) {
+        long numIn = 0;
+        long numOut = 0;
+        if (drv->getChannels(&numIn, &numOut) != ASE_OK || numOut <= 0) {
+            failCandidate("ASIO driver reported no output channels (" + chosen->description + ")");
+            continue;
+        }
+
+        std::vector<std::string> outNames;
+        outNames.reserve(static_cast<size_t>(numOut));
+        for (long c = 0; c < numOut; ++c) {
             ASIOChannelInfo ci{};
             ci.channel = c;
-            ci.isInput = ASIOTrue;
-            InputChannelInfo info;
-            info.index = static_cast<int>(c);
+            ci.isInput = ASIOFalse;
             if (drv->getChannelInfo(&ci) == ASE_OK) {
-                info.name = safeAsioString(ci.name, sizeof(ci.name));
+                outNames.push_back(safeAsioString(ci.name, sizeof(ci.name)));
+            } else {
+                outNames.push_back("Out " + std::to_string(c + 1));
             }
-            if (info.name.empty()) {
-                info.name = "In " + std::to_string(c + 1);
-            }
-            inputChannels.push_back(std::move(info));
         }
-    }
+        const auto outputPairs = buildStereoChannelPairs(outNames);
 
-    long minSz = 64;
-    long maxSz = 2048;
-    long prefSz = 256;
-    long gran = -1;
-    if (drv->getBufferSize(&minSz, &maxSz, &prefSz, &gran) != ASE_OK || prefSz <= 0) {
-        return abortInit("Failed to query ASIO buffer sizes");
-    }
-
-    std::vector<unsigned> supportedBufs;
-    for (long cand : {64L, 128L, 256L, 512L, 1024L, 2048L}) {
-        if (isValidAsioBufferSize(cand, minSz, maxSz, prefSz, gran)) {
-            supportedBufs.push_back(static_cast<unsigned>(cand));
-        }
-    }
-    if (std::find(supportedBufs.begin(), supportedBufs.end(), static_cast<unsigned>(prefSz)) ==
-        supportedBufs.end()) {
-        supportedBufs.push_back(static_cast<unsigned>(prefSz));
-    }
-    std::sort(supportedBufs.begin(), supportedBufs.end());
-
-    long chosenBuf = prefSz;
-    if (bufferSize > 0) {
-        const long req = static_cast<long>(bufferSize);
-        if (isValidAsioBufferSize(req, minSz, maxSz, prefSz, gran)) {
-            chosenBuf = req;
-        } else if (!supportedBufs.empty()) {
-            unsigned best = supportedBufs.front();
-            long bestDiff = std::abs(static_cast<long>(best) - req);
-            for (unsigned cand : supportedBufs) {
-                const long diff = std::abs(static_cast<long>(cand) - req);
-                if (diff < bestDiff) {
-                    bestDiff = diff;
-                    best = cand;
+        std::vector<InputChannelInfo> inputChannels;
+        if (numIn > 0) {
+            inputChannels.reserve(static_cast<size_t>(numIn));
+            for (long c = 0; c < numIn; ++c) {
+                ASIOChannelInfo ci{};
+                ci.channel = c;
+                ci.isInput = ASIOTrue;
+                InputChannelInfo info;
+                info.index = static_cast<int>(c);
+                if (drv->getChannelInfo(&ci) == ASE_OK) {
+                    info.name = safeAsioString(ci.name, sizeof(ci.name));
                 }
+                if (info.name.empty()) {
+                    info.name = "In " + std::to_string(c + 1);
+                }
+                inputChannels.push_back(std::move(info));
             }
-            chosenBuf = static_cast<long>(best);
         }
-    }
 
-    std::vector<unsigned> supportedRates;
-    for (unsigned r : {44100u, 48000u, 88200u, 96000u}) {
-        if (drv->canSampleRate(static_cast<ASIOSampleRate>(r)) == ASE_OK) {
-            supportedRates.push_back(r);
+        long minSz = 64;
+        long maxSz = 2048;
+        long prefSz = 256;
+        long gran = -1;
+        if (drv->getBufferSize(&minSz, &maxSz, &prefSz, &gran) != ASE_OK || prefSz <= 0) {
+            failCandidate("Failed to query ASIO buffer sizes (" + chosen->description + ")");
+            continue;
         }
-    }
-    if (sampleRate > 0 && drv->canSampleRate(static_cast<ASIOSampleRate>(sampleRate)) == ASE_OK) {
-        (void)drv->setSampleRate(static_cast<ASIOSampleRate>(sampleRate));
-    }
-    ASIOSampleRate actualRateD = 0.0;
-    if (drv->getSampleRate(&actualRateD) != ASE_OK || actualRateD <= 0.0) {
-        actualRateD = (sampleRate > 0) ? static_cast<ASIOSampleRate>(sampleRate) : 48000.0;
-    }
-    const unsigned actualRate = static_cast<unsigned>(std::llround(actualRateD));
-    if (supportedRates.empty()) {
-        supportedRates.push_back(actualRate);
-    }
 
-    const int maxPair = std::max(0, static_cast<int>(outputPairs.size()) - 1);
-    const int clampedPair = std::clamp(outputPairIndex, 0, maxPair);
-    const long chL = static_cast<long>(clampedPair) * 2;
-    const bool hasStereo = (chL + 1 < numOut);
-
-    impl_->activeBufferCount = hasStereo ? 2 : 1;
-    impl_->bufferInfos[0] = {};
-    impl_->bufferInfos[0].isInput = ASIOFalse;
-    impl_->bufferInfos[0].channelNum = chL;
-    if (hasStereo) {
-        impl_->bufferInfos[1] = {};
-        impl_->bufferInfos[1].isInput = ASIOFalse;
-        impl_->bufferInfos[1].channelNum = chL + 1;
-    }
-
-    for (long i = 0; i < impl_->activeBufferCount; ++i) {
-        ASIOChannelInfo ci{};
-        ci.channel = impl_->bufferInfos[static_cast<size_t>(i)].channelNum;
-        ci.isInput = ASIOFalse;
-        if (drv->getChannelInfo(&ci) == ASE_OK) {
-            impl_->channelTypes[static_cast<size_t>(i)] = ci.type;
-        } else {
-            impl_->channelTypes[static_cast<size_t>(i)] = ASIOSTInt32LSB;
+        std::vector<unsigned> supportedBufs;
+        for (long cand : {64L, 128L, 256L, 512L, 1024L, 2048L}) {
+            if (isValidAsioBufferSize(cand, minSz, maxSz, prefSz, gran)) {
+                supportedBufs.push_back(static_cast<unsigned>(cand));
+            }
         }
+        if (std::find(supportedBufs.begin(), supportedBufs.end(), static_cast<unsigned>(prefSz)) ==
+            supportedBufs.end()) {
+            supportedBufs.push_back(static_cast<unsigned>(prefSz));
+        }
+        std::sort(supportedBufs.begin(), supportedBufs.end());
+
+        long chosenBuf = prefSz;
+        if (bufferSize > 0) {
+            const long req = static_cast<long>(bufferSize);
+            if (isValidAsioBufferSize(req, minSz, maxSz, prefSz, gran)) {
+                chosenBuf = req;
+            } else if (!supportedBufs.empty()) {
+                unsigned best = supportedBufs.front();
+                long bestDiff = std::abs(static_cast<long>(best) - req);
+                for (unsigned cand : supportedBufs) {
+                    const long diff = std::abs(static_cast<long>(cand) - req);
+                    if (diff < bestDiff) {
+                        bestDiff = diff;
+                        best = cand;
+                    }
+                }
+                chosenBuf = static_cast<long>(best);
+            }
+        }
+
+        std::vector<unsigned> supportedRates;
+        for (unsigned r : {44100u, 48000u, 88200u, 96000u}) {
+            if (drv->canSampleRate(static_cast<ASIOSampleRate>(r)) == ASE_OK) {
+                supportedRates.push_back(r);
+            }
+        }
+        if (sampleRate > 0 &&
+            drv->canSampleRate(static_cast<ASIOSampleRate>(sampleRate)) == ASE_OK) {
+            (void)drv->setSampleRate(static_cast<ASIOSampleRate>(sampleRate));
+        }
+        ASIOSampleRate actualRateD = 0.0;
+        if (drv->getSampleRate(&actualRateD) != ASE_OK || actualRateD <= 0.0) {
+            actualRateD = (sampleRate > 0) ? static_cast<ASIOSampleRate>(sampleRate) : 48000.0;
+        }
+        const unsigned actualRate = static_cast<unsigned>(std::llround(actualRateD));
+        if (supportedRates.empty()) {
+            supportedRates.push_back(actualRate);
+        }
+
+        const int maxPair = std::max(0, static_cast<int>(outputPairs.size()) - 1);
+        const int clampedPair = std::clamp(outputPairIndex, 0, maxPair);
+        const long chL = static_cast<long>(clampedPair) * 2;
+        const bool hasStereo = (chL + 1 < numOut);
+
+        impl_->activeBufferCount = hasStereo ? 2 : 1;
+        impl_->bufferInfos[0] = {};
+        impl_->bufferInfos[0].isInput = ASIOFalse;
+        impl_->bufferInfos[0].channelNum = chL;
+        if (hasStereo) {
+            impl_->bufferInfos[1] = {};
+            impl_->bufferInfos[1].isInput = ASIOFalse;
+            impl_->bufferInfos[1].channelNum = chL + 1;
+        }
+
+        bool formatSupported = true;
+        for (long i = 0; i < impl_->activeBufferCount; ++i) {
+            ASIOChannelInfo ci{};
+            ci.channel = impl_->bufferInfos[static_cast<size_t>(i)].channelNum;
+            ci.isInput = ASIOFalse;
+            if (drv->getChannelInfo(&ci) == ASE_OK) {
+                if (!isSupportedAsioSampleType(ci.type)) {
+                    formatSupported = false;
+                    break;
+                }
+                impl_->channelTypes[static_cast<size_t>(i)] = ci.type;
+            } else {
+                impl_->channelTypes[static_cast<size_t>(i)] = ASIOSTInt32LSB;
+            }
+        }
+        if (!formatSupported) {
+            failCandidate("Unsupported ASIO sample format (" + chosen->description + ")");
+            continue;
+        }
+
+        impl_->bufferSize = static_cast<size_t>(chosenBuf);
+        impl_->scratchL.assign(impl_->bufferSize, 0.0f);
+        impl_->scratchR.assign(impl_->bufferSize, 0.0f);
+        impl_->callback = callback;
+        impl_->xruns.store(0, std::memory_order_relaxed);
+        impl_->resetRequested.store(false, std::memory_order_relaxed);
+
+        impl_->callbacks.bufferSwitch = &Impl::bufferSwitchCb;
+        impl_->callbacks.sampleRateDidChange = &Impl::sampleRateDidChangeCb;
+        impl_->callbacks.asioMessage = &Impl::asioMessageCb;
+        impl_->callbacks.bufferSwitchTimeInfo = &Impl::bufferSwitchTimeInfoCb;
+
+        AsioBackend::Impl* expectedNull = nullptr;
+        if (!Impl::activeImpl.compare_exchange_strong(expectedNull, impl_.get(),
+                                                      std::memory_order_acq_rel)) {
+            failCandidate("Another ASIO stream is already active");
+            break;
+        }
+
+        if (drv->createBuffers(impl_->bufferInfos.data(), impl_->activeBufferCount, chosenBuf,
+                               &impl_->callbacks) != ASE_OK) {
+            failCandidate("Failed to create ASIO audio buffers (" + chosen->description + ")");
+            continue;
+        }
+        impl_->buffersCreated = true;
+        impl_->postOutput = (drv->outputReady() == ASE_OK);
+
+        impl_->running.store(true, std::memory_order_release);
+        if (drv->start() != ASE_OK) {
+            impl_->running.store(false, std::memory_order_release);
+            failCandidate("Failed to start ASIO audio stream (" + chosen->description + ")");
+            continue;
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(impl_->statusMutex);
+            impl_->status.running = true;
+            impl_->status.driverName = "ASIO";
+            impl_->status.deviceId = chosen->clsidStr;
+            impl_->status.deviceName = chosen->description;
+            impl_->status.sampleRate = actualRate;
+            impl_->status.bufferSize = static_cast<unsigned>(chosenBuf);
+            impl_->status.outputPairIndex = clampedPair;
+            impl_->status.supportsControlPanel = true;
+            impl_->status.outputPairs = outputPairs;
+            impl_->status.inputChannels = std::move(inputChannels);
+            impl_->status.supportedSampleRates = std::move(supportedRates);
+            impl_->status.supportedBufferSizes = std::move(supportedBufs);
+            impl_->status.xrunCount = 0;
+            impl_->status.error.clear();
+        }
+        return true;
     }
 
-    impl_->bufferSize = static_cast<size_t>(chosenBuf);
-    impl_->scratchL.assign(impl_->bufferSize, 0.0f);
-    impl_->scratchR.assign(impl_->bufferSize, 0.0f);
-    impl_->callback = std::move(callback);
-    impl_->xruns.store(0, std::memory_order_relaxed);
-    impl_->resetRequested.store(false, std::memory_order_relaxed);
-
-    impl_->callbacks.bufferSwitch = &Impl::bufferSwitchCb;
-    impl_->callbacks.sampleRateDidChange = &Impl::sampleRateDidChangeCb;
-    impl_->callbacks.asioMessage = &Impl::asioMessageCb;
-    impl_->callbacks.bufferSwitchTimeInfo = &Impl::bufferSwitchTimeInfoCb;
-
-    AsioBackend::Impl* expectedNull = nullptr;
-    if (!Impl::activeImpl.compare_exchange_strong(expectedNull, impl_.get(),
-                                                  std::memory_order_acq_rel)) {
-        return abortInit("Another ASIO stream is already active");
-    }
-
-    if (drv->createBuffers(impl_->bufferInfos.data(), impl_->activeBufferCount, chosenBuf,
-                           &impl_->callbacks) != ASE_OK) {
-        return abortInit("Failed to create ASIO audio buffers");
-    }
-    impl_->buffersCreated = true;
-    impl_->postOutput = (drv->outputReady() == ASE_OK);
-
-    impl_->running.store(true, std::memory_order_release);
-    if (drv->start() != ASE_OK) {
-        impl_->running.store(false, std::memory_order_release);
-        return abortInit("Failed to start ASIO audio stream");
-    }
-
-    {
-        std::lock_guard<std::mutex> lock(impl_->statusMutex);
-        impl_->status.running = true;
-        impl_->status.driverName = "ASIO";
-        impl_->status.deviceId = chosen->clsidStr;
-        impl_->status.deviceName = chosen->description;
-        impl_->status.sampleRate = actualRate;
-        impl_->status.bufferSize = static_cast<unsigned>(chosenBuf);
-        impl_->status.outputPairIndex = clampedPair;
-        impl_->status.supportsControlPanel = true;
-        impl_->status.outputPairs = outputPairs;
-        impl_->status.inputChannels = std::move(inputChannels);
-        impl_->status.supportedSampleRates = std::move(supportedRates);
-        impl_->status.supportedBufferSizes = std::move(supportedBufs);
-        impl_->status.xrunCount = 0;
-        impl_->status.error.clear();
-    }
-    return true;
+    return setError(lastError.empty() ? "No working ASIO device available" : lastError);
 }
 
 void AsioBackend::stop() {
     if (!impl_) {
         return;
     }
+    std::lock_guard<std::mutex> driverLock(impl_->driverMutex);
     impl_->running.store(false, std::memory_order_release);
 
     if (impl_->driver != nullptr) {
@@ -658,10 +751,20 @@ void AsioBackend::resetXruns() {
 }
 
 bool AsioBackend::openControlPanel(void* /*parentHwnd*/) {
+    std::lock_guard<std::mutex> driverLock(impl_->driverMutex);
     if (impl_->driver == nullptr) {
         return false;
     }
     return impl_->driver->controlPanel() == ASE_OK;
+}
+
+bool AsioBackend::consumeResetRequest() {
+    return impl_->resetRequested.exchange(false, std::memory_order_acq_rel);
+}
+
+void AsioBackend::setOwnerWindow(void* hwnd) {
+    std::lock_guard<std::mutex> driverLock(impl_->driverMutex);
+    impl_->ownerHwnd = static_cast<HWND>(hwnd);
 }
 
 } // namespace lab::audio

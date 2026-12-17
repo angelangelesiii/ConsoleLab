@@ -177,9 +177,9 @@ struct Draw {
         fill({x - 1, y - 8, 2, 16}, 0xff151515);
     }
     void shadow(Rect r) {
-        for (int i = 14; i >= 1; --i) {
-            float d = float(i);
-            fill({r.x - d, r.y - d + 5, r.w + 2 * d, r.h + 2 * d}, 0x0c000000, 8 + d);
+        for (int i = 4; i >= 1; --i) {
+            float d = float(i) * 3.5f;
+            fill({r.x - d, r.y - d + 5, r.w + 2 * d, r.h + 2 * d}, 0x16000000, 8 + d);
         }
     }
     void counter(Rect r, double time, float size) {
@@ -428,11 +428,11 @@ struct Draw {
                 }
                 next = 289.f;
             }
-            if (timeAvail >= 396.f) {
+            if (timeAvail >= 402.f) {
                 divider(next);
-                label("TOTAL", {x + next, y - 22, 110, 18}, 12, dim);
-                counter({x + next, y - 4, 110, 24}, s.duration(), 8);
-                next += 110.f;
+                label("TOTAL", {x + next, y - 22, 112, 18}, 12, dim);
+                counter({x + next, y - 4, 112, 24}, s.duration(), 7.4f);
+                next += 112.f;
             }
             divider(next);
             Rect meterArea{x + next + 4.f, glass.y + 1.f, r.w - next - 7.f, glass.h - 2.f};
@@ -454,7 +454,7 @@ struct Draw {
         if ((!status && r.w >= 400) || r.w >= 580) {
             divider(next);
             label("TOTAL", {x + next, y - 22, 110, 18}, 12, dim);
-            counter({x + next, y - 4, 110, 24}, s.duration(), 8);
+            counter({x + next, y - 4, 110, 24}, s.duration(), 7.4f);
             next += 110;
         }
         if (!status)
@@ -1617,46 +1617,65 @@ void Tracks::draw(Canvas& c) {
     if (fileDragActive) {
         const double dropSec = fileDragX >= header ? std::max(0.0, seconds(fileDragX)) : 0.0;
         const float dropPx = std::clamp(pixel(dropSec), header, header + laneWidth);
-        const int targetLane = laneAtY(fileDragY);
-        c.saveState();
-        c.trimClampBounds(header, lanes, laneWidth, viewHeight);
-        if (targetLane >= 0) {
-            const float ly = lanes + float(targetLane) * laneHeight - scroll;
-            d.fill({header, ly, laneWidth, laneHeight}, 0x223cbfff);
-            const float ghostW = std::clamp(laneWidth * 0.16f, 76.f, 180.f);
-            Rect ghost{dropPx, ly + 4.f, std::min(ghostW, header + laneWidth - dropPx),
-                       laneHeight - 8.f};
-            if (ghost.w > 4.f) {
-                d.fill(ghost, 0x4233baff, 3.f);
-                d.border(ghost, 0xff62dcff, 3.f);
-            }
-        } else {
-            const float ghostH = std::clamp(laneHeight - 8.f, 34.f, 64.f);
-            const float rawY = lanes + float(count) * laneHeight - scroll + 4.f;
-            const float ghostY = std::clamp(rawY, lanes + 4.f, std::max(lanes + 4.f, bottom - ghostH - 4.f));
-            const float ghostW = std::clamp(laneWidth * 0.16f, 76.f, 180.f);
-            Rect ghost{dropPx, ghostY, std::min(ghostW, header + laneWidth - dropPx), ghostH};
-            if (ghost.w > 4.f) {
-                d.fill(ghost, 0x3833baff, 3.f);
-                d.border(ghost, 0xff62dcff, 3.f);
+        const int rawLane = laneAtY(fileDragY);
+        bool canPlaceOnLane = false;
+        if (fileDragSupported == 1 && rawLane >= 0 && size_t(rawLane) < s.tracks.size()) {
+            canPlaceOnLane = true;
+            for (const auto& cl : s.tracks[size_t(rawLane)].clips) {
+                if (dropSec >= cl.start - 1e-4 && dropSec < cl.start + cl.length - 1e-4) {
+                    canPlaceOnLane = false;
+                    break;
+                }
             }
         }
-        c.restoreState();
-        d.fill({dropPx - 1.f, rulerY, 2.f, bottom - rulerY}, 0xff54d6ff);
-        c.setColor(0xff54d6ff);
-        c.triangle(dropPx - 5.f, rulerY, dropPx + 5.f, rulerY, dropPx, rulerY + 8.f);
-        char tsBuf[48];
-        const auto ms = milliseconds(dropSec);
-        const int sec = int(ms / 1000);
-        std::snprintf(tsBuf, sizeof(tsBuf), "%02d:%02d.%03d · Drop %d %s", sec / 60, sec % 60,
-                      int(ms % 1000), std::max(1, fileDragCount),
-                      fileDragCount == 1 ? "file" : "files");
-        const float badgeW = 166.f;
+        const int targetLane = canPlaceOnLane ? rawLane : -1;
+        if (fileDragSupported > 0) {
+            c.saveState();
+            c.trimClampBounds(header, lanes, laneWidth, viewHeight);
+            if (targetLane >= 0) {
+                const float ly = lanes + float(targetLane) * laneHeight - scroll;
+                d.fill({header, ly, laneWidth, laneHeight}, 0x223cbfff);
+                const float ghostW = std::clamp(laneWidth * 0.16f, 76.f, 180.f);
+                Rect ghost{dropPx, ly + 4.f, std::min(ghostW, header + laneWidth - dropPx),
+                           laneHeight - 8.f};
+                if (ghost.w > 4.f) {
+                    d.fill(ghost, 0x4233baff, 3.f);
+                    d.border(ghost, 0xff62dcff, 3.f);
+                }
+            } else {
+                const float ghostH = std::clamp(laneHeight - 8.f, 34.f, 64.f);
+                const float rawY = lanes + float(count) * laneHeight - scroll + 4.f;
+                const float ghostY =
+                    std::clamp(rawY, lanes + 4.f, std::max(lanes + 4.f, bottom - ghostH - 4.f));
+                const float ghostW = std::clamp(laneWidth * 0.16f, 76.f, 180.f);
+                Rect ghost{dropPx, ghostY, std::min(ghostW, header + laneWidth - dropPx), ghostH};
+                if (ghost.w > 4.f) {
+                    d.fill(ghost, 0x3833baff, 3.f);
+                    d.border(ghost, 0xff62dcff, 3.f);
+                }
+            }
+            c.restoreState();
+            d.fill({dropPx - 1.f, rulerY, 2.f, bottom - rulerY}, 0xff54d6ff);
+            c.setColor(0xff54d6ff);
+            c.triangle(dropPx - 5.f, rulerY, dropPx + 5.f, rulerY, dropPx, rulerY + 8.f);
+        }
+        char tsBuf[64];
+        if (fileDragSupported <= 0) {
+            std::snprintf(tsBuf, sizeof(tsBuf), "Unsupported audio format");
+        } else {
+            const auto ms = milliseconds(dropSec);
+            const int sec = int(ms / 1000);
+            std::snprintf(tsBuf, sizeof(tsBuf), "%02d:%02d.%03d · Drop %d %s", sec / 60, sec % 60,
+                          int(ms % 1000), fileDragSupported,
+                          fileDragSupported == 1 ? "file" : "files");
+        }
+        const float badgeW = 176.f;
         const float bx = std::clamp(dropPx + 8.f, header + 6.f, std::max(header + 6.f, w - badgeW - 14.f));
         const float by = lanes + 8.f;
-        d.fill({bx, by, badgeW, 24.f}, 0xe614212e, 4.f);
-        d.border({bx, by, badgeW, 24.f}, 0xff54d6ff, 4.f);
-        d.label(tsBuf, {bx + 4.f, by, badgeW - 8.f, 24.f}, 12.f, 0xffe6f7ff);
+        const bool ok = fileDragSupported > 0;
+        d.fill({bx, by, badgeW, 24.f}, ok ? 0xe614212e : 0xe62e1818, 4.f);
+        d.border({bx, by, badgeW, 24.f}, ok ? 0xff54d6ff : 0xffff7a6b, 4.f);
+        d.label(tsBuf, {bx + 4.f, by, badgeW - 8.f, 24.f}, 12.f, ok ? 0xffe6f7ff : 0xffffc8c0);
     }
     d.plate({0, bottom, w, 30});
     d.label("Drop WAV / FLAC / MP3 files here", {14, bottom, header - 22, 29}, 13, t.soft, true);
@@ -1689,8 +1708,10 @@ void Tracks::draw(Canvas& c) {
     } else if (popup.action == A::WaveZoom) {
         panel.zones.clear();
         const float pw = 66.f, ph = 198.f;
-        const float px = std::clamp(popup.box.x + popup.box.w * .5f - pw * .5f, 6.f, w - pw - 6.f);
-        const float py = std::clamp(popup.box.y + popup.box.h + 4.f, 40.f, h - ph - 8.f);
+        const float px = std::clamp(popup.box.x + popup.box.w * .5f - pw * .5f, 6.f,
+                                    std::max(6.f, w - pw - 6.f));
+        const float py = std::clamp(popup.box.y + popup.box.h + 4.f, 40.f,
+                                    std::max(40.f, h - ph - 8.f));
         waveZoomPopupRect = {px, py, pw, ph};
         d.shadow(waveZoomPopupRect);
         d.fill(waveZoomPopupRect, graphite, 7);
@@ -1943,9 +1964,14 @@ void Tracks::mouseDown(const Mouse& e) {
                 sourceOverlay = SourceOverlay::Properties;
                 shell.notifySessionChanged();
             } else if (ctrl.field == Stage::Field::ColorChoice) {
+                const unsigned col = unsigned(ctrl.value) % trackColors;
                 for (SourceId sid : sourceTargets) {
-                    if (!sid.live())
-                        s.setTrackColor(sid.track, unsigned(ctrl.value));
+                    if (!sid.live()) {
+                        s.setTrackColor(sid.track, col);
+                        for (auto& [k, src] : registry.sources)
+                            if (k.track == sid.track)
+                                src.color = col;
+                    }
                 }
                 shell.notifySessionChanged();
             } else if (ctrl.field == Stage::Field::Level) {
@@ -2047,6 +2073,7 @@ void Tracks::mouseDown(const Mouse& e) {
             break;
         case A::MacroSelectAll:
             selectedTracks.clear();
+            selectedClipTrack = selectedClipIdx = -1;
             for (int k = 0; k < int(s.tracks.size()); ++k)
                 selectedTracks.insert(k);
             if (!s.tracks.empty())
@@ -2107,6 +2134,7 @@ void Tracks::mouseDown(const Mouse& e) {
         hit.action = A::Range;
     active = panel.held = hit;
     if (popup.action != A::None) {
+        bool keepOpen = false;
         if (hit.action == A::Assign) {
             if (popup.action == A::Ruler)
                 s.bars = i == 0;
@@ -2115,9 +2143,12 @@ void Tracks::mouseDown(const Mouse& e) {
             if (popup.action == A::Tempo) {
                 constexpr int rates[]{60, 72, 80, 90, 96, 100, 110, 120, 128, 140, 160};
                 s.bpm = i < 2 ? std::clamp(s.bpm + 2 * i - 1, 30, 300) : rates[i - 2];
+                keepOpen = i < 2;
             }
         }
-        popup = active = {};
+        if (!keepOpen)
+            popup = {};
+        active = {};
         redraw();
         return;
     }
@@ -2253,6 +2284,7 @@ void Tracks::mouseDown(const Mouse& e) {
             double bracePrev = s.cursor;
             shell.transport(A::Loop);
             shell.notifyTransportChanged(s.cursor != bracePrev);
+            active = {};
         }
         break;
     case A::Zoom:
@@ -2419,6 +2451,7 @@ void Tracks::mouseUp(const Mouse& e) {
         if (shell.session.moveTrack(size_t(reorderFrom), size_t(to))) {
             selected = selectionAnchor = to;
             selectedTracks = {to};
+            selectedClipTrack = selectedClipIdx = -1;
             shell.notifySessionChanged();
         }
     }
@@ -2500,6 +2533,7 @@ bool Tracks::keyPress(const visage::KeyEvent& e) {
         return true;
     if (k == Key::A && e.isMainModifier()) {
         selectedTracks.clear();
+        selectedClipTrack = selectedClipIdx = -1;
         for (int idx = 0; idx < int(shell.session.tracks.size()); ++idx)
             selectedTracks.insert(idx);
         if (!shell.session.tracks.empty())
@@ -2558,9 +2592,16 @@ bool Tracks::keyPress(const visage::KeyEvent& e) {
     redraw();
     return true;
 }
+void Tracks::cancelImport() {
+    ++importGen;
+    status.clear();
+}
 void Tracks::importFromDialog(void* ownerWindow) {
-    if (job.valid())
+    if (job.valid()) {
+        status = "Import in progress…";
+        redraw();
         return;
+    }
     void* owner = ownerWindow ? ownerWindow : (window() ? window()->nativeHandle() : nullptr);
     auto picked = fileDialogFn ? fileDialogFn(owner) : platform::openAudioFilesDialog(owner);
     if (!picked.empty()) {
@@ -2570,6 +2611,10 @@ void Tracks::importFromDialog(void* ownerWindow) {
 void Tracks::dragFilesEnter(const std::vector<string>& paths) {
     fileDragActive = !paths.empty();
     fileDragCount = int(paths.size());
+    fileDragSupported = 0;
+    for (const auto& p : paths)
+        if (audio::isSupportedAudioExtension(fs::path(std::u8string(p.begin(), p.end()))))
+            ++fileDragSupported;
     redraw();
 }
 void Tracks::dragFilesMove(float x, float y, const std::vector<string>& paths) {
@@ -2577,11 +2622,16 @@ void Tracks::dragFilesMove(float x, float y, const std::vector<string>& paths) {
     fileDragX = x;
     fileDragY = y;
     fileDragCount = int(paths.size());
+    fileDragSupported = 0;
+    for (const auto& p : paths)
+        if (audio::isSupportedAudioExtension(fs::path(std::u8string(p.begin(), p.end()))))
+            ++fileDragSupported;
     redraw();
 }
 void Tracks::dragFilesExit() {
     fileDragActive = false;
     fileDragCount = 0;
+    fileDragSupported = 0;
     redraw();
 }
 void Tracks::dropFiles(const std::vector<string>& paths) {
@@ -2590,10 +2640,25 @@ void Tracks::dropFiles(const std::vector<string>& paths) {
 void Tracks::dropFilesAt(float x, float y, const std::vector<string>& paths) {
     fileDragActive = false;
     fileDragCount = 0;
+    fileDragSupported = 0;
     std::vector<fs::path> result;
     result.reserve(paths.size());
-    for (const auto& path : paths)
-        result.push_back(fs::path(std::u8string(path.begin(), path.end())));
+    for (const auto& path : paths) {
+        fs::path fp(std::u8string(path.begin(), path.end()));
+        if (audio::isSupportedAudioExtension(fp))
+            result.push_back(std::move(fp));
+    }
+    if (result.empty()) {
+        if (!paths.empty())
+            status = "Unsupported format";
+        redraw();
+        return;
+    }
+    if (job.valid()) {
+        status = "Import in progress…";
+        redraw();
+        return;
+    }
     const double dropSec = x >= header ? std::max(0.0, seconds(x)) : 0.0;
     const int targetLane = laneAtY(y);
     loadWaves(std::move(result), dropSec, targetLane);
@@ -2602,16 +2667,24 @@ void Tracks::dropFilesAt(float x, float y, const std::vector<string>& paths) {
 void Tracks::loadWaves(std::vector<fs::path> paths, double dropSeconds, int targetTrack) {
     if (editing >= 0)
         finishRename(true);
-    if (job.valid() || paths.empty())
+    if (paths.empty())
         return;
+    if (job.valid()) {
+        status = "Import in progress…";
+        redraw();
+        return;
+    }
     status = "Decoding audio…";
     const unsigned targetRate = shell.audioSampleRate > 0 ? shell.audioSampleRate : 48000u;
     const size_t usedBytes = sessionAudioBytes(shell.session);
     shell.loadedAudioBytes = usedBytes;
     const double clampedDrop = std::max(0.0, dropSeconds);
+    const uint64_t gen = importGen;
     job = std::async(
-        std::launch::async, [paths = std::move(paths), targetRate, usedBytes, clampedDrop, targetTrack] {
+        std::launch::async,
+        [paths = std::move(paths), targetRate, usedBytes, clampedDrop, targetTrack, gen] {
             ImportResult result;
+            result.generation = gen;
             result.dropSeconds = clampedDrop;
             result.targetTrack = targetTrack;
             size_t budgetUsed = usedBytes;
@@ -2637,6 +2710,8 @@ void Tracks::poll() {
     if (!job.valid() || job.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
         return;
     auto result = job.get();
+    if (result.generation != importGen)
+        return;
     if (!result.tracks.empty()) {
         const bool wasDemo = shell.session.demo;
         shell.session.appendAt(std::move(result.tracks), result.dropSeconds, result.targetTrack);

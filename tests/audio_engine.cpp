@@ -2089,6 +2089,7 @@ class NullAudioBackend final : public lab::audio::AudioBackend {
 
     void setFailDeviceId(std::string id) { failDeviceId_ = std::move(id); }
     void setFailAll(bool failAll) { failAll_ = failAll; }
+    void triggerResetRequest() { resetPending_.store(true, std::memory_order_release); }
     int controlPanelOpenedCount() const { return controlPanelOpened_; }
 
     std::string driverName() const override { return driverName_; }
@@ -2132,6 +2133,7 @@ class NullAudioBackend final : public lab::audio::AudioBackend {
     lab::audio::AudioStatus status() const override { return status_; }
 
     void resetXruns() override { status_.xrunCount = 0; }
+    bool consumeResetRequest() override { return resetPending_.exchange(false, std::memory_order_acq_rel); }
     bool supportsControlPanel() const override { return supportsControlPanel_; }
     bool openControlPanel(void* /*parentHwnd*/ = nullptr) override {
         if (!supportsControlPanel_) {
@@ -2167,6 +2169,7 @@ class NullAudioBackend final : public lab::audio::AudioBackend {
     unsigned configuredBufferSize_ = 256;
     std::string failDeviceId_;
     bool failAll_ = false;
+    std::atomic<bool> resetPending_{false};
     lab::audio::AudioCallback callback_;
     lab::audio::AudioStatus status_;
 };
@@ -2833,6 +2836,117 @@ void testDefaultBackendAsioAndPlatform() {
     asio.stop();
 #endif
 }
+
+void testAuditRegressions(const lab::Kit& kit) {
+    const auto board = lab::compose(kit.spec, kit.theme);
+    auto v = quietDeskDefaults(board);
+    v["ch1.mic"] = 0.0f;
+    v["ch1.gain"] = lab::lineGainUnityPos;
+    v["ch1.main"] = 1.0f;
+    v["ch1.level"] = lab::unity;
+    v["main.level"] = lab::unity;
+
+    // 1. CRIT-01: resampleCache_ must release DecodedAudio once removed from Session (no memory leak).
+    // 2. HIGH-07: empty Session (durationFrames == 0) must stop playback cleanly.
+    // 3. HIGH-01: backend reset requests must forward through AudioEngine::consumeBackendResetRequest().
+    {
+        auto backend = std::make_unique<NullAudioBackend>("ASIO", true);
+        backend->setDeviceConfig(48000, 256);
+        auto* raw = backend.get();
+        lab::audio::AudioEngine engine(std::move(backend));
+        check(engine.start(kit.spec, board, v, "", 256), "Start engine for regression checks");
+
+        const auto wav = makeStereoWav16(44100, 4410, 440.0, 0.5f, 440.0, 0.5f);
+        auto decoded = lab::audio::decodeAudioMemory(wav.data(), wav.size(), "leak_test", 44100);
+        std::weak_ptr<const lab::audio::DecodedAudio> weakSrc = decoded.audio;
+        check(!weakSrc.expired(), "DecodedAudio alive before sync");
+
+        lab::Session session;
+        session.append({std::move(decoded.track)});
+        decoded.audio.reset();
+        lab::SourceRegistry reg;
+        reg.sync(session, 0);
+        lab::PatchBay bay;
+        check(bay.connect({{session.tracks.at(0).id, 0}, "ch1.line"}, reg, board, true),
+              "Patch 44.1 kHz track to ch1.line");
+        // Sync at 48 kHz populates resampleCache_ for this 44.1 kHz clip.
+        engine.syncSessionAndPatch(session, reg, bay, board);
+        raw->pumpBlocks(2);
+
+        // Remove the track and re-sync; the cached 48 kHz resample and source audio must be freed.
+        session.tracks.clear();
+        ++session.revision;
+        reg.sync(session, 0);
+        bay.reconcile(reg, board);
+        engine.syncSessionAndPatch(session, reg, bay, board);
+        raw->pumpBlocks(2);
+        // Pump one more empty publish so SnapshotSlot drops retired snapshot cleanly.
+        engine.syncSessionAndPatch(session, reg, bay, board);
+        check(weakSrc.expired(),
+              "CRIT-01 regression: resampleCache_ must not retain strong refs to removed DecodedAudio");
+
+        // Empty session must stop playback instead of remaining stuck in playing == true.
+        engine.sendTransport(true, 0.0, true, false, 0.0, 0.0);
+        raw->pumpBlocks(2);
+        const auto tel = engine.pollTelemetry();
+        check(!tel.playing, "HIGH-07 regression: playback on empty session must stop cleanly");
+
+        // Backend reset request forwarding.
+        check(!engine.consumeBackendResetRequest(), "No reset pending initially");
+        raw->triggerResetRequest();
+        check(engine.consumeBackendResetRequest(), "Pending reset must be reported once");
+        check(!engine.consumeBackendResetRequest(), "Reset request must clear after consumption");
+    }
+
+    // 4. PERF-04: BrickwallLimiter transient accuracy & disabled flag honesty.
+    {
+        lab::dsp::BrickwallLimiter lim;
+        lim.prepare(48000.0, 128);
+        std::vector<float> l(128, 0.0f), r(128, 0.0f);
+        l[10] = 4.0f;
+        r[10] = -4.0f;
+        const bool activeOn = lim.process(l.data(), r.data(), l.size());
+        const float peak = std::max(peakAbs(l), peakAbs(r));
+        check(peak <= lab::dsp::BrickwallLimiter::ceiling + 1e-4f,
+              "BrickwallLimiter must clamp sudden transient cleanly within ceiling");
+        check(activeOn, "BrickwallLimiter must report active limiting on hot transient");
+
+        lim.setEnabled(false);
+        std::fill(l.begin(), l.end(), 4.0f);
+        std::fill(r.begin(), r.end(), 4.0f);
+        const bool activeOff = lim.process(l.data(), r.data(), l.size());
+        check(!activeOff,
+              "Disabled BrickwallLimiter must report process() == false");
+    }
+
+    // 5. HIGH-02 / HIGH-03: reconfigureAudio() prepares an unprepared engine and applies outputGainDb/limiterEnabled.
+    {
+        auto backend = std::make_unique<NullAudioBackend>("WASAPI", false);
+        backend->setDeviceConfig(48000, 256);
+        backend->setFailAll(true);
+        auto* raw = backend.get();
+        lab::audio::AudioEngine engine(std::move(backend));
+        check(!engine.start(kit.spec, board, v, "", 256),
+              "Initial start fails when device is unavailable");
+
+        raw->setFailAll(false);
+        lab::audio::AudioSettingsConfig cfg;
+        cfg.driver = "WASAPI";
+        cfg.sampleRate = 48000;
+        cfg.bufferSize = 256;
+        cfg.outputGainDb = -12.0f;
+        cfg.limiterEnabled = false;
+        check(engine.reconfigureAudio(cfg),
+              "reconfigureAudio must recover and prepare engine after failed initial start");
+        check(!engine.limiterEnabled(), "reconfigureAudio must apply limiterEnabled");
+        check(std::abs(engine.outputGainDb() - (-12.0f)) < 1e-4f,
+              "reconfigureAudio must apply outputGainDb (-12 dB)");
+        engine.setTestTone(true);
+        const auto out = raw->pumpBlocks(8);
+        check(std::abs(peakAbs(out.left) - lab::dsp::TestToneGenerator::amplitude) < 0.005f,
+              "Prepared engine after failed initial start must output calibrated test tone");
+    }
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2869,6 +2983,7 @@ int main(int argc, char** argv) {
         testAsioSampleFormatPacking();
         testMultiDriverBackendAndSettingsConfig(kit);
         testDefaultBackendAsioAndPlatform();
+        testAuditRegressions(kit);
         std::cout << "All DSP primitives, ConsoleGraph, ConsoleEngine, AudioDecoder, and AudioEngine tests passed\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

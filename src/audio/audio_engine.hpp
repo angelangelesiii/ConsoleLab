@@ -38,6 +38,8 @@ class AudioEngine {
     AudioStatus status() const;
     void resetXruns();
     bool openControlPanel(void* parentHwnd = nullptr);
+    void setOwnerWindow(void* hwnd);
+    bool consumeBackendResetRequest();
 
     void setTestTone(bool on);
     bool testToneEnabled() const;
@@ -47,7 +49,8 @@ class AudioEngine {
     void syncAllControls(const Values& values);
 
     void syncSessionAndPatch(const Session& session, const SourceRegistry& registry,
-                             const PatchBay& patchBay, const Layout& layout);
+                             const PatchBay& patchBay, const Layout& layout,
+                             bool allowSyncResample = true);
 
     void sendTransport(bool playing, double seekSeconds, bool doSeek, bool looping, double loopIn,
                        double loopOut);
@@ -71,6 +74,26 @@ class AudioEngine {
     bool isResampling() const noexcept;
 
   private:
+    struct CachedClip {
+        double start = 0.0;
+        double length = 0.0;
+        double sourceOffset = 0.0;
+        std::shared_ptr<const DecodedAudio> audio;
+    };
+
+    struct CachedTrack {
+        TrackId id = 0;
+        float gain = 0.0f;
+        bool on = true;
+        unsigned channels = 1;
+        std::vector<CachedClip> clips;
+    };
+
+    struct CachedSession {
+        std::vector<CachedTrack> tracks;
+        double durationSec = 0.0;
+    };
+
     struct ResampleCacheEntry {
         std::weak_ptr<const DecodedAudio> sourceToken;
         std::map<unsigned, std::shared_ptr<const DecodedAudio>> byRate;
@@ -110,7 +133,7 @@ class AudioEngine {
     std::shared_ptr<dsp::ConsoleGraph> activeGraph_;
 
     bool hasSession_ = false;
-    Session lastSession_{};
+    CachedSession lastSession_{};
     SourceRegistry lastRegistry_{};
     PatchBay lastPatchBay_{};
     Layout lastPatchLayout_{};

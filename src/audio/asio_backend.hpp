@@ -36,6 +36,8 @@ class AsioBackend final : public AudioBackend {
     void resetXruns() override;
     bool supportsControlPanel() const override { return true; }
     bool openControlPanel(void* parentHwnd = nullptr) override;
+    bool consumeResetRequest() override;
+    void setOwnerWindow(void* hwnd) override;
 
   private:
     struct Impl;

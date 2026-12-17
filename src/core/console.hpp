@@ -29,8 +29,15 @@ struct Spec {
     std::vector<string> sends;
     std::vector<int> midHz;
     std::vector<Program> effects;
-    int program(float v) const { return int(std::round(v * float(effects.size() - 1))); }
-    float snap(float v) const { return program(v) / float(effects.size() - 1); }
+    int program(float v) const {
+        if (effects.size() <= 1)
+            return 0;
+        const float c = std::isfinite(v) ? std::clamp(v, 0.f, 1.f) : 0.f;
+        return std::clamp(int(std::round(c * float(effects.size() - 1))), 0, int(effects.size()) - 1);
+    }
+    float snap(float v) const {
+        return effects.size() <= 1 ? 0.f : program(v) / float(effects.size() - 1);
+    }
     float frequency(float v) const;
     string parameter(float selection, float value) const;
     void validate() const;

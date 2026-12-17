@@ -74,6 +74,7 @@ size_t computeChunkBytes(size_t frames, unsigned channelCount) {
 ma_decoder_config makeDecoderConfig(unsigned targetSampleRate) noexcept {
     ma_decoder_config cfg = ma_decoder_config_init(ma_format_f32, 0, targetSampleRate);
     cfg.resampling.algorithm = ma_resample_algorithm_linear;
+    cfg.resampling.linear.lpfOrder = 4;
     return cfg;
 }
 
@@ -172,6 +173,20 @@ DecodeResult decodeFromInitializedDecoder(ma_decoder& decoder, fs::path sourcePa
     decoded->channelCount = channels;
     decoded->pcm.resize(channels);
 
+    ma_uint64 estFrames = 0;
+    if (ma_decoder_get_length_in_pcm_frames(&decoder, &estFrames) == MA_SUCCESS && estFrames > 0 &&
+        currentUsedBytes <= maxBudgetBytes) {
+        const size_t stride = static_cast<size_t>(channels) * sizeof(float);
+        const size_t maxBudgetFrames = (maxBudgetBytes - currentUsedBytes) / std::max<size_t>(1, stride);
+        const size_t reserveFrames = static_cast<size_t>(
+            std::min<ma_uint64>(estFrames, static_cast<ma_uint64>(maxBudgetFrames)));
+        if (reserveFrames > 0) {
+            for (unsigned c = 0; c < channels; ++c) {
+                decoded->pcm[c].reserve(reserveFrames);
+            }
+        }
+    }
+
     std::vector<float> interleaved(kDecodeChunkFrames * channels);
     size_t accumulatedBytes = 0;
 
@@ -206,6 +221,9 @@ DecodeResult decodeFromInitializedDecoder(ma_decoder& decoder, fs::path sourcePa
     decoded->frameCount = static_cast<int64_t>(decoded->pcm[0].size());
     if (decoded->frameCount == 0) {
         throw std::runtime_error("Empty audio file");
+    }
+    for (unsigned c = 0; c < channels; ++c) {
+        decoded->pcm[c].shrink_to_fit();
     }
 
     Clip clip;
@@ -385,6 +403,7 @@ std::shared_ptr<const DecodedAudio> resampleDecodedAudio(const DecodedAudio& src
         newSampleRate);
     cfg.resampling = ma_resampler_config_init(ma_format_f32, src.channelCount, src.targetSampleRate,
                                               newSampleRate, ma_resample_algorithm_linear);
+    cfg.resampling.linear.lpfOrder = 4;
 
     ConverterGuard guard;
     if (ma_data_converter_init(&cfg, nullptr, &guard.converter) != MA_SUCCESS) {

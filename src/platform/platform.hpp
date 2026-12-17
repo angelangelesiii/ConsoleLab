@@ -45,4 +45,7 @@ std::optional<std::filesystem::path> openSessionFileDialog(void* ownerWindow = n
 std::optional<std::filesystem::path> saveSessionFileDialog(
     const std::filesystem::path& defaultName = {}, void* ownerWindow = nullptr);
 
+// Returns the directory containing the running executable, falling back to argv0.
+std::filesystem::path executableDirectory(const char* argv0);
+
 } // namespace lab::platform

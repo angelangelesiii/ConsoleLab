@@ -252,4 +252,23 @@ std::optional<std::filesystem::path> saveSessionFileDialog(const std::filesystem
     return res;
 }
 
+std::filesystem::path executableDirectory(const char* argv0) {
+    std::wstring buf(MAX_PATH, L'\0');
+    for (;;) {
+        const DWORD len = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+        if (len == 0) {
+            break;
+        }
+        if (len < buf.size() - 1) {
+            buf.resize(len);
+            return std::filesystem::path(buf).parent_path();
+        }
+        if (buf.size() >= 32768) {
+            break;
+        }
+        buf.resize(buf.size() * 2, L'\0');
+    }
+    return argv0 ? std::filesystem::absolute(argv0).parent_path() : std::filesystem::current_path();
+}
+
 } // namespace lab::platform

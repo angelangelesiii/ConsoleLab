@@ -20,7 +20,7 @@ You can open `build/ConsoleLab.exe` directly. Keep `Lato-Regular.ttf` beside it 
 | 5, 6 | Fit the whole workspace or focus the Source Cloud. |
 | F2 | Choose input count, stereo composition, aux count and simulated live inputs (0–64). Each pair replaces two mono inputs. Apply or cancel. |
 | T, F5, F11 | Toggle engineering readouts, force a reload, or toggle fullscreen on Windows. Other platforms use maximize and resize. |
-| R, Enter | Restore neutral controls, turn routing off, and lower all faders and send masters to −∞. Escape cancels. |
+| R, Enter | Restore neutral controls, turn routing off, keep AUX/FX masters at unity, and lower all faders to −∞. Escape cancels. |
 | Ctrl+N / Ctrl+O / Ctrl+S / Ctrl+Shift+S | New session, Open `.clsession`, Save, and Save As (prompts to save unsaved changes when dirty). |
 
 ## Sessions (`.clsession`)
