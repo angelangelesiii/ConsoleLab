@@ -13,7 +13,53 @@ constexpr std::array iconNames{"Automatic", "Dynamic",  "Condenser", "Ribbon", "
 Rect arrangeRect(Rect cloud) {
     return {cloud.x + cloud.w - 99, cloud.y + 3, 74, 19};
 }
+string outputPairLabel(const string& socketId) {
+    if (!isStereoOutputSocket(socketId))
+        return outputSocketLabel(socketId);
+    const auto dot = socketId.rfind('.');
+    if (dot == string::npos)
+        return outputSocketLabel(socketId);
+    const string stem = socketId.substr(0, dot);
+    const string left = outputSocketLabel(stem + ".l");
+    const string right = outputSocketLabel(stem + ".r");
+    if (left.ends_with(" L") && right.ends_with(" R")) {
+        const string lBase = left.substr(0, left.size() - 2);
+        const string rBase = right.substr(0, right.size() - 2);
+        if (lBase == rBase)
+            return lBase + " L/R";
+        size_t prefix = 0;
+        while (prefix < lBase.size() && prefix < rBase.size() && lBase[prefix] == rBase[prefix])
+            ++prefix;
+        return lBase + "-" + rBase.substr(prefix);
+    }
+    return left + " / " + right;
+}
 } // namespace
+string auditionLabel(AuditionTarget target, const Layout& board) {
+    if (target.bus == AuditionBus::None)
+        return "off";
+    for (const auto& item : board.items) {
+        if (item.type != Part::Socket || !socketMatchesAudition(item.id, target))
+            continue;
+        if (isStereoOutputSocket(item.id)) {
+            if (target.legs == AuditionLegs::Stereo)
+                return outputPairLabel(item.id);
+            return outputSocketLabel(item.id) + " (Mono)";
+        }
+        return outputSocketLabel(item.id);
+    }
+    return "off";
+}
+void Stage::openAuditionMenu(string socketId, visage::Point screenPos, AuditionTarget current) {
+    if (!isOutputSocket(socketId))
+        return;
+    auditionSocket = std::move(socketId);
+    auditionCurrent = current;
+    auditionCommand.reset();
+    menuPoint = screenPos;
+    mouse = screenPos;
+    popup = Popup::Audition;
+}
 bool Stage::sync(const Session& s, const Layout& board) {
     if (!registry.sync(s, live))
         return false;
@@ -58,6 +104,19 @@ bool Stage::down(const visage::MouseEvent& e, Location p, const Layout& board, f
                 dismiss();
                 return true;
             }
+            if (control.field == Field::AuditionChoice) {
+                const auto base = auditionFromSocket(auditionSocket, false);
+                if (v == 0)
+                    auditionCommand = base;
+                else if (v == 1)
+                    auditionCommand = AuditionTarget{base.bus, AuditionLegs::LeftOnly};
+                else if (v == 2)
+                    auditionCommand = AuditionTarget{base.bus, AuditionLegs::RightOnly};
+                else
+                    auditionCommand = AuditionTarget{AuditionBus::None, AuditionLegs::Stereo};
+                dismiss();
+                return true;
+            }
             if (control.field == Field::Order) {
                 layout.arrange(registry, Arrangement(v));
                 dismiss();
@@ -98,6 +157,10 @@ bool Stage::down(const visage::MouseEvent& e, Location p, const Layout& board, f
                 break;
             case Field::Mic:
                 prop.condenser = v != 0;
+                prop.requiresPhantom = prop.condenser;
+                break;
+            case Field::Phantom:
+                prop.requiresPhantom = v != 0;
                 break;
             case Field::Step:
                 prop.dbu = std::clamp(prop.dbu + v, -80.f, 24.f);
@@ -429,14 +492,20 @@ void Stage::drawMenu(Canvas& c, Paint& paint, float width, float height) {
         }
         return;
     }
-    bool order = popup == Popup::Arrange;
-    float w = order ? 181.f : 366.f, h = order ? 115.f : 394.f;
+    const bool order = popup == Popup::Arrange;
+    const bool auditionPopup = popup == Popup::Audition;
+    const bool stereoAudition = auditionPopup && isStereoOutputSocket(auditionSocket);
+    float w = order ? 181.f : auditionPopup ? 280.f : 366.f;
+    float h = order                        ? 115.f
+              : auditionPopup              ? (stereoAudition ? 192.f : 130.f)
+              : popup == Popup::Properties ? 434.f
+                                           : 394.f;
     const bool desk = popup == Popup::Console || popup == Popup::Set;
     if (desk) {
         w = popup == Popup::Set ? 334.f : 252.f;
         h = popup == Popup::Set ? 344.f : 273.f;
     }
-    // Open beside the source, leaving the connector visible as its properties change.
+    // Open beside the source or output jack, leaving the connector visible as its properties change.
     float menuAnchor = menuPoint.x;
     if (desk)
         menuAnchor -= w / 2;
@@ -531,6 +600,47 @@ void Stage::drawMenu(Canvas& c, Paint& paint, float width, float height) {
         label("Icons only change how a source looks.", 183, 362, 320, 14, muted);
         return;
     }
+    if (auditionPopup) {
+        const auto base = auditionFromSocket(auditionSocket, false);
+        label("OUTPUT AUDITION", w / 2, 21, w - 42, 13, muted, true);
+        fill({x + 14, y + 40, w - 28, 1}, 0x34ffffff);
+        auto entry = [&](int value, const string& text, float py, bool activeChoice,
+                         bool stopItem = false) {
+            Rect r{x + 8, y + py, w - 16, 31};
+            controls.push_back({r, Field::AuditionChoice, value});
+            if (activeChoice)
+                fill(r, 0xff283b4a, 4);
+            if (r.contains(mouse.x, mouse.y))
+                fill(r, activeChoice ? 0xff324a5c : 0xff444a51, 4);
+            if (activeChoice) {
+                c.setColor(0xff8ae8ff);
+                c.circle(r.x + 8, r.y + 11.5f, 7);
+            }
+            label(text, w / 2 + 10, py + 15, w - 48, 15,
+                  activeChoice ? 0xffb8f2ff : stopItem ? 0xffffb075 : white, true);
+        };
+        if (stereoAudition) {
+            const auto dot = auditionSocket.rfind('.');
+            const string stem = dot == string::npos ? auditionSocket : auditionSocket.substr(0, dot);
+            const string pair = outputPairLabel(auditionSocket);
+            const string leftName = outputSocketLabel(stem + ".l");
+            const string rightName = outputSocketLabel(stem + ".r");
+            entry(0, "Audition " + pair + " (Stereo)", 46,
+                  auditionCurrent == AuditionTarget{base.bus, AuditionLegs::Stereo});
+            entry(1, "Audition " + leftName + " (Mono)", 77,
+                  auditionCurrent == AuditionTarget{base.bus, AuditionLegs::LeftOnly});
+            entry(2, "Audition " + rightName + " (Mono)", 108,
+                  auditionCurrent == AuditionTarget{base.bus, AuditionLegs::RightOnly});
+            fill({x + 14, y + 145, w - 28, 1}, 0x34ffffff);
+            entry(3, "Stop auditioning", 152, auditionCurrent.bus == AuditionBus::None, true);
+        } else {
+            entry(0, "Audition " + outputSocketLabel(auditionSocket), 46,
+                  auditionCurrent.bus == base.bus);
+            fill({x + 14, y + 83, w - 28, 1}, 0x34ffffff);
+            entry(3, "Stop auditioning", 90, auditionCurrent.bus == AuditionBus::None, true);
+        }
+        return;
+    }
     if (order) {
         for (int i = 0; i < 3; ++i)
             button(Field::Order, i, std::array{"By number", "By type", "By name"}[i], 10, 10 + 33.f * i,
@@ -571,22 +681,26 @@ void Stage::drawMenu(Canvas& c, Paint& paint, float width, float height) {
         for (int i = 0; i < 2; ++i)
             button(Field::Mic, i, i ? "Condenser" : "Dynamic", 185 + 85.f * i, 265, 81,
                    p.condenser == (i == 1));
+    label("+48V phantom power", 98, 320, 164, 13, muted, true);
+    for (int i = 0; i < 2; ++i)
+        button(Field::Phantom, i, i ? "Required" : "Off", 185 + 85.f * i, 306, 81,
+               p.requiresPhantom == (i == 1));
     char levelText[30];
     std::snprintf(levelText, sizeof(levelText), "%+.0f dBu", double(p.dbu));
-    caption("Nominal output", 316);
-    label(levelText, 302, 316, 90, 17, 0xffa6daff);
-    button(Field::Step, -1, "−", 15, 333, 32);
-    button(Field::Step, 1, "+", 319, 333, 32);
-    level = {x + 62, y + 333, 242, 28};
+    caption("Nominal output", 356);
+    label(levelText, 302, 356, 90, 17, 0xffa6daff);
+    button(Field::Step, -1, "−", 15, 373, 32);
+    button(Field::Step, 1, "+", 319, 373, 32);
+    level = {x + 62, y + 373, 242, 28};
     controls.push_back({level, Field::Level, 0});
-    fill({level.x, y + 345, level.w, 5}, 0xff0b0d0e, 2);
+    fill({level.x, y + 385, level.w, 5}, 0xff0b0d0e, 2);
     float tip = level.x + level.w * (p.dbu + 80) / 104;
     for (int i = 0; i <= 13; ++i)
-        fill({level.x + i * level.w / 13, y + 339, 1, 3}, muted);
-    fill({tip - 7, y + 337, 14, 22}, 0xff101114, 2);
+        fill({level.x + i * level.w / 13, y + 379, 1, 3}, muted);
+    fill({tip - 7, y + 377, 14, 22}, 0xff101114, 2);
     c.setColor(visage::Brush::vertical(visage::Color(0xffe8e8e8), visage::Color(0xff909090)));
-    c.roundedRectangle(tip - 6, y + 338, 12, 19, 2);
-    fill({tip - 1, y + 339, 2, 16}, 0xff242427);
-    label("Illustrative settings only", 183, 377, 312, 12, muted);
+    c.roundedRectangle(tip - 6, y + 378, 12, 19, 2);
+    fill({tip - 1, y + 379, 2, 16}, 0xff242427);
+    label("Controls input level and +48V gating", 183, 417, 312, 12, muted);
 }
 } // namespace lab::ui

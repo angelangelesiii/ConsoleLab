@@ -153,6 +153,7 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
     auto alpha = [](unsigned rgb, float a) {
         return (rgb & 0xffffffu) | (unsigned(clamp(a) * 255 + .5f) << 24);
     };
+    const float pulse = time < 0 ? .85f : .5f + .5f * std::sin(float(time) * 3.8f);
     const float z = cam.z, p = l.pitch;
     float left = cam.x - width / (2 * z), top = cam.y - height / (2 * z);
     float right = left + width / z, bottom = top + height / z;
@@ -181,8 +182,13 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
         float x, y;
         bool polarity;
     };
+    struct AuditionGlow {
+        float x, y;
+        bool xlr;
+    };
     constexpr unsigned buttonInk = 0xff100e0a;
     std::vector<ButtonMark> marksToPrint;
+    std::vector<AuditionGlow> auditionGlows;
     marksToPrint.reserve(l.strips.size() * 2);
     std::vector<Legend> letters;
     std::vector<Sprite> sprites;
@@ -490,6 +496,11 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
         }
         case Part::Socket:
             image(it.skin, x, y, 1);
+            if (workspace && socketMatchesAudition(it.id, audition)) {
+                const bool xlr = it.skin == "out";
+                halo(x, y, xlr ? 38.f : 26.f, alpha(0x38c8ff, .22f + .26f * pulse));
+                auditionGlows.push_back({x, y, xlr});
+            }
             break;
         case Part::Lamp:
             light(it.id, x, y, w);
@@ -705,6 +716,15 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
         sprite(i.id, i.x, i.y, i.scale, i.frame, i.tint);
         if (i.id == "redLed")
             halo(i.x, i.y - .16f, 7.f * i.scale, alpha(0xffebbc, .86f * (i.tint >> 24) / 255));
+    }
+    for (const auto& g : auditionGlows) {
+        const float cx = (g.x - left) * z, cy = (g.y - top) * z;
+        const float outerD = (g.xlr ? 21.2f : 12.6f) * z;
+        const float innerD = (g.xlr ? 18.8f : 10.6f) * z;
+        c.setColor(alpha(0x38cbff, .22f + .26f * pulse));
+        c.ring(cx - outerD * .5f, cy - outerD * .5f, outerD, std::max(2.2f, (g.xlr ? 2.8f : 2.4f) * z));
+        c.setColor(alpha(0xa6f2ff, .55f + .42f * pulse));
+        c.ring(cx - innerD * .5f, cy - innerD * .5f, innerD, std::max(1.25f, (g.xlr ? .95f : .85f) * z));
     }
     // Match the label ink, stem width and moving face of neighboring switches.
     c.setColor(buttonInk);

@@ -88,6 +88,18 @@ Lead route(Location source, Location jack, Rect desk, Rect cloud, float pitch, b
         line.path.push_back(jack);
     return line;
 }
+template <typename Pred>
+string findDeskSocket(Location p, const WorkspaceLayout& layout, const Layout& l, Pred&& pred) {
+    if (layout.cloud.contains(p.x, p.y))
+        return {};
+    p.x -= layout.desk.x;
+    p.y -= layout.desk.y;
+    for (const auto& item : l.items)
+        if (item.type == Part::Socket && pred(item.id) &&
+            distance(p, center(item.box)) <= std::max(9.f, item.box.w * .5f))
+            return item.id;
+    return {};
+}
 } // namespace
 bool Stage::handle(Location p, const Layout& l, float wood) const {
     float x = p.x - layout.desk.x, y = p.y - layout.desk.y;
@@ -106,15 +118,10 @@ std::optional<SourceId> Stage::socket(Location p) const {
     return {};
 }
 string Stage::port(Location p, const Layout& l) const {
-    if (layout.cloud.contains(p.x, p.y))
-        return {};
-    p.x -= layout.desk.x;
-    p.y -= layout.desk.y;
-    for (auto& item : l.items)
-        if (item.type == Part::Socket && item.id.starts_with("ch") &&
-            distance(p, center(item.box)) <= std::max(9.f, item.box.w * .5f))
-            return item.id;
-    return {};
+    return findDeskSocket(p, layout, l, [](const string& id) { return id.starts_with("ch"); });
+}
+string Stage::outputPort(Location p, const Layout& l) const {
+    return findDeskSocket(p, layout, l, [](const string& id) { return isOutputSocket(id); });
 }
 void Stage::finish(bool connect, const Layout& l) {
     if (connect && proposal && bay.connect(*proposal, registry, l, true)) {
@@ -215,9 +222,12 @@ void Stage::wires(Canvas& c, Paint& paint, const Layout& l, const Values& contro
                 const auto& p = registry.sources.at(id).properties;
                 if (bool(controlsState.at(key + ".mic")) != last)
                     label += last ? "    /    Select MIC" : "    /    Select LINE";
-                else if (last && p.signal == Signal::Microphone && p.condenser &&
-                         !controlsState.at(key + ".phantom"))
-                    label += "    /    +48V off";
+                else if (last && p.requiresPhantom) {
+                    if (!p.balanced || p.connector != Connector::Xlr)
+                        label += "    /    +48V needs balanced XLR";
+                    else if (!controlsState.at(key + ".phantom"))
+                        label += "    /    +48V off";
+                }
             }
         } else
             last = first;

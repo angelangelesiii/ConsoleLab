@@ -28,6 +28,7 @@ struct Desk : visage::ApplicationWindow {
     Camera cam, target;
     ui::Shell shell;
     ui::Stage stage;
+    AuditionTarget audition{AuditionBus::Main, AuditionLegs::Stereo};
     int pendingLive = 10;
     Location world(visage::Point p) const {
         return {cam.x + (p.x - width() * .5f) / cam.z, cam.y + (p.y - height() * .5f) / cam.z};
@@ -50,6 +51,7 @@ struct Desk : visage::ApplicationWindow {
         auto p = world(stage.mouse);
         auto id = stage.socket(p);
         auto port = stage.port(p, board);
+        auto outPort = stage.outputPort(p, board);
         if (id) {
             auto& src = stage.registry.sources.at(*id);
             const auto& props = src.properties;
@@ -62,6 +64,12 @@ struct Desk : visage::ApplicationWindow {
             tipUntil = now() + 1.8;
         } else if (!port.empty()) {
             tip = inputLabel(port) + "     /     Click to patch";
+            tipUntil = now() + 1.8;
+        } else if (!outPort.empty() && shell.panel.find(e.position).action == ui::Action::None) {
+            tip = outputSocketLabel(outPort) + "  /  Ctrl+Click to audition  /  ";
+            if (isStereoOutputSocket(outPort))
+                tip += "Ctrl+Double-Click for mono leg  /  ";
+            tip += "Right-click for options";
             tipUntil = now() + 1.8;
         }
     }
@@ -96,7 +104,7 @@ struct Desk : visage::ApplicationWindow {
             icon = Cursor::Pointing;
         else if (stage.handle(p, board, kit.theme.wood))
             icon = Cursor::Drag;
-        else if (!stage.port(p, board).empty())
+        else if (!stage.port(p, board).empty() || !stage.outputPort(p, board).empty())
             icon = Cursor::Pointing;
         setCursorStyle(icon);
     }
@@ -186,6 +194,7 @@ struct Desk : visage::ApplicationWindow {
         kit = readKit(root);
         board = compose(kit.spec, kit.theme);
         controls = board.defaults();
+        setAudition(audition);
         paint.wordmark = loadWordmark("AM2442.svg");
         paint.fxBrand = loadWordmark("kessler-vogt.svg");
         paint.load(kit, true);
@@ -281,6 +290,10 @@ struct Desk : visage::ApplicationWindow {
             stamp = fs::last_write_time(p, ec);
         }
     }
+    void setAudition(AuditionTarget targetAudition) {
+        audition = reconcileAudition(targetAudition, kit.spec);
+        paint.audition = audition;
+    }
     void flash(string msg, double duration = 2) {
         notice = std::move(msg);
         noticeUntil = now() + duration;
@@ -293,6 +306,9 @@ struct Desk : visage::ApplicationWindow {
         paint.load(next, force);
         values["fx.tap"] = 0;
         kit = std::move(next);
+        setAudition(audition);
+        if (stage.popup == ui::Stage::Popup::Audition)
+            stage.dismiss();
         if (stage.held)
             stage.finish(false, board);
         board = std::move(layout);
@@ -463,6 +479,14 @@ struct Desk : visage::ApplicationWindow {
                                                            : "Levels set to −∞");
                     }
                 }
+                if (stage.auditionCommand) {
+                    auto nextAudition = *stage.auditionCommand;
+                    stage.auditionCommand.reset();
+                    setAudition(nextAudition);
+                    flash(audition.bus == AuditionBus::None
+                              ? "Auditioning off"
+                              : "Auditioning " + ui::auditionLabel(audition, board));
+                }
                 if (stage.popup == ui::Stage::Popup::None && (view == 5 || view == 6))
                     preset(view);
                 redraw();
@@ -492,6 +516,37 @@ struct Desk : visage::ApplicationWindow {
             tipUntil = 0;
             target = cam;
             return;
+        }
+        if (workspace && shell.panel.find(p).action == ui::Action::None) {
+            if (auto outId = stage.outputPort(at, board); !outId.empty()) {
+                if (e.isLeftButton() && (e.isMainModifier() || e.isCtrlDown())) {
+                    if (e.repeatClickCount() >= 2 && isStereoOutputSocket(outId)) {
+                        setAudition(auditionFromSocket(outId, true));
+                        flash("Auditioning " + ui::auditionLabel(audition, board));
+                    } else {
+                        auto t = auditionFromSocket(outId, false);
+                        if (audition == t) {
+                            setAudition({AuditionBus::None, AuditionLegs::Stereo});
+                            flash("Auditioning off");
+                        } else {
+                            setAudition(t);
+                            flash("Auditioning " + ui::auditionLabel(audition, board));
+                        }
+                    }
+                    tipUntil = 0;
+                    target = cam;
+                    redraw();
+                    return;
+                }
+                if (e.shouldTriggerPopup()) {
+                    stage.openAuditionMenu(outId, p, audition);
+                    updateCursor();
+                    tipUntil = 0;
+                    target = cam;
+                    redraw();
+                    return;
+                }
+            }
         }
         if (!e.isLeftButton())
             return;
@@ -1296,7 +1351,8 @@ struct Desk : visage::ApplicationWindow {
             check(stage.popup == ui::Stage::Popup::Properties, "Source properties");
             field(Field::Preset, 1);
             check(registry.at(first).properties.condenser &&
-                      registry.at(first).properties.connector == Connector::Xlr,
+                      registry.at(first).properties.connector == Connector::Xlr &&
+                      registry.at(first).properties.requiresPhantom,
                   "Condenser preset");
             shot(*this, "properties");
             field(Field::Pick);
@@ -1309,13 +1365,17 @@ struct Desk : visage::ApplicationWindow {
             field(Field::IconChoice, 0);
             check(registry.at(first).illustration() == Icon::Condenser, "Restore automatic icon");
             field(Field::Mic, 0);
+            check(!registry.at(first).properties.requiresPhantom, "Dynamic mic clears +48V requirement");
             field(Field::Signal, 3);
             field(Field::Connector, 2);
+            field(Field::Phantom, 1);
+            check(registry.at(first).properties.requiresPhantom, "Manual +48V toggle for custom source");
+            field(Field::Phantom, 0);
             field(Field::Level);
             field(Field::Step, 1);
             auto& props = registry.at(first).properties;
-            check(!props.balanced && !props.condenser && props.signal == Signal::Custom &&
-                      props.dbu == -27,
+            check(!props.balanced && !props.condenser && !props.requiresPhantom &&
+                      props.signal == Signal::Custom && props.dbu == -27,
                   "Individual source settings");
             field(Field::Close);
             float oldX = layout.positions.at(first).x;
@@ -1398,6 +1458,27 @@ struct Desk : visage::ApplicationWindow {
             gesture(pos(one));
             gesture({40, 250});
             check(!stage.bay.cables.contains(one), "Click away disconnects");
+            {
+                auto& pTwo = stage.registry.sources.at(two).properties;
+                pTwo = presets[4];
+                pTwo.connector = Connector::Xlr;
+                pTwo.balanced = true;
+                pTwo.requiresPhantom = true;
+                controls["ch2.mic"] = 1;
+                controls["ch2.phantom"] = 0;
+                stage.mouse = pos(two);
+                hoverUntil = now() + 3;
+                repaint(*this);
+                check(stage.trace.find("+48V off") != string::npos,
+                      "Trace warns when requiresPhantom has +48V off");
+                pTwo.balanced = false;
+                repaint(*this);
+                check(stage.trace.find("+48V needs balanced XLR") != string::npos,
+                      "Trace warns when requiresPhantom is unbalanced");
+                pTwo = presets[0];
+                stage.mouse = {-1, -1};
+                hoverUntil = 0;
+            }
             auto options = [&] {
                 auto tab = WorkspaceLayout::optionsTab(board.w, board.h);
                 gesture(screen(layout.desk.x + tab.x + tab.w / 2, layout.desk.y + tab.y + tab.h / 2));
@@ -1459,6 +1540,89 @@ struct Desk : visage::ApplicationWindow {
             check(layout.positions.at(left).x == beforeX &&
                       layout.positions.at(right).x > beforeX + 100 && registry.size() == 13,
                   "Independent stereo track connectors");
+            {
+                auto modClick = [&](Point pt, int mods, int repeats = 1, bool right = false) {
+                    Mouse e;
+                    e.position = pt;
+                    e.button_id = right ? visage::kMouseButtonRight : visage::kMouseButtonLeft;
+                    e.modifiers = mods;
+                    e.repeat_click_count = repeats;
+                    mouseDown(e);
+                    mouseUp(e);
+                    repaint(*this);
+                };
+                preset(5, true);
+                repaint(*this);
+                check(audition == AuditionTarget{AuditionBus::Main, AuditionLegs::Stereo} &&
+                          paint.audition == audition,
+                      "Default audition is MAIN L/R");
+                modClick(jack("phones.jack"), visage::kModifierRegCtrl, 1);
+                check(audition == AuditionTarget{AuditionBus::Phones, AuditionLegs::Stereo} &&
+                          notice == "Auditioning PHONES",
+                      "Ctrl+Click selects PHONES");
+                modClick(jack("phones.jack"), visage::kModifierRegCtrl, 2);
+                check(audition == AuditionTarget{AuditionBus::None, AuditionLegs::Stereo} &&
+                          notice == "Auditioning off",
+                      "Double-Click on non-stereo PHONES toggles off without mono leg");
+                cam.frame({layout.desk.x + board.master - 8, layout.desk.y - 8,
+                           board.w - board.master + 95, 118},
+                          float(width()), float(height()));
+                target = cam;
+                repaint(*this);
+                modClick(jack("main.l"), visage::kModifierRegCtrl, 1);
+                check(audition == AuditionTarget{AuditionBus::Main, AuditionLegs::Stereo} &&
+                          notice == "Auditioning MAIN L/R",
+                      "Ctrl+Click selects MAIN L/R");
+                Mouse mv;
+                mv.position = jack("main.l");
+                mouseMove(mv);
+                check(tip.find("MAIN L") != string::npos &&
+                          tip.find("Ctrl+Click to audition") != string::npos &&
+                          tip.find("Ctrl+Double-Click for mono leg") != string::npos,
+                      "Output socket hover tip");
+                modClick(jack("main.l"), visage::kModifierRegCtrl, 1);
+                check(audition == AuditionTarget{AuditionBus::None, AuditionLegs::Stereo} &&
+                          paint.audition == audition && notice == "Auditioning off",
+                      "Ctrl+Click toggles active audition off");
+                modClick(jack("subA.l"), visage::kModifierRegCtrl, 1);
+                check(audition == AuditionTarget{AuditionBus::SubA, AuditionLegs::Stereo} &&
+                          paint.audition == audition && notice == "Auditioning SUB 1-2",
+                      "Ctrl+Click selects stereo subgroup pair");
+                modClick(jack("main.r"), visage::kModifierRegCtrl, 2);
+                check(audition == AuditionTarget{AuditionBus::Main, AuditionLegs::RightOnly} &&
+                          paint.audition == audition && notice == "Auditioning MAIN R (Mono)",
+                      "Ctrl+Double-Click selects right mono leg");
+                modClick(jack("main.l"), visage::kModifierRegCtrl, 1);
+                noticeUntil = tipUntil = 0;
+                modClick(jack("main.r"), 0, 1, true);
+                check(stage.popup == ui::Stage::Popup::Audition && stage.auditionSocket == "main.r",
+                      "Right-click opens output audition menu");
+                shot(*this, "audition-menu");
+                field(Field::AuditionChoice, 1);
+                check(audition == AuditionTarget{AuditionBus::Main, AuditionLegs::LeftOnly} &&
+                          stage.popup == ui::Stage::Popup::None &&
+                          notice == "Auditioning MAIN L (Mono)",
+                      "Audition menu selects left mono leg");
+                modClick(jack("aux4.out"), 0, 1, true);
+                check(stage.popup == ui::Stage::Popup::Audition, "Open non-stereo audition menu");
+                field(Field::AuditionChoice, 0);
+                check(audition == AuditionTarget{AuditionBus::Aux4, AuditionLegs::Stereo} &&
+                          notice == "Auditioning AUX 4",
+                      "Audition menu selects AUX 4");
+                keyPress(visage::KeyEvent(Key::F2, 0, true));
+                choose("aux-");
+                choose("aux-");
+                choose("accept");
+                check(audition == AuditionTarget{AuditionBus::Main, AuditionLegs::Stereo} &&
+                          paint.audition == audition,
+                      "Topology change reconciles removed audition bus");
+                keyPress(visage::KeyEvent(Key::F2, 0, true));
+                choose("aux+");
+                choose("aux+");
+                choose("accept");
+                setAudition({AuditionBus::Main, AuditionLegs::Stereo});
+                noticeUntil = tipUntil = 0;
+            }
             for (int j = 0; j < stage.live && j < int(board.strips.size()); ++j)
                 stage.bay.connect({{0, unsigned(j)}, board.strips[j].id + ".xlr"}, stage.registry, board,
                                   true);

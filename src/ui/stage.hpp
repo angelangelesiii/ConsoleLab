@@ -8,7 +8,7 @@ struct Stage {
     WorkspaceLayout layout;
     int live = 10;
     enum class Drag { None, Desk, Cloud, Source, Level, Resize, Marquee };
-    enum class Popup { None, Arrange, Properties, Icons, Confirm, Console, Set };
+    enum class Popup { None, Arrange, Properties, Icons, Confirm, Console, Set, Audition };
     enum class Field {
         Order,
         Preset,
@@ -16,13 +16,15 @@ struct Stage {
         Link,
         Connector,
         Mic,
+        Phantom,
         Level,
         Step,
         Close,
         Pick,
         IconChoice,
         Set,
-        Group
+        Group,
+        AuditionChoice
     };
     struct Control {
         Rect box;
@@ -38,6 +40,9 @@ struct Stage {
     Rect menu{}, level{};
     PatchBay bay;
     std::optional<std::pair<GroupSet, bool>> command;
+    string auditionSocket;
+    AuditionTarget auditionCurrent{};
+    std::optional<AuditionTarget> auditionCommand;
     std::map<SourceId, std::array<float, sourceDb.size()>> brightness;
     double lastLight = -1;
     void updateLamps(const SourceLevels&, const Theme&, double time);
@@ -53,7 +58,9 @@ struct Stage {
     void finish(bool connect, const Layout&);
     void patch(SourceId source, string input, const Layout&);
     string port(Location, const Layout&) const;
+    string outputPort(Location world, const Layout&) const;
     std::optional<SourceId> socket(Location) const;
+    void openAuditionMenu(string socketId, visage::Point screenPos, AuditionTarget current);
     bool handle(Location, const Layout&, float wood) const;
     void wires(Canvas&, Paint&, const Layout&, const Values&, const Camera&, float, float, float);
     void hardware(Canvas&, Paint&, const Layout&, const Camera&, float, float, float);
@@ -73,4 +80,5 @@ struct Stage {
     void draw(Canvas&, Paint&, const Camera&, float width, float height);
     void drawMenu(Canvas&, Paint&, float width, float height);
 };
+string auditionLabel(AuditionTarget target, const Layout& board);
 } // namespace lab::ui
