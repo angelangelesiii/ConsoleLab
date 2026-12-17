@@ -29,6 +29,7 @@ struct Paint {
     std::map<string, string> names;
     string editing, draft;
     void load(const Kit&, bool force);
+    static void glass(Canvas&, Rect, float scale, float radius);
     void label(Canvas&, const string&, float x, float y, float w, float fs, unsigned color,
                bool tape = false, bool alignLeft = false);
     void sprite(Canvas&, const string&, float x, float y, float scale, int frame = 0,

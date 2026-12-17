@@ -6,6 +6,10 @@ namespace lab::ui {
 namespace {
 constexpr float cw = WorkspaceLayout::cellWidth, ch = WorkspaceLayout::cellHeight;
 constexpr unsigned white = 0xfff6f7f8, muted = 0xffb4bbc2;
+constexpr std::array icons{"",         "iconDynamic",  "iconCondenser", "iconRibbon", "iconElectric",
+                           "iconBass", "iconAcoustic", "iconDrums",     "iconKeys"};
+constexpr std::array iconNames{"Automatic", "Dynamic",  "Condenser", "Ribbon", "Electric",
+                               "Bass",      "Acoustic", "Drums",     "Keys"};
 Rect arrangeRect(Rect cloud) {
     return {cloud.x + cloud.w - 99, cloud.y + 3, 74, 19};
 }
@@ -14,13 +18,15 @@ bool Stage::sync(const Session& s, const Layout& board) {
     if (!registry.sync(s, live))
         return false;
     layout.sync(registry);
+    std::erase_if(brightness, [&](const auto& pair) { return !registry.sources.contains(pair.first); });
     bay.reconcile(registry, board);
     std::erase_if(selection, [&](SourceId id) { return !registry.sources.contains(id); });
     if (held)
         finish(false, board);
     if (drag == Drag::Source || drag == Drag::Marquee)
         drag = Drag::None;
-    if (!registry.sources.contains(active) && (popup == Popup::Properties || drag == Drag::Source))
+    if (!registry.sources.contains(active) &&
+        (popup == Popup::Properties || popup == Popup::Icons || drag == Drag::Source))
         dismiss();
     return true;
 }
@@ -43,6 +49,15 @@ bool Stage::down(const visage::MouseEvent& e, Location p, const Layout& board, f
             if (!control.box.contains(mouse.x, mouse.y))
                 continue;
             int v = control.value;
+            if (control.field == Field::Set) {
+                popup = v ? Popup::Set : Popup::Console;
+                return true;
+            }
+            if (control.field == Field::Group) {
+                command = std::pair{GroupSet(v / 2), bool(v % 2)};
+                dismiss();
+                return true;
+            }
             if (control.field == Field::Order) {
                 layout.arrange(registry, Arrangement(v));
                 dismiss();
@@ -59,6 +74,13 @@ bool Stage::down(const visage::MouseEvent& e, Location p, const Layout& board, f
             }
             auto& prop = found->second.properties;
             switch (control.field) {
+            case Field::Pick:
+                popup = Popup::Icons;
+                break;
+            case Field::IconChoice:
+                found->second.icon = Icon(v);
+                popup = Popup::Properties;
+                break;
             case Field::Preset:
                 prop = presets.at(v);
                 break;
@@ -99,6 +121,9 @@ bool Stage::down(const visage::MouseEvent& e, Location p, const Layout& board, f
             finish(false, board);
             return true;
         }
+        if (handle(p, board, wood) || WorkspaceLayout::optionsTab(board.w, board.h)
+                                          .contains(p.x - layout.desk.x, p.y - layout.desk.y))
+            return true;
         if (id || !input.empty())
             patch(id.value_or(SourceId{}), input, board);
         else if (!r.contains(p.x, p.y) &&
@@ -171,6 +196,12 @@ bool Stage::down(const visage::MouseEvent& e, Location p, const Layout& board, f
         patch({}, input, board);
         return true;
     }
+    if (WorkspaceLayout::optionsTab(board.w, board.h)
+            .contains(p.x - layout.desk.x, p.y - layout.desk.y)) {
+        popup = Popup::Console;
+        menuPoint = mouse;
+        return true;
+    }
     if (handle(p, board, wood)) {
         grip = {p.x - layout.desk.x, p.y - layout.desk.y};
         drag = Drag::Desk;
@@ -226,6 +257,16 @@ bool Stage::move(Location p, float sx, float zoom) {
     }
     return true;
 }
+void Stage::updateLamps(const SourceLevels& levels, const Theme& theme, double time) {
+    float elapsed = time < 0 || lastLight < 0 ? 9999.f : float((time - lastLight) * 1000);
+    lastLight = time;
+    for (auto& [id, peak] : levels) {
+        auto& lamps = brightness[id];
+        int lit = sourceSegments(peak);
+        for (int i = 0; i < int(lamps.size()); ++i)
+            lamps[i] = approach(lamps[i], i < lit ? 1.f : 0.f, elapsed, theme.ledRise, theme.ledFall);
+    }
+}
 void Stage::draw(Canvas& c, Paint& paint, const Camera& cam, float width, float height) {
     auto r = layout.cloud;
     float z = cam.z;
@@ -248,10 +289,7 @@ void Stage::draw(Canvas& c, Paint& paint, const Camera& cam, float width, float 
         c.setColor(col);
         c.circle(x(px - d / 2), y(py - d / 2), d * z);
     };
-    c.setColor(visage::Brush::vertical(visage::Color(0xac47494d), visage::Color(0x88323338)));
-    c.roundedRectangle(x(0), y(0), r.w * z, r.h * z, 10 * z);
-    c.setColor(0x628d939a);
-    c.roundedRectangleBorder(x(0), y(0), r.w * z, r.h * z, 10 * z, 1.2f * z);
+    Paint::glass(c, {x(0), y(0), r.w * z, r.h * z}, z, 10);
     fill(9, 24, r.w - 18, .8f, 0x55ffffff);
     for (int i = 0; i < 3; ++i)
         for (int j = 0; j < 2; ++j)
@@ -274,7 +312,7 @@ void Stage::draw(Canvas& c, Paint& paint, const Camera& cam, float width, float 
     if (registry.sources.empty())
         label("Drop WAV files here or add simulated inputs in F2", r.w / 2, 54, r.w - 50, 14, muted);
     auto source = [&](const Source& s, Location pos) {
-        float cx = pos.x + cw / 2, cy = pos.y + 19;
+        float cx = pos.x + WorkspaceLayout::socketOffset.x, cy = pos.y + WorkspaceLayout::socketOffset.y;
         if (x(pos.x) > width || x(pos.x + cw) < 0 || y(pos.y) > height || y(pos.y + ch) < 34)
             return;
         bool liveInput = s.id.live();
@@ -289,19 +327,23 @@ void Stage::draw(Canvas& c, Paint& paint, const Camera& cam, float width, float 
             c.setColor(0xcca3dafc);
             c.roundedRectangleBorder(x(pos.x + 1), y(pos.y), (cw - 2) * z, (ch - 1) * z, 6 * z, 1.2f * z);
         }
-        if (s.properties.signal == Signal::Microphone) {
-            float mx = cx - 26;
-            if (s.properties.condenser) {
-                fill(mx - 4, cy - 10, 8, 15, white, 2.6f);
-                for (int k = 0; k < 3; ++k)
-                    fill(mx - 3, cy - 8 + k * 2.f, 6, .9f, 0xff51555a);
-                fill(mx - 1.4f, cy + 5, 2.8f, 4, white);
-                fill(mx - 5, cy + 8, 10, 1.6f, white);
-            } else {
-                circle(mx, cy - 5, 10, white);
-                fill(mx - 5, cy - 5.7f, 10, 1.4f, 0xff51555a);
-                fill(mx - 2.6f, cy, 5.2f, 9, white, 1.4f);
-                fill(mx - 1.2f, cy + 9, 2.4f, 2, muted);
+        auto icon = s.illustration();
+        if (icon != Icon::Auto)
+            paint.sprite(c, icons[int(icon)], x(pos.x + 29), y(pos.y + 24), z * 1.05f);
+        const float mx = pos.x + cw - 14, my = pos.y + 12;
+        fill(mx - 6.8f, my - 2.8f, 13.6f, 28.5f, 0xff121517, 2.3f);
+        fill(mx - 5.8f, my - 1.8f, 11.6f, 26.5f, 0xff05080a, 1.5f);
+        const auto& lamps = brightness.at(s.id);
+        for (int i = 0; i < int(lamps.size()); ++i) {
+            float yy = my + 21.5f - i * 4.95f;
+            float glow = lamps[i];
+            if (glow < .999f)
+                paint.sprite(c, "meterOff", x(mx), y(yy), .8f * z);
+            if (glow > .001f) {
+                const char* lit = i == 4 ? "meterRed" : i == 3 ? "meterAmber" : "meterGreen";
+                unsigned tint = i == 4 ? 0xff2917 : i == 3 ? 0xffad16 : 0x56f768;
+                fill(mx - 6.4f, yy - 2.7f, 12.8f, 5.4f, (unsigned(45 * glow) << 24) | tint, 2.5f);
+                paint.sprite(c, lit, x(mx), y(yy), .8f * z, 0, 0xffffff | (unsigned(255 * glow) << 24));
             }
         }
         if (highlight)
@@ -311,8 +353,8 @@ void Stage::draw(Canvas& c, Paint& paint, const Camera& cam, float width, float 
         const char* asset = xlr ? "sourceXlr" : conn == Connector::Ts ? "sourceTS" : "sourceTRS";
         paint.sprite(c, asset, x(cx), y(cy), z);
         if (!xlr)
-            label(conn == Connector::Ts ? "TS" : "TRS", cx + 25, cy, 18, 8.5f, muted);
-        float ty = pos.y + 39;
+            label(conn == Connector::Ts ? "TS" : "TRS", cx + 11, pos.y + 9, 17, 8, muted);
+        float ty = pos.y + ch - 19;
         fill(pos.x + 6, ty + 1.4f, cw - 12, 15, 0x80000000, 3);
         fill(pos.x + 6, ty, cw - 12, 15, tag, 3);
         fill(pos.x + 8, ty, cw - 16, .8f, 0x48ffffff);
@@ -324,16 +366,16 @@ void Stage::draw(Canvas& c, Paint& paint, const Camera& cam, float width, float 
                        y(ty + 7.5f));
         }
         if (liveInput) {
-            label("LIVE", pos.x + 32, ty + 7.5f, 29, 10.5f, ink);
-            fill(pos.x + 49, ty + 3, .7f, 9, 0x66ffffff);
-            label(std::to_string(s.number), pos.x + 61, ty + 7.5f, 19, 11, ink);
+            label("LIVE", pos.x + 36, ty + 7.5f, 34, 10.5f, ink);
+            fill(pos.x + 56, ty + 3, .7f, 9, 0x66ffffff);
+            label(std::to_string(s.number), pos.x + 69, ty + 7.5f, 19, 11, ink);
         } else {
             label(std::to_string(s.number), pos.x + 21, ty + 7.5f, 13, 10, ink);
             fill(pos.x + 29, ty + 3, .7f, 9, 0x44000000);
             auto name = visage::String::convertToUtf32(s.name);
             if (name.size() > 8)
                 name = name.substr(0, 5) + U"…" + name.substr(name.size() - 2);
-            label(visage::String::convertToUtf8(name), pos.x + 51, ty + 7.5f, 37, 11.4f, ink, true);
+            label(visage::String::convertToUtf8(name), pos.x + 57, ty + 7.5f, 49, 11.4f, ink, true);
         }
     };
     for (auto& [id, s] : registry.sources)
@@ -389,12 +431,19 @@ void Stage::drawMenu(Canvas& c, Paint& paint, float width, float height) {
     }
     bool order = popup == Popup::Arrange;
     float w = order ? 181.f : 366.f, h = order ? 115.f : 394.f;
+    const bool desk = popup == Popup::Console || popup == Popup::Set;
+    if (desk) {
+        w = popup == Popup::Set ? 334.f : 252.f;
+        h = popup == Popup::Set ? 344.f : 273.f;
+    }
     // Open beside the source, leaving the connector visible as its properties change.
     float menuAnchor = menuPoint.x;
-    if (!order)
+    if (desk)
+        menuAnchor -= w / 2;
+    else if (!order)
         menuAnchor += menuAnchor + w + 84 < width ? 76 : -w - 76;
     float x = std::clamp(menuAnchor, 8.f, std::max(8.f, width - w - 8));
-    float y = std::clamp(menuPoint.y, 40.f, std::max(40.f, height - h - 8));
+    float y = std::clamp(menuPoint.y - (desk ? h + 14 : 0.f), 40.f, std::max(40.f, height - h - 8));
     menu = {x, y, w, h};
     auto fill = [&](Rect box, unsigned col, float radius = 0) {
         c.setColor(col);
@@ -426,6 +475,62 @@ void Stage::drawMenu(Canvas& c, Paint& paint, float width, float height) {
     c.roundedRectangle(menu.x, menu.y, menu.w, menu.h, 8);
     c.setColor(0xff62666b);
     c.roundedRectangleBorder(x, y, w, h, 8, 1);
+    if (desk) {
+        auto entry = [&](Field field, int value, string text, float py, bool warn = false) {
+            Rect r{x + 8, y + py, w - 16, 31};
+            controls.push_back({r, field, value});
+            if (r.contains(mouse.x, mouse.y))
+                fill(r, 0xff444a51, 4);
+            label(text, w / 2, py + 15, w - 42, 16, warn ? 0xffffb075 : white, true);
+        };
+        if (popup == Popup::Console) {
+            label("CONSOLE", w / 2, 21, w - 42, 13, muted, true);
+            fill({x + 14, y + 40, w - 28, 1}, 0x34ffffff);
+            entry(Field::Set, 1, "Set levels", 46);
+            label("›", w - 25, 60, 20, 24, white);
+            entry(Field::Group, 2 * int(GroupSet::Pan), "Center pan and balance", 78);
+            entry(Field::Group, 2 * int(GroupSet::Eq), "Flatten channel EQ and GEQ", 110);
+            entry(Field::Group, 2 * int(GroupSet::Listen), "Clear PFL and AFL", 142);
+            fill({x + 14, y + 182, w - 28, 1}, 0x34ffffff);
+            entry(Field::Group, 2 * int(GroupSet::Reset), "Reset board…", 191, true);
+            entry(Field::Group, 2 * int(GroupSet::Disconnect), "Clear all connections…", 223, true);
+        } else {
+            entry(Field::Set, 0, "‹    Set levels", 7);
+            label("UNITY", 215, 53, 62, 12, muted);
+            label("DOWN", 288, 53, 62, 12, muted);
+            constexpr std::array names{
+                "All faders",       "Input faders", "Subgroup faders", "FX return, subs, main",
+                "All AUX controls", "AUX sends",    "AUX masters",     "FX sends"};
+            static_assert(names.size() == int(GroupSet::Pan));
+            for (int i = 0; i < int(names.size()); ++i) {
+                float top = 68 + 33.f * i;
+                label(names[i], 98, top + 14, 161, 15, white, true);
+                button(Field::Group, i * 2 + 1, "0 dB", 182, top, 66);
+                button(Field::Group, i * 2, "−∞", 255, top, 66);
+            }
+        }
+        return;
+    }
+    if (popup == Popup::Icons) {
+        auto& source = registry.sources.at(active);
+        label("Source icon", 116, 29, 196, 21, white, true);
+        button(Field::IconChoice, 0, "Automatic", 218, 15, 102, source.icon == Icon::Auto);
+        button(Field::Close, 0, "×", 325, 15, 28);
+        fill({x + 14, y + 58, w - 28, 1}, 0x32ffffff);
+        for (int i = 1; i < int(icons.size()); ++i) {
+            float xx = 13 + 86.f * ((i - 1) % 4), yy = 76 + 132.f * ((i - 1) / 4);
+            Rect r{x + xx, y + yy, 81, 121};
+            bool chosen = int(source.icon) == i;
+            controls.push_back({r, Field::IconChoice, i});
+            fill(r, chosen ? 0xff405972 : r.contains(mouse.x, mouse.y) ? 0xff40464e : 0xff1b1e22, 6);
+            c.setColor(chosen ? 0xff9ad6ff : 0x30ffffff);
+            c.roundedRectangleBorder(r.x, r.y, r.w, r.h, 6, 1);
+            paint.sprite(c, icons[i], r.x + 40.5f, r.y + 48, 1.58f);
+            label(iconNames[i], xx + 40.5f, yy + 100, 72, 14, white);
+        }
+        label("Icons only change how a source looks.", 183, 362, 320, 14, muted);
+        return;
+    }
     if (order) {
         for (int i = 0; i < 3; ++i)
             button(Field::Order, i, std::array{"By number", "By type", "By name"}[i], 10, 10 + 33.f * i,
@@ -438,8 +543,9 @@ void Stage::drawMenu(Canvas& c, Paint& paint, float width, float height) {
                         : p.connector == Connector::Ts ? "sourceTS"
                                                        : "sourceTRS";
     paint.sprite(c, asset, x + 36, y + 31, 1.15f);
-    label(s.name, 186, 22, 240, 19, white, true);
-    label(s.id.live() ? "SIMULATED LIVE INPUT" : "PLAYBACK SOURCE", 186, 42, 240, 12, muted, true);
+    label(s.name, 148, 22, 164, 19, white, true);
+    label(s.id.live() ? "SIMULATED LIVE INPUT" : "PLAYBACK SOURCE", 148, 42, 164, 12, muted, true);
+    button(Field::Pick, 0, "Icon…", 244, 12, 70);
     button(Field::Close, 0, "×", 322, 12, 30);
     auto caption = [&](string str, float dy) { label(str, 181, dy, 330, 13, muted, true); };
     caption("Preset", 67);

@@ -349,6 +349,73 @@ void checkPhysicalLayout(Spec spec, Theme theme) {
 void checkTimeline(const Spec& spec, const Layout& board) {
     auto s = Session::example();
     check(!s.playing && s.duration() == 120 && s.bar() == 2.5, "Example timeline");
+    check(s.tracks.size() == 5 && s.tracks[3].channels == 2 &&
+              s.tracks[3].clips.front().traces.size() == 2,
+          "One stereo Keys track");
+    SourceRegistry reg;
+    reg.sync(s, 1);
+    SourceId l{s.tracks[3].id, 0}, r{l.track, 1};
+    check(reg.sources.size() == 7 && reg.sources.at(l).name == "Keys L" &&
+              reg.sources.at(r).name == "Keys R" && reg.sources.at(r).illustration() == Icon::Keys,
+          "Six demo channels");
+    auto activity = reg.levels(s, 0);
+    check(activity.at(l) == 0 && activity.at({0, 0}) > 0, "Unpatched live activity when stopped");
+    s.cursor = 42.385;
+    s.play();
+    activity = reg.levels(s, 1);
+    check(activity.at(l) > 0 && activity.at(r) > 0 && activity.at(l) != activity.at(r),
+          "Independent stereo envelopes");
+    PatchBay monitor;
+    auto stereoId = board.strips.back().id;
+    if (board.strips.back().stereo) {
+        check(monitor.connect({l, stereoId + ".line"}, reg, board) &&
+                  monitor.connect({r, stereoId + ".right"}, reg, board),
+              "Patch stereo keys");
+        auto a = monitor.feeds(reg, activity, board, board.defaults()).back();
+        check(std::abs(a.left / a.right - activity.at(l) / activity.at(r)) < 1e-5f,
+              "Stereo separation reaches desk");
+    }
+    reg.sources.at(l).icon = Icon::Ribbon;
+    check(reg.sources.at(l).properties.signal == Signal::Line && reg.levels(s, 1) == activity,
+          "Visual only icon");
+    s.tracks[3].mute = true;
+    check(reg.levels(s, 1).at(l) == 0 && reg.levels(s, 1).at(r) == 0, "Mute both sides");
+    s.tracks[3].mute = false;
+    s.tracks[0].solo = true;
+    check(reg.levels(s, 1).at(r) == 0, "Playback solo");
+    s.tracks[0].solo = false;
+    s.playing = false;
+    s.cursor = 0;
+    check(sourceSegments(0) == 0, "Unlit source");
+    for (int i = 0; i < int(sourceDb.size()); ++i) {
+        auto a = std::pow(10.f, sourceDb[i] / 20.f);
+        check(sourceSegments(a) == i + 1 && sourceSegments(.999f * a) == i, "Source meter threshold");
+    }
+    auto batch = board.defaults();
+    setGroup(board, batch, GroupSet::AllFaders, false);
+    setGroup(board, batch, GroupSet::Inputs, true);
+    check(batch.at("ch1.level") == unity && batch.at("main.level") == 0, "Set inputs only");
+    setGroup(board, batch, GroupSet::Aux, true);
+    check(batch.at("aux1.level") == sendUnity && batch.at("ch1.aux1") == sendUnity &&
+              batch.at("return.aux1") == sendUnity,
+          "Set all auxes at calibrated unity");
+    setGroup(board, batch, GroupSet::AuxSends, false);
+    check(batch.at("aux1.level") == sendUnity && batch.at("ch1.aux1") == 0, "Separate AUX masters");
+    batch.at("ch1.pfl") = batch.at("aux1.afl") = 1;
+    setGroup(board, batch, GroupSet::Listen);
+    check(!batch.at("ch1.pfl") && !batch.at("aux1.afl"), "Clear all listens");
+    batch.at("ch1.pan") = batch.at("ch1.mid") = batch.at("geq0") = 0;
+    setGroup(board, batch, GroupSet::Pan);
+    check(batch.at("ch1.pan") == .5f && batch.at("ch1.mid") == 0, "Center only pans");
+    setGroup(board, batch, GroupSet::Eq);
+    check(batch.at("ch1.mid") == .5f && batch.at("geq0") == .5f, "Flatten gain bands");
+    setGroup(board, batch, GroupSet::Outputs, true);
+    setGroup(board, batch, GroupSet::Subgroups, false);
+    check(batch.at("return.level") == unity && batch.at("main.level") == unity &&
+              batch.at("sub" + spec.groups.front() + ".left.level") == 0,
+          "Subgroup scope");
+    setGroup(board, batch, GroupSet::FxSends, true);
+    check(batch.at("ch1.fx") == sendUnity && batch.at("ch1.aux1") == 0, "FX only");
     s.setLoop(20, 10);
     s.cycling = true;
     s.play();
@@ -364,7 +431,7 @@ void checkTimeline(const Spec& spec, const Layout& board) {
     sources.sync(s, 4);
     PatchBay bay;
     auto controls = board.defaults();
-    auto levels = [&] { return bay.feeds(sources, s, board, controls, 1); };
+    auto levels = [&] { return bay.feeds(sources, sources.levels(s, 1), board, controls); };
     auto lamp = [&](string id) { return simulate(spec, board, controls, 1, {}, levels()).lamps.at(id); };
     check(lamp("ch1.sig") == 0 && lamp("ch2.sig") == 0, "No implicit routing");
     SourceId drums{s.tracks.front().id, 0}, live{0, 0}, other{0, 1};
@@ -482,6 +549,7 @@ void checkStage() {
     SourceId l{s.tracks[1].id, 0}, r{l.track, 1};
     auto& data = registry.sources;
     check(data.at(l).name == "Accordion L" && data.at(r).name == "Accordion R", "Stereo labels");
+    data.at(r).icon = Icon::Bass;
     data.at(r).properties = presets[4];
     WorkspaceLayout stage;
     stage.init(800);
@@ -489,7 +557,7 @@ void checkStage() {
     auto& pos = stage.positions;
     check(pos.size() == 20 && pos.at(l).y < pos.at({0, 0}).y, "Initial type arrangement");
     auto start = stage.cloud;
-    stage.resize(registry, 260, 50);
+    stage.resize(registry, 3 * WorkspaceLayout::cellWidth + 2 * WorkspaceLayout::margin, 50);
     check(stage.cloud.h > start.h && stage.columns == 3, "Narrow reflow");
     stage.resize(registry, start.w, start.h);
     auto left = pos.at(l);
@@ -512,8 +580,8 @@ void checkStage() {
     s.append({last});
     registry.sync(s, 10);
     stage.sync(registry);
-    check(pos.at(r).x == 210 && data.at(r).color == 9 && data.at(l).name == "Acoustic L" &&
-              data.at(r).properties.signal == Signal::Instrument &&
+    check(pos.at(r).x == 210 && data.at(r).color == 9 && data.at(r).illustration() == Icon::Bass &&
+              data.at(l).name == "Acoustic L" && data.at(r).properties.signal == Signal::Instrument &&
               data.at(l).properties.signal == Signal::Line,
           "Identity through rename, removal and append");
     stage.arrange(registry, Arrangement::Number);

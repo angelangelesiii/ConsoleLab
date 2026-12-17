@@ -533,6 +533,180 @@ for name, color in [
     ("red", "b9372f"),
 ]:
     make(name, lambda: saddle(color), 36)
+# Miniatures are independent orthographic illustrations with a shared 48 mm field.
+def instrument(name):
+    from mathutils import Matrix
+    bright = finish("f8f8ef", .24, .25, .19)
+    warm = finish("ecad45", .31, .48, .17)
+    satin = finish("424653", .39, .32)
+    steel = finish("cdd7e0", .29, .51, .17)
+    blue = finish("1982ec", .25, .24, .17)
+    cherry = finish("ed2620", .21, .18, .22)
+    angle = 0
+
+    def block(x, y, w, h, z, d, material, r=.25):
+        return box((x, y, z), (w, h, d), material, r)
+
+    def plate(points, z, d, material, r=.24):
+        vertices = [(x, y, v) for v in (z, z+d) for x, y in points]
+        n = len(points)
+        faces = [tuple(reversed(range(n))), tuple(range(n, 2*n))]
+        faces += [(i, (i+1)%n, (i+1)%n+n, i+n) for i in range(n)]
+        mesh = bpy.data.meshes.new("Plate")
+        mesh.from_pydata(vertices, [], faces)
+        mesh.update()
+        o = bpy.data.objects.new("Plate", mesh)
+        scene.collection.objects.link(o)
+        return part(o, material, r)
+
+    def disc(x, y, radius, z, material, squash=1, depth=1):
+        o = cylinder(radius, z, depth, material, x, y, r=.17)
+        o.scale.y = squash
+        return o
+
+    if name == "iconDynamic":
+        angle = 34
+        plate([(-3,-21),(3,-21),(4.7,6),(-4.7,6)], .4, 4, satin, .95)
+        block(0, 3, 10.6, 4, 2.6, 5, black, 1)
+        block(0, .5, 9, 1.7, 2.8, 4.9, blue)
+        block(0, -19, 6.6, 1.5, 2.6, 4.5, steel)
+        block(-2.3, -8, .6, 14, 4.36, .14, iron)
+        bpy.ops.mesh.primitive_uv_sphere_add(segments=48, ring_count=32, radius=8.4, location=(0,12,6))
+        head = part(bpy.context.object, steel)
+        for p in head.data.polygons:
+            p.use_smooth = True
+        # Crossed wires following the grille curvature.
+        for axis in range(2):
+            for i in range(-8,9):
+                v = .96*i
+                bpy.ops.mesh.primitive_torus_add(major_radius=m.sqrt(8.43**2-v*v),
+                    minor_radius=.115,major_segments=48,minor_segments=6,
+                    location=(v if axis else 0,0 if axis else v,0),
+                    rotation=(0,m.pi/2,0) if axis else (m.pi/2,0,0))
+                obj = part(bpy.context.object, iron)
+                obj.matrix_world = Matrix.Translation((0,12,6)) @ Matrix.Rotation(.65,4,'Z') @ obj.matrix_world
+        block(0,12,17.7,1.9,13.7,1.4,iron,.5)
+        block(0,12.5,17.6,.72,14.4,.35,bright)
+    elif name == "iconCondenser":
+        angle = 18
+        body = finish("d9b679",.34,.52,.14)
+        block(0,-18,8,6,3,5,iron,1)
+        block(0,-7,15,20,4,7,body,2.2)
+        block(0,10,16.4,21,4,7,warm,3)
+        block(0,10,14.2,18.8,7,3,black,1.35)
+        for i in range(15):
+            block(0,2+i*1.13,13.3,.68,8.6,.5,body)
+        for i in range(-5,6):
+            block(i*1.1,10,.39,17,8.8,.35,bright)
+        block(0,10,1.65,19,9,1,warm)
+        block(0,.2,16.3,2,7.7,2,iron)
+        block(0,-14,15,1.45,7.4,1,bright)
+        disc(0,-6,2.6,7.7,black)
+        disc(0,-6,1.45,8.3,cherry)
+    elif name == "iconRibbon":
+        angle = 9
+        block(0,-13,3.2,16,2.3,3,steel)
+        block(0,-18,11,2,1.5,2,black)
+        block(0,-12,21,2.6,2.7,2.4,steel)
+        for side in [-1,1]:
+            block(side*10, -3, 2.3,20,3,3,steel)
+            disc(side*9.7,5,2,6,warm)
+        block(0,5,15.7,30,4,7,steel,3.4)
+        block(0,5,13,26,7,3,black,1.45)
+        for i in range(-5,6):
+            block(0,5+i*2.1,12.7,1,8.6,.85,steel)
+        block(0,5,2.5,26,9,1,steel)
+        block(0,5,4,5,10,.7,cherry)
+    elif name in ("iconElectric","iconBass","iconAcoustic"):
+        angle = -38 if name != "iconBass" else -49
+        acoustic = name == "iconAcoustic"
+        bass = name == "iconBass"
+        maple = finish("efad56",.35,0,.18)
+        rose = finish("683121",.47)
+        if acoustic:
+            pts = [(0,-22),(5,-21),(9,-18),(10,-14),(9,-11),(6.7,-8),(7.6,-4),
+                   (7.2,-1),(5,1),(0,2)]
+            pts += [(-x,y) for x,y in reversed(pts[1:-1])]
+        else:
+            pts = [(-3,-21),(3,-21),(7,-19),(8,-16),(7,-12),(5.8,-9),
+                   (6,-6),(8,-4),(8.4,-1),(6.8,-2),(4,-4),(2,-3),
+                   (-2,-2),(-4,0),(-5,4 if bass else 2),(-7,1),(-8,-3),
+                   (-7,-6),(-6,-9),(-9,-14),(-9,-17),(-7,-20)]
+        if bass:
+            pts = [(x*.86,(y+22)*.84-22) for x,y in pts]
+        plate(pts,1,3,bright if acoustic else rose if bass else cherry,.85)
+        if acoustic or bass:
+            plate([(x*(.91 if acoustic else .71),(y+10)*(.91 if acoustic else .79)-10) for x,y in pts],4,.6,maple if acoustic else finish("8f3f13",.24,.15,.12))
+        if acoustic:
+            disc(0,-7,4.2,4.9,rose)
+            disc(0,-7,3.55,5.4,bright)
+            disc(0,-7,3.15,5.9,black)
+        else:
+            plate([(-3,-14),(4,-14),(5,-12),(3,-6),(5,-4),(0,-3),(-3,-5)],4.75,.45,
+                  black if bass else bright)
+            for yy in (-7,-11):
+                block(0,yy,6,1.85,5.8,.85,steel if bass else black)
+            for yy in (-13,-16):
+                disc(5,yy,.95,5.7,warm)
+        block(0,5 if bass else 7,3.9,27 if bass else 23,5.1,1.3,maple)
+        block(0,6,3.5,21,6,1.1,rose)
+        for j in range(12):
+            block(0,-3+j*1.56,3.5,.3,6.6,.25,steel)
+        if bass:
+            block(0,19,3.8,10,5,2,maple,.8)
+            for j in range(4):
+                disc(-2.9,15.7+j*2.5,1.28,5.4,steel)
+            block(0,5,3.2,21,6.66,.36,black)
+        else:
+            block(0,19,4,7,5,2,maple,.6)
+        for j in range(0 if bass else 3):
+            for side in (-1,1):
+                disc(side*2.4,17+j*2,.79,5.4,steel)
+        block(0,-15,7.2,1.9,6,1.5,rose if acoustic else steel)
+        for j in range(4):
+            block((j-1.5)*.68,1,.14,32,6.97,.15,bright)
+    elif name == "iconKeys":
+        angle = 21
+        block(0,0,42,23,2,4,black,1.3)
+        block(0,7,41,8,4,2,satin,.6)
+        for i in range(18):
+            px = (i-8.5)*2.12
+            block(px,-3.4,2,12.5,4,2,bright,.18)
+            if i%7 not in (2,6) and i<17:
+                block(px+1.06,-1,1.28,7.9,5.8,1.6,black,.18)
+        block(0,7,9,4.5,5,1.4,black)
+        block(0,7,7.8,3.6,6,.7,finish("2394ff",.32,0,2))
+        for i in range(5):
+            disc(-17+i*2.55,7,1,6,steel)
+            block(7+i*2.55,7,1.75,3.7,6,1,blue if i<4 else cherry)
+    else:
+        for x,y in [(-14,-5),(14,-5),(-6,6),(6,6)]:
+            block(x,y,10.4,10,3,5,blue,1.4)
+            for off in [-4,3.7]:
+                block(x,y+off,11,1.05,5.8,.9,steel)
+            disc(x,y+4,5.7,6,bright,.34)
+            for side in [-1,1]:
+                block(x+side*3,y,.7,6,5.8,.8,steel)
+        disc(0,-7,10.7,6,steel)
+        disc(0,-7,9.6,6.8,blue)
+        disc(0,-7,8.7,7.5,black)
+        disc(3,-10,2,8.1,satin)
+        for side in (-1,1):
+            x = side*15
+            block(x,5,1,18,1,1,steel)
+            disc(x,13,7,7,warm,.38)
+            disc(x,13.8,2,7.8,bright,.53)
+            disc(x,14,.9,8.2,black)
+    bpy.context.view_layer.update()
+    for obj in hardware:
+        obj.matrix_world = Matrix.Rotation(m.radians(angle),4,'Z') @ obj.matrix_world
+
+
+for name in ("iconDynamic","iconCondenser","iconRibbon","iconElectric","iconBass",
+             "iconAcoustic","iconDrums","iconKeys"):
+    make(name, lambda: instrument(name), 48)
+
+
 def plug(large):
     # Top view of the seated shell, strain relief and cable entry.
     body = finish("303137", 0.37, 0.14, grain=True)

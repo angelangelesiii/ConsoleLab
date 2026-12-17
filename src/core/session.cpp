@@ -118,6 +118,8 @@ Session Session::example() {
     auto add = [&](string name, float gain, std::initializer_list<std::pair<double, double>> ranges) {
         int n = int(s.tracks.size());
         Track track{std::move(name), gain, false, false, {}};
+        bool keys = track.name == "Keys";
+        track.channels = keys ? 2u : 1u;
         for (auto [start, length] : ranges) {
             Clip clip{start, length, {}};
             auto& trace = clip.traces.emplace_back();
@@ -168,7 +170,24 @@ Session Session::example() {
                 env = std::min(env * accent, 1.f);
                 trace.bins.push_back({-env * (.32f + .56f * noise()), env * (.37f + .63f * noise())});
             }
-            trace.build();
+            if (keys) {
+                // A shared phrase with independent left and right emphasis. Keep the
+                // original random sequence for the other demonstration tracks.
+                Envelope right;
+                right.bins.reserve(trace.bins.size());
+                for (size_t i = 0; i < trace.bins.size(); ++i) {
+                    float t = float(i) / resolution;
+                    auto& p = trace.bins[i];
+                    float balance = .36f * std::sin(t * 2.13f) + .13f * std::cos(t * 4.68f);
+                    right.bins.push_back({p.low * (.88f + balance), p.high * (.91f + balance)});
+                    p.low *= .92f - balance;
+                    p.high *= .9f - balance;
+                }
+                trace.build();
+                right.build();
+                clip.traces.push_back(std::move(right));
+            } else
+                trace.build();
             track.clips.push_back(std::move(clip));
         }
         track.id = s.nextId++;

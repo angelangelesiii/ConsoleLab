@@ -56,8 +56,59 @@ bool PatchBay::connect(const Cable& cable, const SourceRegistry& registry, const
     cables[id] = input;
     return true;
 }
-std::vector<Feed> PatchBay::feeds(const SourceRegistry& registry, const Session& s, const Layout& l,
-                                  const Values& v, double time) const {
+int sourceSegments(float level) {
+    static const auto threshold = [] {
+        std::array<float, sourceDb.size()> t{};
+        std::transform(sourceDb.begin(), sourceDb.end(), t.begin(),
+                       [](int db) { return std::pow(10.f, db / 20.f); });
+        return t;
+    }();
+    return int(std::upper_bound(threshold.begin(), threshold.end(), level) - threshold.begin());
+}
+SourceLevels SourceRegistry::levels(const Session& s, double time) const {
+    SourceLevels snapshot;
+    for (auto& [id, source] : sources) {
+        float a = 0;
+        if (id.live()) {
+            float phase = float(time) * (2.4f + .17f * id.channel) + id.channel * 3.4f;
+            a = .4f + .24f * std::sin(phase) + .12f * std::cos(phase * 3.7f);
+        } else if (source.number > 0 && source.number <= s.tracks.size()) {
+            const auto& track = s.tracks[source.number - 1];
+            if (track.id == id.track)
+                a = s.peak(track, id.channel);
+        }
+        snapshot.emplace(id, a);
+    }
+    return snapshot;
+}
+Icon Source::illustration() const {
+    if (icon != Icon::Auto)
+        return icon;
+    if (properties.signal == Signal::Microphone)
+        return properties.condenser ? Icon::Condenser : Icon::Dynamic;
+    return suggested;
+}
+static Icon guessIcon(string name) {
+    for (char& c : name)
+        c = char(std::tolower(static_cast<unsigned char>(c)));
+    for (auto [part, icon] : {std::pair{"drum", Icon::Drums},
+                              {"kick", Icon::Drums},
+                              {"snare", Icon::Drums},
+                              {"bass", Icon::Bass},
+                              {"acoustic", Icon::Acoustic},
+                              {"guitar", Icon::Electric},
+                              {"keys", Icon::Keys},
+                              {"piano", Icon::Keys},
+                              {"synth", Icon::Keys},
+                              {"ribbon", Icon::Ribbon},
+                              {"vocal", Icon::Dynamic},
+                              {"mic", Icon::Dynamic}})
+        if (name.find(part) != string::npos)
+            return icon;
+    return Icon::Auto;
+}
+std::vector<Feed> PatchBay::feeds(const SourceRegistry& registry, const SourceLevels& levels,
+                                  const Layout& l, const Values& v) const {
     std::vector<Feed> result(l.strips.size());
     for (size_t i = 0; i < result.size(); ++i) {
         const auto& strip = l.strips[i];
@@ -71,15 +122,10 @@ std::vector<Feed> PatchBay::feeds(const SourceRegistry& registry, const Session&
             if (p.signal == Signal::Microphone && p.condenser &&
                 (!mic || !p.balanced || p.connector != Connector::Xlr || !v.at(key + ".phantom")))
                 return 0.f;
-            float a = 0;
-            if (id.live()) {
-                float phase = float(time) * (2.4f + .17f * id.channel) + id.channel * 3.4f;
-                a = .4f + .24f * std::sin(phase) + .12f * std::cos(phase * 3.7f);
-            } else if (it->second.number <= s.tracks.size()) {
-                auto& t = s.tracks[it->second.number - 1];
-                if (t.id == id.track)
-                    a = s.peak(t, id.channel);
-            }
+            auto level = levels.find(id);
+            if (level == levels.end())
+                return 0.f;
+            float a = level->second;
             // Illustrative input references. The shared strip trim follows this stage.
             return .18f * a * std::pow(10.f, (p.dbu - (mic ? -50.f : 4.f)) / 20.f);
         };
@@ -99,7 +145,9 @@ bool SourceRegistry::sync(const Session& session, int live) {
     auto add = [&](SourceId id, string name, unsigned number, unsigned color) {
         auto it = sources.find(id);
         auto props = it == sources.end() ? (id.live() ? presets[0] : presets[2]) : it->second.properties;
-        updated.emplace(id, Source{id, std::move(name), number, color, props});
+        Icon icon = it == sources.end() ? Icon::Auto : it->second.icon;
+        Icon suggested = it == sources.end() ? guessIcon(name) : it->second.suggested;
+        updated.emplace(id, Source{id, std::move(name), number, color, props, icon, suggested});
     };
     unsigned number = 0;
     for (auto& t : session.tracks) {
@@ -118,10 +166,63 @@ bool SourceRegistry::sync(const Session& session, int live) {
     sources.swap(updated);
     return true;
 }
+void setGroup(const Layout& board, Values& state, GroupSet group, bool unityLevel) {
+    for (auto& item : board.items) {
+        if (!item.active())
+            continue;
+        auto& id = item.id;
+        bool channel = id.starts_with("ch");
+        bool fader = item.type == Part::Fader;
+        bool auxSend = item.type == Part::Pot && id.find(".aux") != string::npos;
+        bool auxMaster = item.type == Part::Pot && id.starts_with("aux") && id.ends_with(".level");
+        bool match = false;
+        switch (group) {
+        case GroupSet::AllFaders:
+            match = fader;
+            break;
+        case GroupSet::Inputs:
+            match = fader && channel;
+            break;
+        case GroupSet::Subgroups:
+            match = fader && id.starts_with("sub");
+            break;
+        case GroupSet::Outputs:
+            match = fader && !channel;
+            break;
+        case GroupSet::Aux:
+            match = auxSend || auxMaster;
+            break;
+        case GroupSet::AuxSends:
+            match = auxSend;
+            break;
+        case GroupSet::AuxMasters:
+            match = auxMaster;
+            break;
+        case GroupSet::FxSends:
+            match = channel && id.ends_with(".fx");
+            break;
+        case GroupSet::Pan:
+            match = id.ends_with(".pan");
+            break;
+        case GroupSet::Eq:
+            match = item.type == Part::Slider || item.skin == "eq";
+            break;
+        case GroupSet::Listen:
+            match = id.ends_with(".pfl") || id.ends_with(".afl");
+            break;
+        default:
+            break;
+        }
+        if (match)
+            state.at(id) = group == GroupSet::Pan || group == GroupSet::Eq ? .5f
+                           : unityLevel                                    ? (fader ? unity : sendUnity)
+                                                                           : 0.f;
+    }
+}
 void WorkspaceLayout::init(float deskWidth) {
-    columns = std::max(2, int(deskWidth / cellWidth));
+    columns = std::max(2, int(std::round(deskWidth / cellWidth)));
     float width = columns * cellWidth + 2 * margin;
-    cloud = {(deskWidth - width) / 2, -46, width, 0};
+    cloud = {(deskWidth - width) / 2, -62, width, 0};
 }
 void WorkspaceLayout::grow(float height) {
     if (height > cloud.h) {
@@ -186,7 +287,7 @@ void WorkspaceLayout::arrange(const SourceRegistry& registry, Arrangement order)
 }
 void WorkspaceLayout::resize(const SourceRegistry& registry, float width, float height) {
     auto top = cloud.y;
-    cloud.w = std::max(252.f, width);
+    cloud.w = std::max(3 * cellWidth + 2 * margin, width);
     cloud.h = std::max(header + cellHeight + margin, height);
     if (!automatic) {
         for (auto& [_, p] : positions) {

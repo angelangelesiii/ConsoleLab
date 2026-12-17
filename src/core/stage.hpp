@@ -26,17 +26,24 @@ inline constexpr std::array<Properties, 5> presets{
      {},
      {Signal::Line, Connector::Ts, false, false, -8},
      {Signal::Instrument, Connector::Ts, false, false, -20}}};
+enum class Icon { Auto, Dynamic, Condenser, Ribbon, Electric, Bass, Acoustic, Drums, Keys };
+using SourceLevels = std::map<SourceId, float>;
+inline constexpr std::array sourceDb{-48, -24, -12, -6, 0};
+int sourceSegments(float level);
 struct Source {
     SourceId id;
     string name;
     unsigned number = 0, color = 0;
     Properties properties;
+    Icon icon = Icon::Auto, suggested = Icon::Auto;
+    Icon illustration() const;
 };
 struct SourceRegistry {
     std::map<SourceId, Source> sources;
     uint64_t revision = 0;
     int liveCount = -1;
     bool sync(const Session&, int live);
+    SourceLevels levels(const Session&, double time) const;
 };
 struct Cable {
     SourceId source;
@@ -48,16 +55,35 @@ struct PatchBay {
     SourceId at(const string& input) const;
     void reconcile(const SourceRegistry&, const Layout&);
     bool connect(const Cable&, const SourceRegistry&, const Layout&, bool confirmed = false);
-    std::vector<Feed> feeds(const SourceRegistry&, const Session&, const Layout&, const Values&,
-                            double time) const;
+    std::vector<Feed> feeds(const SourceRegistry&, const SourceLevels&, const Layout&,
+                            const Values&) const;
 };
 string mismatch(const Properties&, const string& input);
 string inputLabel(const string& input);
 struct Location {
     float x = 0, y = 0;
 };
+enum class GroupSet {
+    AllFaders,
+    Inputs,
+    Subgroups,
+    Outputs,
+    Aux,
+    AuxSends,
+    AuxMasters,
+    FxSends,
+    Pan,
+    Eq,
+    Listen,
+    Reset,
+    Disconnect
+};
+void setGroup(const Layout&, Values&, GroupSet, bool unityLevel = false);
 struct WorkspaceLayout {
-    static constexpr float cellWidth = 78, cellHeight = 58, header = 26, margin = 9;
+    static constexpr float cellWidth = 90, cellHeight = 74, header = 26, margin = 9;
+    static constexpr Location socketOffset{cellWidth * .5f + 5, 34};
+    static Rect grabTab(float width) { return {width * .5f - 42, -28, 84, 18}; }
+    static Rect optionsTab(float width, float height) { return {width * .5f - 49, height + 11, 98, 22}; }
     Location desk{};
     Rect cloud{};
     std::map<SourceId, Location> positions;

@@ -91,7 +91,10 @@ struct Desk : visage::ApplicationWindow {
                 icon = Cursor::Drag;
             else if (stage.socket(p))
                 icon = Cursor::Pointing;
-        } else if (stage.handle(p, board, kit.theme.wood))
+        } else if (WorkspaceLayout::optionsTab(board.w, board.h)
+                       .contains(p.x - stage.layout.desk.x, p.y - stage.layout.desk.y))
+            icon = Cursor::Pointing;
+        else if (stage.handle(p, board, kit.theme.wood))
             icon = Cursor::Drag;
         else if (!stage.port(p, board).empty())
             icon = Cursor::Pointing;
@@ -219,6 +222,10 @@ struct Desk : visage::ApplicationWindow {
             r = {l.master - 5, kit.theme.jacks - 3, l.w - l.master + 12, l.bed - kit.theme.jacks + 5};
         bool overview = which == 1 || which >= 5;
         if (workspace) {
+            if (which == 1 || which == 5) {
+                r.y = -34;
+                r.h = l.h + 73;
+            }
             r.x += stage.layout.desk.x;
             r.y += stage.layout.desk.y;
             if (which == 5)
@@ -257,6 +264,7 @@ struct Desk : visage::ApplicationWindow {
     double hoverUntil = 0;
     int dragged = -1;
     bool space = false, panning = false, showValues = true, fullscreen = false, fixedTime = false;
+    bool clearConnections = false;
     bool setup = false, confirm = false, pendingValues = true;
     Point last{};
     Spec pending;
@@ -439,6 +447,22 @@ struct Desk : visage::ApplicationWindow {
             }
             if (stage.popup != ui::Stage::Popup::None) {
                 stage.down(e, world(p), board, kit.theme.wood);
+                if (stage.command) {
+                    auto [action, up] = *stage.command;
+                    stage.command.reset();
+                    if (action == GroupSet::Reset || action == GroupSet::Disconnect) {
+                        confirm = true;
+                        clearConnections = action == GroupSet::Disconnect;
+                        buttons.clear();
+                    } else {
+                        setGroup(board, controls, action, up);
+                        flash(action == GroupSet::Pan      ? "Pan and balance centered"
+                              : action == GroupSet::Eq     ? "EQ flattened"
+                              : action == GroupSet::Listen ? "PFL and AFL cleared"
+                              : up                         ? "Levels set to unity"
+                                                           : "Levels set to −∞");
+                    }
+                }
                 if (stage.popup == ui::Stage::Popup::None && (view == 5 || view == 6))
                     preset(view);
                 redraw();
@@ -617,6 +641,14 @@ struct Desk : visage::ApplicationWindow {
                 updateCursor();
                 return true;
             }
+            if (stage.popup == ui::Stage::Popup::Set && k == Key::Escape) {
+                stage.popup = ui::Stage::Popup::Console;
+                return true;
+            }
+            if (stage.popup == ui::Stage::Popup::Icons && k == Key::Escape) {
+                stage.popup = ui::Stage::Popup::Properties;
+                return true;
+            }
             if (stage.popup != ui::Stage::Popup::None) {
                 stage.dismiss();
                 return true;
@@ -712,11 +744,16 @@ struct Desk : visage::ApplicationWindow {
     }
     void choose(const string& action) {
         if (action == "cancel") {
-            setup = confirm = false;
+            clearConnections = setup = confirm = false;
             return;
         }
         if (action == "accept") {
-            if (confirm) {
+            if (confirm && clearConnections) {
+                stage.resetPatch();
+                stage.bay.cables.clear();
+                clearConnections = confirm = false;
+                flash("All connections cleared");
+            } else if (confirm) {
                 tempo = {};
                 controls = board.defaults(true);
                 for (auto& [id, v] : controls)
@@ -790,9 +827,14 @@ struct Desk : visage::ApplicationWindow {
             };
             float h = confirm ? 200.f : 480.f, y = cy - h / 2;
             box(cx, cy, 564, h, base);
-            text(confirm ? "Zero the board?" : "Console setup", cx, y + 36, 510, 24, ink);
+            text(clearConnections ? "Clear all connections?"
+                 : confirm        ? "Reset the board?"
+                                  : "Console setup",
+                 cx, y + 36, 510, 24, ink);
             if (confirm) {
-                text("Lower all faders and restore default control positions.", cx, cy - 9, 510, 16, dim);
+                text(clearConnections ? "Disconnect all cables and keep the current controls."
+                                      : "Lower all faders and reset controls. Keep all cables.",
+                     cx, cy - 9, 510, 16, dim);
             } else {
                 int j = 0;
                 for (auto& [n, counts] : pending.presets) {
@@ -821,7 +863,11 @@ struct Desk : visage::ApplicationWindow {
                      y + 392, 548, 14, dim);
             }
             button("cancel", "Cancel", cx - 90, y + h - 42, 154);
-            button("accept", confirm ? "Zero board" : "Apply", cx + 90, y + h - 42, 154, true);
+            button("accept",
+                   clearConnections ? "Disconnect all"
+                   : confirm        ? "Reset board"
+                                    : "Apply",
+                   cx + 90, y + h - 42, 154, true);
         } else {
             if (!stage.feedback.empty()) {
                 flash(stage.feedback, 2.6);
@@ -843,7 +889,7 @@ struct Desk : visage::ApplicationWindow {
                 message = stage.trace;
                 remaining = stage.held ? 1. : hoverUntil - now();
             }
-            if (!message.empty() && stage.popup != ui::Stage::Popup::Confirm) {
+            if (!message.empty() && stage.popup == ui::Stage::Popup::None) {
                 float a = clamp(float(remaining) * 4);
                 auto fade = [&](unsigned color) {
                     return (color & 0xffffffu) | (unsigned(a * (color >> 24)) << 24);
@@ -866,8 +912,12 @@ struct Desk : visage::ApplicationWindow {
         if (workspace && stage.sync(shell.session, board) && (view == 5 || view == 6))
             preset(view);
         auto time = fixedTime ? 1.25 : now();
-        auto sources = workspace ? stage.bay.feeds(stage.registry, shell.session, board, controls, time)
-                                 : std::vector<Feed>{};
+        std::vector<Feed> sources;
+        if (workspace) {
+            auto levels = stage.registry.levels(shell.session, time);
+            stage.updateLamps(levels, kit.theme, fixedTime ? -1 : time);
+            sources = stage.bay.feeds(stage.registry, levels, board, controls);
+        }
         auto s = simulate(kit.spec, board, controls, time, tempo, sources);
         paint.workspace = workspace;
         paint.grid = shell.grid;
@@ -939,9 +989,25 @@ struct Desk : visage::ApplicationWindow {
         }
         preset(6, true);
         shot(*this, "sources");
+        for (unsigned i = 0; i < 8; ++i)
+            stage.registry.sources.at({0, i}).icon = Icon(i + 1);
+        shot(*this, "instruments");
+        for (unsigned i = 0; i < 8; ++i)
+            stage.registry.sources.at({0, i}).icon = Icon::Auto;
         preset(5, true);
         shot(*this, "desk");
-        for (unsigned i = 0; i < 5; ++i) {
+        for (unsigned i = 0; i < shell.session.tracks.size(); ++i) {
+            if (shell.session.tracks[i].channels == 2) {
+                auto strip = std::find_if(board.strips.begin(), board.strips.end(),
+                                          [](const Strip& c) { return c.stereo; });
+                if (strip != board.strips.end()) {
+                    stage.bay.connect({{shell.session.tracks[i].id, 0}, strip->id + ".line"},
+                                      stage.registry, board);
+                    stage.bay.connect({{shell.session.tracks[i].id, 1}, strip->id + ".right"},
+                                      stage.registry, board);
+                }
+                continue;
+            }
             stage.bay.connect({{shell.session.tracks[i].id, 0}, "ch" + std::to_string(i + 1) + ".line"},
                               stage.registry, board);
             controls["ch" + std::to_string(i + 1) + ".mic"] = 0;
@@ -950,12 +1016,15 @@ struct Desk : visage::ApplicationWindow {
         for (unsigned i = 0; i < 4; ++i)
             stage.bay.connect({{0, i}, "ch" + std::to_string(i + 6) + ".xlr"}, stage.registry, board);
         controls["ch7.phantom"] = 1;
-        target.frame({-35, stage.layout.cloud.y - 10, 530, 340}, float(width()), float(height()) - 130);
+        target.frame({-35, stage.layout.cloud.y - 10, 645, 365}, float(width()), float(height()) - 130);
         cam = target;
         shot(*this, "patch");
         auto p = stage.layout.positions.at({0, 1});
-        stage.mouse = {width() / 2.f + (stage.layout.cloud.x + p.x + 39 - cam.x) * cam.z,
-                       height() / 2.f + (stage.layout.cloud.y + p.y + 19 - cam.y) * cam.z};
+        stage.mouse = {width() / 2.f +
+                           (stage.layout.cloud.x + p.x + WorkspaceLayout::socketOffset.x - cam.x) * cam.z,
+                       height() / 2.f +
+                           (stage.layout.cloud.y + p.y + WorkspaceLayout::socketOffset.y - cam.y) *
+                               cam.z};
         hoverUntil = now() + 3;
         shot(*this, "trace");
         stage.mouse = {-1, -1};
@@ -1218,7 +1287,8 @@ struct Desk : visage::ApplicationWindow {
             };
             auto pos = [&](SourceId id) {
                 auto p = layout.positions.at(id);
-                return screen(layout.cloud.x + p.x + 39, layout.cloud.y + p.y + 19);
+                return screen(layout.cloud.x + p.x + WorkspaceLayout::socketOffset.x,
+                              layout.cloud.y + p.y + WorkspaceLayout::socketOffset.y);
             };
             preset(6, true);
             repaint(*this);
@@ -1229,6 +1299,15 @@ struct Desk : visage::ApplicationWindow {
                       registry.at(first).properties.connector == Connector::Xlr,
                   "Condenser preset");
             shot(*this, "properties");
+            field(Field::Pick);
+            shot(*this, "icon-picker");
+            field(Field::IconChoice, int(Icon::Acoustic));
+            check(registry.at(first).illustration() == Icon::Acoustic &&
+                      registry.at(first).properties.condenser,
+                  "Independent icon selector");
+            field(Field::Pick);
+            field(Field::IconChoice, 0);
+            check(registry.at(first).illustration() == Icon::Condenser, "Restore automatic icon");
             field(Field::Mic, 0);
             field(Field::Signal, 3);
             field(Field::Connector, 2);
@@ -1267,7 +1346,7 @@ struct Desk : visage::ApplicationWindow {
             auto b = mute->box;
             gesture(screen(layout.desk.x + b.x + b.w / 2, layout.desk.y + b.y + b.h / 2));
             check(controls.at(mute->id) != wasMuted, "Moved console hit alignment");
-            gesture(screen(layout.desk.x + board.w * .5f, layout.desk.y - 6), false, 8, 4);
+            gesture(screen(layout.desk.x + board.w * .5f, layout.desk.y - 19), false, 8, 4);
             check(std::abs(layout.desk.x - 56) < .01f, "Grab tab");
             bool playing = s.playing;
             keyPress(visage::KeyEvent(Key::Space, visage::kModifierRegCtrl, true));
@@ -1319,6 +1398,32 @@ struct Desk : visage::ApplicationWindow {
             gesture(pos(one));
             gesture({40, 250});
             check(!stage.bay.cables.contains(one), "Click away disconnects");
+            auto options = [&] {
+                auto tab = WorkspaceLayout::optionsTab(board.w, board.h);
+                gesture(screen(layout.desk.x + tab.x + tab.w / 2, layout.desk.y + tab.y + tab.h / 2));
+                check(stage.popup == ui::Stage::Popup::Console, "Open console options");
+            };
+            noticeUntil = tipUntil = 0;
+            options();
+            shot(*this, "options");
+            field(Field::Set, 1);
+            shot(*this, "levels");
+            field(Field::Group, int(GroupSet::Inputs) * 2 + 1);
+            check(controls.at("ch1.level") == unity, "Input faders at unity");
+            options();
+            field(Field::Group, 2 * int(GroupSet::Disconnect));
+            choose("cancel");
+            check(!stage.bay.cables.empty(), "Cancel disconnection");
+            options();
+            field(Field::Group, 2 * int(GroupSet::Reset));
+            choose("accept");
+            check(controls.at("ch1.level") == 0 && !stage.bay.cables.empty(), "Reset preserves patch");
+            controls.at("ch1.level") = unity;
+            options();
+            field(Field::Group, 2 * int(GroupSet::Disconnect));
+            choose("accept");
+            check(stage.bay.cables.empty() && controls.at("ch1.level") == unity,
+                  "Disconnect preserves faders");
             auto r = layout.cloud;
             gesture(screen(r.x + 2, r.y + 28), false, 158, 50);
             check(stage.selection.size() == 2, "Marquee select two sources");
@@ -1338,11 +1443,11 @@ struct Desk : visage::ApplicationWindow {
             headerClick(0, true);
             click(tracks.panel, A::Delete);
             repaint(*this);
-            check(!registry.contains(first) && registry.size() == 14, "Remove source with track");
+            check(!registry.contains(first) && registry.size() == 15, "Remove source with track");
             keyPress(visage::KeyEvent(Key::F2, 0, true));
             choose("live+");
             choose("accept");
-            check(stage.live == 11 && registry.size() == 15, "Change live count");
+            check(stage.live == 11 && registry.size() == 16, "Change live count");
             Track stereo;
             stereo.name = "Piano";
             stereo.channels = 2;
@@ -1359,6 +1464,7 @@ struct Desk : visage::ApplicationWindow {
                                   true);
             constexpr int stageFrames = 60;
             preset(5, true);
+            fixedTime = false;
             double stageStart = now();
             for (int i = 0; i < stageFrames; ++i) {
                 stage.mouse = pos(left);
@@ -1367,6 +1473,18 @@ struct Desk : visage::ApplicationWindow {
             takeScreenshot();
             report << "Workspace with cloud and 11 cables " << stageFrames / (now() - stageStart)
                    << " fps incl. final readback" << std::endl;
+            fixedTime = true;
+            setWindowless(720, 520);
+            preset(5, true);
+            repaint(*this);
+            options();
+            field(Field::Set, 1);
+            check(stage.menu.y >= 34 && stage.menu.x >= 0 && stage.menu.y + stage.menu.h <= height() &&
+                      stage.menu.x + stage.menu.w <= width(),
+                  "Options fit minimum window");
+            shot(*this, "small-options");
+            keyPress(visage::KeyEvent(Key::Escape, 0, true));
+            check(stage.popup == ui::Stage::Popup::Console, "Escape returns from Set");
         }
     }
     void verify(const fs::path& path) {

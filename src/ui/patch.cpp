@@ -4,12 +4,9 @@
 namespace lab::ui {
 namespace {
 constexpr SourceId loose{0, ~0u};
-constexpr float dx = WorkspaceLayout::cellWidth * .5f, dy = 19;
+constexpr float dx = WorkspaceLayout::socketOffset.x, dy = WorkspaceLayout::socketOffset.y;
 Location center(Rect r) {
     return {r.x + r.w / 2, r.y + r.h / 2};
-}
-Rect tab(float width) {
-    return {width * .5f - 39, -12, 78, 13};
 }
 float distance(Location a, Location b) {
     return std::hypot(a.x - b.x, a.y - b.y);
@@ -48,18 +45,18 @@ Lead route(Location source, Location jack, Rect desk, Rect cloud, float pitch, b
     Lead line{{source}, color, bigStart, bigEnd, std::move(label)};
     float side = source.x < desk.x + desk.w * .5f ? -1.f : 1.f;
     float lane = std::fmod(std::abs(jack.x - desk.x) * .179f, 13.f);
-    float back = desk.y - 16 - lane;
+    float back = desk.y - 36 - lane;
     float portX = jack.x + (bigEnd ? 0.f : pitch * .415f * (right ? 1.f : -1.f));
-    float exitX = source.x + (portX < source.x ? -37.f : 37.f);
+    float exitX = source.x - dx + WorkspaceLayout::cellWidth - 1.6f;
     if (!snapped || !cloud.contains(source.x, source.y)) {
         line.curve({source.x, source.y - 31}, {jack.x, jack.y - 40}, jack);
         return line;
     }
     // Keep the cable in the gutters beside the source tags until it clears the cloud.
     bool around = source.y >= desk.y - 5;
-    if (around)
-        exitX = source.x + (bigStart ? 37.f : -37.f);
-    line.curve({source.x, source.y - 19}, {exitX, source.y - 19}, {exitX, source.y + 6});
+    // Route out just below the meter, inside the gap above the name tag.
+    exitX += bigStart ? 3.2f : 0.f;
+    line.curve({source.x + 11, source.y + 18}, {exitX, source.y + 3}, {exitX, source.y + 22});
     if (around) {
         float sideX = (side < 0 ? desk.x : desk.x + desk.w) + side * (24 + lane);
         float low = std::max(cloud.y + cloud.h + 12 + lane, source.y + 35);
@@ -74,7 +71,7 @@ Lead route(Location source, Location jack, Rect desk, Rect cloud, float pitch, b
     } else {
         float bend = std::min(24.f, std::abs(portX - exitX) * .35f);
         float sign = portX > exitX ? 1.f : -1.f;
-        float entry = std::max(source.y + 10, back - 22);
+        float entry = std::max(source.y + 22, back - 22);
         line.path.push_back({exitX, entry});
         if (std::abs(portX - exitX) < 54) {
             line.curve({exitX, back + 10}, {portX, back - 14}, {portX, desk.y + 3});
@@ -94,7 +91,7 @@ Lead route(Location source, Location jack, Rect desk, Rect cloud, float pitch, b
 } // namespace
 bool Stage::handle(Location p, const Layout& l, float wood) const {
     float x = p.x - layout.desk.x, y = p.y - layout.desk.y;
-    return tab(l.w).contains(x, y) ||
+    return WorkspaceLayout::grabTab(l.w).contains(x, y) ||
            (y >= 0 && y <= l.h && ((x < 0 && x >= -wood) || (x > l.w && x <= l.w + wood)));
 }
 std::optional<SourceId> Stage::socket(Location p) const {
@@ -102,7 +99,8 @@ std::optional<SourceId> Stage::socket(Location p) const {
     if (r.contains(p.x, p.y))
         for (auto i = layout.positions.rbegin(); i != layout.positions.rend(); ++i) {
             auto a = i->second;
-            if (distance(p, {r.x + a.x + dx, r.y + a.y + dy}) < 18)
+            if (distance(p, {r.x + a.x + dx, r.y + a.y + dy}) <
+                (registry.sources.at(i->first).properties.connector == Connector::Xlr ? 17.f : 13.f))
                 return i->first;
         }
     return {};
@@ -174,18 +172,6 @@ void Stage::hardware(Canvas& c, Paint& paint, const Layout& l, const Camera& cam
         for (float t : {.23f, .5f, .77f})
             for (int j = -1; j <= 1; ++j)
                 paint.sprite(c, "grip", x(cx), y(l.h * t + j * 22), z);
-    auto b = tab(l.w);
-    c.setColor(0xe5121315);
-    c.roundedRectangle(x(b.x - 1), y(b.y - 1), 80 * z, 14 * z, 5 * z);
-    c.setColor(visage::Brush::vertical(visage::Color(0xff737678), visage::Color(0xff252629)));
-    c.roundedRectangle(x(b.x), y(b.y), b.w * z, b.h * z, 4 * z);
-    for (int i = -7; i <= 7; ++i) {
-        float u = l.w * .5f + i * 4;
-        c.setColor(0xff929292);
-        c.roundedRectangle(x(u - .8f), y(-9), 1.9f * z, 6 * z, .8f * z);
-        c.setColor(0xff1f2124);
-        c.roundedRectangle(x(u - .6f), y(-9), 1.4f * z, 5.5f * z, .7f * z);
-    }
 }
 void Stage::wires(Canvas& c, Paint& paint, const Layout& l, const Values& controlsState,
                   const Camera& cam, float w, float h, float wood) {

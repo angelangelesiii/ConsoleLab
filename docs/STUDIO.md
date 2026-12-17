@@ -30,7 +30,17 @@ There is one movable output per audio channel. Each colored playback tag carries
 - Drag a label or connector to move it. Drag a rectangle from blank cloud space to select several sources. Shift or Ctrl/Cmd toggles membership. Drag the selection as a group. Resize from the right edge, bottom edge or lower-right corner. The cloud preserves manually placed sources and stops at their bounds.
 - **Arrange** restores automatic reflow on resize. Number puts equal track and input numbers together. Type separates playback from live inputs. Name uses the parent name to keep stereo partners together. Moving any source returns to manual placement. Adding a source uses a vacant position or expands the cloud.
 - Right-click a connector to choose a preset or change its signal type, output connector, balance, microphone type and nominal output. Select Mic to expose Dynamic and Condenser. The slider and step keys cover −80 to +24 dBu in 1 dB increments. Preset levels are illustrative.
-- Playback starts as balanced line on TRS. Live starts as a dynamic mic on XLR. Choosing TS selects unbalanced operation and choosing TRS selects balanced operation. The source settings and positions last for this session. The round grille means dynamic, and the rectangular grille means condenser.
+- Playback starts as balanced line on TRS. Live starts as a dynamic mic on XLR. Choosing TS selects unbalanced operation and choosing TRS selects balanced operation. The source settings and positions last for this session. Right-click a source and choose **Icon** to open the [illustration picker](reference/icon-picker.png). Each source has its own visual override. Automatic uses the microphone type or a hint from the original track name. An unknown line source keeps the connector alone. A manual choice never changes the connector, mic type, sensitivity or level.
+
+The five lenses measure activity at the source before any cable, phantom power or console switch. The bottom three are green at −48, −24 and −12 dBFS. The next is amber at −6 and the top is red at 0. A lit source beside a dark console channel can mean the path is incomplete. Track gain, mute, solo and transport affect playback sources. Live inputs run independently.
+
+The demonstration has five tracks and six outputs. [Keys](reference/tracks-loop.png) has two separate envelopes with one set of track controls. Patch Keys L and Keys R into the L and R line inputs on a stereo strip and select LINE.
+
+### Console options
+
+Click the [lower tab](reference/options.png) to change only the selected desk. **Reset board** lowers faders and bus masters and resets controls while keeping connections. **Clear all connections** removes cables while preserving the mix. Both ask for confirmation. Neither edits tracks, tape names or source properties.
+
+[Set levels](reference/levels.png) applies 0 dB or −∞ immediately. The fader commands cover input channels, the FX return, subgroup sides and MAIN. GEQ sliders are separate. AUX send commands include the FX return’s AUX sends. AUX masters use the rotary unity mark. FX sends are separate from AUX. The other shortcuts center pan and balance, flatten channel and graphic EQ gains, or clear listen switches. Escape returns from the submenu.
 
 ### Patching
 

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "paint.hpp"
+#include "core/stage.hpp"
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
 #define STBI_NO_STDIO
@@ -127,6 +128,12 @@ void Paint::sprite(Canvas& c, const string& id, float x, float y, float scale, i
     c.setColor(tint);
     c.sprite(src, x + a.x * scale - w * .5f, y + a.y * scale - w * .5f, w, w);
 }
+void Paint::glass(Canvas& c, Rect r, float scale, float radius) {
+    c.setColor(visage::Brush::vertical(visage::Color(0xac47494d), visage::Color(0x88323338)));
+    c.roundedRectangle(r.x, r.y, r.w, r.h, radius * scale);
+    c.setColor(0x628d939a);
+    c.roundedRectangleBorder(r.x, r.y, r.w, r.h, radius * scale, 1.2f * scale);
+}
 void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const Kit& kit, const Layout& l,
                  const Values& state, const Snapshot& s, double time) {
     if (!retired.empty()) {
@@ -253,6 +260,27 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
                 for (float x = 0; x < width; x += 256)
                     c.sprite(texture, x, y, 256.f, 256.f);
         }
+        auto grip = WorkspaceLayout::grabTab(l.w), opts = WorkspaceLayout::optionsTab(l.w, l.h);
+        auto tab = [&](Rect b, float dy) {
+            glass(c, {(b.x - left) * z, (b.y + dy - top) * z, b.w * z, (b.h + 8) * z}, z, 6);
+        };
+        tab(grip, 0);
+        tab(opts, -8);
+        for (int j = -1; j <= 1; ++j)
+            for (int i = -7; i <= 7; ++i) {
+                float x = (l.w * .5f + i * 4.6f - left - 1.25f) * z,
+                      y = (grip.y + 9 + j * 4.3f - top - 1.25f) * z;
+                c.setColor(0xb0000000);
+                c.circle(x + .3f * z, y + .65f * z, 2.65f * z);
+                c.setColor(visage::Brush::vertical(visage::Color(0xffdae0e5), visage::Color(0xff555b61)));
+                c.circle(x, y, 2.5f * z);
+            }
+        label(c, "OPTIONS", (l.w * .5f - 6 - left) * z, (opts.y + 10.6f - top) * z, 69 * z, 12 * z,
+              0xffe1e6ec);
+        float arrowX = (l.w * .5f + 30 - left) * z, arrowY = (opts.y + 11 - top) * z;
+        c.setColor(0xffd3d8df);
+        c.triangle(arrowX - 4 * z, arrowY + 2 * z, arrowX + 4 * z, arrowY + 2 * z, arrowX,
+                   arrowY - 2 * z);
         for (int i = 10; i > 0; --i) {
             float spread = 1.6f * i / z;
             rect(-t.wood - 2 - spread, -9 - spread + 4 / z, l.w + 2 * t.wood + 4 + 2 * spread,

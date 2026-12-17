@@ -24,6 +24,7 @@ Run only the applicable final command. The first example regenerates the standar
 blender -b --factory-startup --python-exit-code 1 -P tools/parts.py -- key lit smallMuteLit
 blender -b --factory-startup --python-exit-code 1 -P tools/parts.py -- freq xlr trs
 blender -b --factory-startup --python-exit-code 1 -P tools/parts.py -- sourceXlr sourceTRS sourceTS plugXlr plugJack grip
+blender -b --factory-startup --python-exit-code 1 -P tools/parts.py -- iconDynamic iconCondenser iconRibbon iconElectric iconBass iconAcoustic iconDrums iconKeys
 cmake -P tests/artwork.cmake
 git status --short -- studio/art studio/assets.json tools/parts.py
 ```
@@ -66,6 +67,7 @@ A field is the square millimeter extent of **one frame**, including the transpar
 | `slider` | 256 | 15 | 0, 0.42 |
 | `xlr out` | 512 | 38 | 0, 0 |
 | `trs` | 512 | 22 | 0, 0 |
+| `iconDynamic iconCondenser iconRibbon iconElectric iconBass iconAcoustic iconDrums iconKeys` | 256 | 48 | 0, 0 |
 | `plugJack grip` | 256 | 24 | 0, 0 |
 | `plugXlr` | 256 | 32 | 0, 0 |
 | `sourceXlr` | 512 | 42 | 0, 0 |
@@ -91,3 +93,7 @@ The atlas is an 8 × 8 row-major grid from top left, 256 pixels per final frame.
 3. Build alpha-weighted levels by halving each cell down to 32 px at load time. Choose the level using projected size, zoom and display density with the existing 1.62 factor. Sample on the GPU. Preserve [sprite sizing and clipping](../tools/sprite.patch) and [batch order](../tools/order.patch). Avoid per-frame CPU resizing and atlas bleed.
 4. Composite panel finishes and section rules, calibrated legends, hardware and optical feedback in their intended order. Use Lato Regular for the faceplate, Permanent Marker and the Shantell Sans fallback for tape. Keep the two original SVG marks separate. Record every external asset in [the licensing inventory](../THIRD_PARTY_LICENSES.md).
 5. Run [headless and native verification](STUDIO.md#verification). The [artwork check](../tests/artwork.cmake) covers every registered export path, grid count, field, offset, PNG dimensions and RGBA header. It cannot validate lighting, decoded content or frame order. Follow [the visual review](UI_UX_DESIGN.md#review-the-result). For new parts update the generator, manifest, selector use, export checks and this table together. Commit the generator and final PNGs with the change.
+
+### Source miniatures
+
+Use the small instrument models in `instrument()` with the standard Cycles lights, shadow plane and transparent field. Keep the guitar neck clear of the foreground plug, angle microphones toward the upper left, and use a different body, string hardware and headstock for bass. Check both the picker and the stacked connector at workspace scale. The source meters reuse the existing four lens renders and elapsed-time optical response.

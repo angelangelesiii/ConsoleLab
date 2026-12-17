@@ -8,8 +8,22 @@ struct Stage {
     WorkspaceLayout layout;
     int live = 10;
     enum class Drag { None, Desk, Cloud, Source, Level, Resize, Marquee };
-    enum class Popup { None, Arrange, Properties, Confirm };
-    enum class Field { Order, Preset, Signal, Link, Connector, Mic, Level, Step, Close };
+    enum class Popup { None, Arrange, Properties, Icons, Confirm, Console, Set };
+    enum class Field {
+        Order,
+        Preset,
+        Signal,
+        Link,
+        Connector,
+        Mic,
+        Level,
+        Step,
+        Close,
+        Pick,
+        IconChoice,
+        Set,
+        Group
+    };
     struct Control {
         Rect box;
         Field field;
@@ -23,6 +37,10 @@ struct Stage {
     Location grip;
     Rect menu{}, level{};
     PatchBay bay;
+    std::optional<std::pair<GroupSet, bool>> command;
+    std::map<SourceId, std::array<float, sourceDb.size()>> brightness;
+    double lastLight = -1;
+    void updateLamps(const SourceLevels&, const Theme&, double time);
     std::set<SourceId> selection, initial;
     std::map<SourceId, Location> origins;
     Location anchor, cursor;

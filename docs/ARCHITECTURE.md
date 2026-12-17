@@ -44,3 +44,13 @@ nominal level, simulated phantom requirements, MIC/LINE selection and L/mono
 normalization before the existing strip processing. A right plug breaks normalization
 even when silent. The hardware-only art preview retains its synthetic test signals.
 No device or audio callback is opened.
+
+## Source activity and identity
+
+The session produces a normalized envelope per source channel. Capture it once per
+simulation step in a SourceLevels snapshot, after track mute, solo and gain but before
+patches, nominal dBu, phantom, MIC/LINE and input trim. Both the five-lens activity
+meters and the patch bay read that same snapshot. Live activity is deterministic
+and independent of transport. The illustrated icon is presentation metadata on
+the stable source ID. It has no electrical effect. The demo Keys track uses two
+deterministic envelopes under one track ID. Both follow one clip timeline.
