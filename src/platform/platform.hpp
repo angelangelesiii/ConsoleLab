@@ -19,7 +19,9 @@ class ComStaGuard {
     ComStaGuard& operator=(const ComStaGuard&) = delete;
 
   private:
+#if defined(_WIN32)
     bool initialized_ = false;
+#endif
 };
 
 // Returns the standard per-user application config directory

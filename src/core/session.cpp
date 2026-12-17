@@ -339,7 +339,10 @@ Session Session::example() {
     unsigned seed = 2442;
     auto add = [&](string name, float gain, std::initializer_list<std::pair<double, double>> ranges) {
         int n = int(s.tracks.size());
-        Track track{std::move(name), gain, true, {}};
+        Track track;
+        track.name = std::move(name);
+        track.gain = gain;
+        track.on = true;
         bool keys = track.name == "Keys";
         track.channels = keys ? 2u : 1u;
         for (auto [start, length] : ranges) {
