@@ -81,7 +81,8 @@ class AudioEngine {
     void publishSessionAndPatch(
         const Layout& patchLayout,
         std::vector<std::pair<const DecodedAudio*, std::shared_ptr<const DecodedAudio>>>*
-            missingOut);
+            missingOut,
+        bool allowSyncResample = true);
     void kickOffAsyncResample(
         std::vector<std::pair<const DecodedAudio*, std::shared_ptr<const DecodedAudio>>> missing);
 

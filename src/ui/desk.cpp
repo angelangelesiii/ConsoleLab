@@ -443,6 +443,10 @@ struct Desk : visage::ApplicationWindow {
     void setLimiterEnabled(bool on) {
         audioSettings.limiterEnabled = on;
         shell.limiterEnabled = on;
+        if (!on) {
+            shell.limiting = false;
+            shell.limHoldUntil = 0;
+        }
         if (audioStarted)
             audioEngine.setLimiterEnabled(on);
     }
@@ -474,13 +478,14 @@ struct Desk : visage::ApplicationWindow {
             shell.audioSampleRate = st.sampleRate > 0 ? st.sampleRate : 48000u;
             audioSettings.deviceId = st.deviceId;
             audioSettings.bufferSize = st.bufferSize > 0 ? st.bufferSize : audioSettings.bufferSize;
-            syncAudioControls();
-            audioEngine.setAudition(audition);
-            audioEngine.setOutputGainDb(audioSettings.outputGainDb);
-            audioEngine.setLimiterEnabled(audioSettings.limiterEnabled);
-            syncAudioSessionAndPatch();
-            if (!wasStarted)
+            if (!wasStarted) {
+                audioEngine.syncTopology(kit.spec, board, controls);
+                audioEngine.setAudition(audition);
+                audioEngine.setOutputGainDb(audioSettings.outputGainDb);
+                audioEngine.setLimiterEnabled(audioSettings.limiterEnabled);
+                syncAudioSessionAndPatch();
                 syncAudioTransport(true);
+            }
             if (!st.error.empty()) {
                 flash(st.error, 4);
             } else {
@@ -555,11 +560,13 @@ struct Desk : visage::ApplicationWindow {
             shell.phase = t;
             shell.loadedAudioBytes = ui::sessionAudioBytes(shell.session);
             syncAudioSessionIfChanged();
+            bool audioRunning = false;
             if (audioStarted) {
                 auto tel = audioEngine.pollTelemetry();
                 auto st = audioEngine.status();
+                audioRunning = st.running;
                 shell.audioSampleRate = st.sampleRate > 0 ? st.sampleRate : 48000u;
-                if (!shell.session.demo) {
+                if (!shell.session.demo && audioRunning) {
                     const double sr =
                         double(shell.audioSampleRate > 0 ? shell.audioSampleRate : 48000u);
                     const double telCursor = double(tel.playheadFrame) / sr;
@@ -591,8 +598,7 @@ struct Desk : visage::ApplicationWindow {
                     shell.clipped = tel.outputClipped;
                 }
             }
-            const bool audioDriving =
-                audioStarted && !shell.session.demo && audioEngine.status().running;
+            const bool audioDriving = audioStarted && !shell.session.demo && audioRunning;
             if (previousTick > 0) {
                 if (!audioDriving)
                     shell.session.advance(t - previousTick);
@@ -2223,12 +2229,14 @@ struct Desk : visage::ApplicationWindow {
                 shot(*this, "transport-output");
                 click(shell.panel, A::ToggleLimiter);
                 repaint(*this);
-                check(!shell.limiterEnabled && !audioSettings.limiterEnabled && !shell.outputMenuOpen,
+                check(!shell.limiterEnabled && !audioSettings.limiterEnabled &&
+                          !shell.isLimitingActive() && !shell.outputMenuOpen,
                       "Output context menu toggles limiter off");
                 rightClickOut();
                 click(shell.panel, A::ToggleLimiter);
                 repaint(*this);
-                check(shell.limiterEnabled && audioSettings.limiterEnabled,
+                check(shell.limiterEnabled && audioSettings.limiterEnabled &&
+                          !shell.isLimitingActive(),
                       "Output context menu toggles limiter back on");
                 rightClickOut();
                 click(shell.panel, A::ClearClip);

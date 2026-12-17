@@ -1324,6 +1324,79 @@ void testDezipperingAndLoopWrapSmoothness(const lab::Kit& kit) {
         }
         check(maxLoopStep < 0.05f, "Loop wrap crossfade must prevent step click across phase jump");
     }
+
+    // 3. Two rapid seeks in the same block before process(), and pause -> seek -> play within 5 ms.
+    {
+        auto v = quietDeskDefaults(board);
+        v["ch1.mic"] = 0.0f;
+        v["ch1.gain"] = 0.40f;
+        v["ch1.pan"] = 0.0f;
+        v["ch1.main"] = 1.0f;
+
+        auto reader = std::make_shared<SineReader>(sr, 48000, 1, 440.0, 0.25f);
+        auto session = std::make_shared<lab::dsp::AudioSessionSnapshot>();
+        session->sampleRate = sr;
+        session->durationFrames = 48000;
+        session->tracks.push_back({1, 1.0f, true, 1, {{0, 48000, reader}}});
+        auto patch = std::make_shared<lab::dsp::PatchSnapshot>();
+        patch->strips.resize(board.strips.size());
+        patch->strips[0].line = {0, 0, 1.0f, false, false, true};
+
+        auto graph = lab::dsp::compileGraph(kit.spec, board, v, sr, block);
+        lab::dsp::ConsoleEngine engine;
+        engine.prepare(graph, sr, block);
+        engine.setLimiterEnabled(false);
+        engine.setSessionSnapshot(session);
+        engine.setPatchSnapshot(patch);
+        engine.setTransport(true, 0, true, false, 0, 0);
+
+        pumpBlocks(engine, outL, outR, 4); // settle 5 ms fade-in; playheadFrame == 1024
+        float prev = outL.back();
+
+        constexpr double twoPi = 6.28318530717958647692;
+        const double curSample = 0.25 * std::sin(twoPi * 440.0 * 1023.0 / sr);
+        int64_t seek2 = 20000;
+        for (int64_t f = 20000; f < 20120; ++f) {
+            const double s = 0.25 * std::sin(twoPi * 440.0 * static_cast<double>(f) / sr);
+            if (std::abs(s - curSample) > 0.35) {
+                seek2 = f;
+                break;
+            }
+        }
+
+        engine.setTransport(true, 10000, true, false, 0, 0);
+        engine.setTransport(true, seek2, true, false, 0, 0);
+        float maxRapidSeekStep = 0.0f;
+        for (int b = 0; b < 4; ++b) {
+            engine.process(outL.data(), outR.data(), block);
+            maxRapidSeekStep = std::max(maxRapidSeekStep, measureMaxStep(outL, prev));
+        }
+        check(maxRapidSeekStep < 0.05f && engine.readTelemetry().playheadFrame >= seek2,
+              "Two rapid seeks in same block must crossfade without click discontinuity");
+
+        const int64_t curFrame = engine.readTelemetry().playheadFrame;
+        const double pauseCurSample =
+            0.25 * std::sin(twoPi * 440.0 * static_cast<double>(curFrame + 63) / sr);
+        int64_t seek3 = 30000;
+        for (int64_t f = 30000; f < 30120; ++f) {
+            const double s = 0.25 * std::sin(twoPi * 440.0 * static_cast<double>(f) / sr);
+            if (std::abs(s - pauseCurSample) > 0.35) {
+                seek3 = f;
+                break;
+            }
+        }
+        std::vector<float> shortL(64), shortR(64);
+        engine.setTransport(false, 0, false, false, 0, 0);
+        engine.process(shortL.data(), shortR.data(), shortL.size());
+        float maxPauseResumeStep = measureMaxStep(shortL, prev);
+        engine.setTransport(true, seek3, true, false, 0, 0);
+        for (int b = 0; b < 4; ++b) {
+            engine.process(outL.data(), outR.data(), block);
+            maxPauseResumeStep = std::max(maxPauseResumeStep, measureMaxStep(outL, prev));
+        }
+        check(maxPauseResumeStep < 0.05f && engine.readTelemetry().playheadFrame >= seek3,
+              "Pause -> seek -> play within 5 ms must crossfade without click discontinuity");
+    }
 }
 
 void testTopologyHotSwapAnd32ChPerf(const lab::Kit& kit) {
@@ -2317,6 +2390,165 @@ void testAudioEngineCalibrationAndControls(const lab::Kit& kit) {
     engine.stop();
     check(!engine.status().running, "stop() must mark backend not running");
 }
+
+void testAudioEngineStereoLiveBreakNormalization(const lab::Kit& kit) {
+    const auto board = lab::compose(kit.spec, kit.theme);
+    auto v = quietDeskDefaults(board);
+    const std::string stereoId = "ch17/18";
+    const bool hasStereoStrip = std::any_of(board.strips.begin(), board.strips.end(),
+                                            [&](const auto& s) { return s.id == stereoId && s.stereo; });
+    check(hasStereoStrip, "Expected ch17/18 stereo strip");
+    v[stereoId + ".mic"] = 0.0f;
+    v[stereoId + ".gain"] = 0.40f;
+    v[stereoId + ".pan"] = 0.5f;
+    v[stereoId + ".main"] = 1.0f;
+    v[stereoId + ".level"] = lab::unity;
+    v["main.level"] = lab::unity;
+
+    auto backend = std::make_unique<NullAudioBackend>();
+    backend->setDeviceConfig(48000, 256);
+    auto* rawBackend = backend.get();
+
+    lab::audio::AudioEngine engine(std::move(backend));
+    check(engine.start(kit.spec, board, v, "", 256), "Start AudioEngine for stereo norm test");
+
+    const auto wav = makeStereoWav16(48000, 48000, 1000.0, 0.4f, 500.0, 0.4f);
+    auto decoded = lab::audio::decodeAudioMemory(wav.data(), wav.size(), "stereo_norm_src", 48000);
+    lab::Session session;
+    session.append({decoded.track});
+    const lab::TrackId trackId = session.tracks.at(0).id;
+
+    lab::SourceRegistry reg;
+    reg.sync(session, 1); // Includes Live {0, 0}.
+    lab::PatchBay bay;
+    check(bay.connect({{trackId, 0}, stereoId + ".line"}, reg, board, true),
+          "Patch decoded track L -> ch17/18.line");
+
+    engine.syncSessionAndPatch(session, reg, bay, board);
+    engine.sendTransport(true, 0.0, true, false, 0.0, 10.0);
+    const auto normOut = rawBackend->pumpBlocks(6);
+    check(peakAbs(normOut.left) > 0.2f && peakAbs(normOut.right) > 0.2f,
+          "Unpatched ch17/18.right must normalize L to R");
+
+    check(bay.connect({{0, 0}, stereoId + ".right"}, reg, board, true),
+          "Patch silent Live source {0, 0} -> ch17/18.right");
+    engine.syncSessionAndPatch(session, reg, bay, board);
+    (void)rawBackend->pumpBlocks(2); // Drain 2 ms limiter lookahead latency from prior blocks.
+    const auto brokenOut = rawBackend->pumpBlocks(4);
+    const auto tel = engine.pollTelemetry();
+    check(peakAbs(brokenOut.left) > 0.2f && peakAbs(brokenOut.right) == 0.0f && tel.mainR == 0.0f,
+          "Silent Live source {0, 0} in ch17/18.right must break L-to-R normalization (L > 0, R == 0)");
+}
+
+void testAudioEngineNanOutputGainPreservesUnity(const lab::Kit& kit) {
+    const auto board = lab::compose(kit.spec, kit.theme);
+    auto v = quietDeskDefaults(board);
+    v["ch1.mic"] = 0.0f;
+    v["ch1.gain"] = 0.40f;
+    v["ch1.pan"] = 0.5f;
+    v["ch1.main"] = 1.0f;
+    v["ch1.level"] = lab::unity;
+    v["main.level"] = lab::unity;
+
+    auto backend = std::make_unique<NullAudioBackend>();
+    backend->setDeviceConfig(48000, 256);
+    auto* rawBackend = backend.get();
+
+    lab::audio::AudioEngine engine(std::move(backend));
+    check(engine.start(kit.spec, board, v, "", 256), "Start AudioEngine for NaN output gain test");
+    engine.setLimiterEnabled(false);
+
+    const auto wav = makeStereoWav16(48000, 48000, 1000.0, 0.4f, 1000.0, 0.4f);
+    auto decoded = lab::audio::decodeAudioMemory(wav.data(), wav.size(), "unity_stem", 48000);
+    lab::Session session;
+    session.append({decoded.track});
+    const lab::TrackId trackId = session.tracks.at(0).id;
+
+    lab::SourceRegistry reg;
+    reg.sync(session, 0);
+    lab::PatchBay bay;
+    check(bay.connect({{trackId, 0}, "ch1.line"}, reg, board, true), "Patch track -> ch1.line");
+
+    engine.syncSessionAndPatch(session, reg, bay, board);
+    engine.sendTransport(true, 0.0, true, false, 0.0, 10.0);
+    const auto unityOut = rawBackend->pumpBlocks(8);
+    float unityTailPeak = 0.0f;
+    for (size_t i = unityOut.left.size() - 256; i < unityOut.left.size(); ++i) {
+        unityTailPeak = std::max(unityTailPeak, std::abs(unityOut.left[i]));
+    }
+    check(unityTailPeak > 0.1f, "Unity baseline must produce non-zero audio");
+
+    engine.setOutputGainDb(std::numeric_limits<float>::quiet_NaN());
+    check(engine.outputGainDb() == 0.0f, "NAN outputGainDb must sanitize to 0.0f");
+    const auto afterNanOut = rawBackend->pumpBlocks(12);
+    float afterNanTailPeak = 0.0f;
+    for (size_t i = afterNanOut.left.size() - 256; i < afterNanOut.left.size(); ++i) {
+        afterNanTailPeak = std::max(afterNanTailPeak, std::abs(afterNanOut.left[i]));
+    }
+    check(afterNanTailPeak > 0.1f && std::abs(afterNanTailPeak - unityTailPeak) < 1e-3f,
+          "NAN outputGainDb must keep audio output at unity rather than muting");
+}
+
+void testAudioEngineResampleFailureSafety(const lab::Kit& kit) {
+    const auto board = lab::compose(kit.spec, kit.theme);
+    const auto v = quietDeskDefaults(board);
+
+    auto backend = std::make_unique<NullAudioBackend>();
+    backend->setDeviceConfig(96000, 256);
+    auto* rawBackend = backend.get();
+
+    lab::audio::AudioEngine engine(std::move(backend));
+    check(engine.start(kit.spec, board, v, "", 256), "Start at 96 kHz");
+
+    auto badAudio = std::make_shared<lab::audio::DecodedAudio>();
+    badAudio->nativeSampleRate = 48000;
+    badAudio->targetSampleRate = 48000;
+    badAudio->channelCount = 1;
+    badAudio->frameCount = 64;
+    badAudio->pcm.resize(1); // Corrupt length causes resampleDecodedAudio to throw.
+
+    lab::Clip badClip;
+    badClip.start = 0.0;
+    badClip.length = 64.0 / 48000.0;
+    badClip.audio = badAudio;
+    lab::Track badTrack;
+    badTrack.name = "bad_clip";
+    badTrack.channels = 1;
+    badTrack.clips.push_back(std::move(badClip));
+
+    lab::Session session;
+    session.append({std::move(badTrack)});
+    lab::SourceRegistry reg;
+    reg.sync(session, 0);
+    lab::PatchBay bay;
+    check(bay.connect({{session.tracks.at(0).id, 0}, "ch1.line"}, reg, board, true),
+          "Patch corrupt track -> ch1.line");
+
+    engine.syncSessionAndPatch(session, reg, bay, board);
+    check(engine.status().error.find("Audio resample failed") != std::string::npos,
+          "Failed synchronous resample must record warning in status().error without throwing");
+    engine.sendTransport(true, 0.0, true, false, 0.0, 1.0);
+    const auto silentOut = rawBackend->pumpBlocks(4);
+    check(peakAbs(silentOut.left) == 0.0f && peakAbs(silentOut.right) == 0.0f,
+          "Failed resample clip must remain silent");
+
+    rawBackend->setDeviceConfig(48000, 256);
+    check(engine.reconfigureDevice("", 256), "Switch to 48 kHz");
+    check(engine.status().error.empty(), "Reconfigure clears prior warning");
+
+    rawBackend->setDeviceConfig(96000, 256);
+    check(engine.reconfigureDevice("", 256), "Switch to 96 kHz triggers async resample");
+    for (int i = 0; i < 400; ++i) {
+        (void)engine.pollTelemetry();
+        if (!engine.isResampling()) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    check(!engine.isResampling(), "Async resample job must finish");
+    check(engine.status().error.empty(),
+          "pollTelemetry() must not synchronously retry failed async resample clips");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2345,6 +2577,9 @@ int main(int argc, char** argv) {
         testAudioEngineDeviceOpenFailureFallback(kit);
         testAudioEngineTopologyShrinkAuditionFallback(kit);
         testAudioEngineCalibrationAndControls(kit);
+        testAudioEngineStereoLiveBreakNormalization(kit);
+        testAudioEngineNanOutputGainPreservesUnity(kit);
+        testAudioEngineResampleFailureSafety(kit);
         std::cout << "All DSP primitives, ConsoleGraph, ConsoleEngine, AudioDecoder, and AudioEngine tests passed\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <exception>
 #include <utility>
 
 namespace lab::audio {
@@ -79,7 +80,8 @@ void AudioEngine::joinResampleJob(bool harvestIfMatching) {
 
 void AudioEngine::publishSessionAndPatch(
     const Layout& patchLayout,
-    std::vector<std::pair<const DecodedAudio*, std::shared_ptr<const DecodedAudio>>>* missingOut) {
+    std::vector<std::pair<const DecodedAudio*, std::shared_ptr<const DecodedAudio>>>* missingOut,
+    bool allowSyncResample) {
     for (auto it = resampleCache_.begin(); it != resampleCache_.end();) {
         if (it->second.sourceToken.expired()) {
             it = resampleCache_.erase(it);
@@ -130,10 +132,20 @@ void AudioEngine::publishSessionAndPatch(
                 if (!alreadyQueued) {
                     missingOut->emplace_back(srcAudio.get(), srcAudio);
                 }
-            } else {
-                auto resampled = resampleDecodedAudio(*srcAudio, activeSampleRate_);
-                entry.byRate[activeSampleRate_] = resampled;
-                reader = std::move(resampled);
+            } else if (allowSyncResample) {
+                try {
+                    auto resampled = resampleDecodedAudio(*srcAudio, activeSampleRate_);
+                    entry.byRate[activeSampleRate_] = resampled;
+                    reader = std::move(resampled);
+                } catch (const std::exception& e) {
+                    const std::string warn =
+                        std::string("Audio resample failed: ") + e.what();
+                    if (fallbackWarning_.empty()) {
+                        fallbackWarning_ = warn;
+                    } else if (fallbackWarning_.find(warn) == std::string::npos) {
+                        fallbackWarning_ += "; " + warn;
+                    }
+                }
             }
 
             if (reader) {
@@ -164,6 +176,10 @@ void AudioEngine::publishSessionAndPatch(
     auto resolveSocket = [&](const std::string& socketId) -> dsp::ResolvedFeed {
         dsp::ResolvedFeed feed{};
         const SourceId sid = lastPatchBay_.at(socketId);
+        if (!lastPatchBay_.cables.contains(sid)) {
+            return feed;
+        }
+        feed.connected = true;
         if (sid.live()) {
             return feed;
         }
@@ -182,7 +198,6 @@ void AudioEngine::publishSessionAndPatch(
         feed.sourceScale = std::pow(10.0f, (p.dbu - 4.0f) / 20.0f);
         feed.requiresPhantom = p.requiresPhantom;
         feed.balancedXlr = (p.balanced && p.connector == Connector::Xlr);
-        feed.connected = true;
         return feed;
     };
 
@@ -441,7 +456,7 @@ AuditionTarget AudioEngine::audition() const {
 
 void AudioEngine::setOutputGainDb(float db) {
     outputGainDb_ = std::isfinite(db) ? std::clamp(db, -96.0f, 18.0f) : 0.0f;
-    engine_.setOutputGainDb(db);
+    engine_.setOutputGainDb(outputGainDb_);
 }
 
 float AudioEngine::outputGainDb() const {
@@ -469,7 +484,7 @@ dsp::TelemetryFrame AudioEngine::pollTelemetry() {
         resampleFuture_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         joinResampleJob(true);
         if (hasSession_) {
-            publishSessionAndPatch(lastPatchLayout_, nullptr);
+            publishSessionAndPatch(lastPatchLayout_, nullptr, /*allowSyncResample=*/false);
         }
     }
 

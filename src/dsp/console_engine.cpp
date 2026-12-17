@@ -366,6 +366,22 @@ void ConsoleEngine::drainCommands(ConsoleGraph* graph, uint64_t activeGraphGen,
         return f;
     };
 
+    auto seekWithXfade = [&](int64_t target) noexcept {
+        if (playingActive_) {
+            if (target != playheadFrame_) {
+                if (xfadeRemaining_ == 0) {
+                    xfadeOldFrame_ = playheadFrame_;
+                }
+                xfadeTotal_ = fadeSamples_;
+                xfadeRemaining_ = fadeSamples_;
+                playheadFrame_ = target;
+            }
+        } else {
+            playheadFrame_ = target;
+            xfadeRemaining_ = 0;
+        }
+    };
+
     TransportCmd tcmd{};
     while (transportQueue_.pop(tcmd)) {
         looping_ = tcmd.looping;
@@ -376,15 +392,16 @@ void ConsoleEngine::drainCommands(ConsoleGraph* graph, uint64_t activeGraphGen,
         if (tcmd.playing) {
             if (!requestedPlaying_) {
                 if (tcmd.doSeek) {
-                    playheadFrame_ = clampFrame(tcmd.seekFrame);
+                    seekWithXfade(clampFrame(tcmd.seekFrame));
                 } else if (validLoop &&
                            (playheadFrame_ >= loopOut_ || playheadFrame_ < loopIn_)) {
-                    playheadFrame_ = loopIn_;
+                    seekWithXfade(loopIn_);
                 } else if (session != nullptr && session->durationFrames > 0 &&
                            playheadFrame_ >= session->durationFrames) {
-                    playheadFrame_ = 0;
+                    seekWithXfade(0);
+                } else if (!playingActive_) {
+                    xfadeRemaining_ = 0;
                 }
-                xfadeRemaining_ = 0;
                 pendingStopSeek_ = false;
                 if (!playingActive_) {
                     playGain_.reset(0.0f);
@@ -394,13 +411,7 @@ void ConsoleEngine::drainCommands(ConsoleGraph* graph, uint64_t activeGraphGen,
                 requestedPlaying_ = true;
             } else {
                 if (tcmd.doSeek) {
-                    const int64_t target = clampFrame(tcmd.seekFrame);
-                    if (target != playheadFrame_) {
-                        xfadeOldFrame_ = playheadFrame_;
-                        xfadeTotal_ = fadeSamples_;
-                        xfadeRemaining_ = fadeSamples_;
-                        playheadFrame_ = target;
-                    }
+                    seekWithXfade(clampFrame(tcmd.seekFrame));
                 }
                 playGain_.setTarget(1.0f, sampleRate_, 5.0f);
                 playingActive_ = true;

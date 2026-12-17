@@ -108,7 +108,7 @@ struct Shell {
     std::function<void()> onSessionChanged;
     std::function<void(bool playing, double seekSec, bool doSeek)> onTransportChanged;
     float barWidth(float windowWidth) const;
-    bool isLimitingActive() const { return limiting || phase < limHoldUntil; }
+    bool isLimitingActive() const { return limiterEnabled && (limiting || phase < limHoldUntil); }
     string outputGainLabel() const;
     void openOutputMenu(visage::Point pos);
     void notifySessionChanged() const;
