@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "platform/platform.hpp"
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 
 namespace lab::platform {
@@ -43,7 +44,26 @@ std::vector<std::filesystem::path> runPickerCommand(const char* cmd, char delim)
     return out;
 }
 
+std::optional<std::filesystem::path> firstOrNull(std::vector<std::filesystem::path> paths) {
+    if (paths.empty())
+        return std::nullopt;
+    return std::move(paths.front());
+}
+
 } // namespace
+
+std::filesystem::path userConfigDirectory() {
+#if defined(__APPLE__)
+    if (const char* home = std::getenv("HOME"); home && *home)
+        return std::filesystem::path(home) / "Library" / "Application Support" / "ConsoleLab";
+#else
+    if (const char* xdg = std::getenv("XDG_CONFIG_HOME"); xdg && *xdg)
+        return std::filesystem::path(xdg) / "ConsoleLab";
+    if (const char* home = std::getenv("HOME"); home && *home)
+        return std::filesystem::path(home) / ".config" / "ConsoleLab";
+#endif
+    return std::filesystem::current_path() / ".consolelab";
+}
 
 std::vector<std::filesystem::path> openAudioFilesDialog(void* /*ownerWindow*/) {
 #if defined(__APPLE__)
@@ -70,6 +90,87 @@ std::vector<std::filesystem::path> openAudioFilesDialog(void* /*ownerWindow*/) {
         "'Audio Files (*.wav *.flac *.mp3)' 2>/dev/null",
         '\n');
 #endif
+}
+
+std::optional<std::filesystem::path> openSingleAudioFileDialog(
+    const std::string& /*suggestedFilename*/, void* /*ownerWindow*/) {
+#if defined(__APPLE__)
+    return firstOrNull(runPickerCommand(
+        "osascript -e 'POSIX path of (choose file with prompt \"Locate Audio File\" "
+        "of type {\"wav\",\"flac\",\"mp3\"})' 2>/dev/null",
+        '\n'));
+#else
+    auto files = runPickerCommand(
+        "zenity --file-selection --title='Locate Audio File' "
+        "--file-filter='Audio Files | *.wav *.flac *.mp3 *.WAV *.FLAC *.MP3' 2>/dev/null",
+        '\n');
+    if (!files.empty())
+        return std::move(files.front());
+    return firstOrNull(runPickerCommand(
+        "kdialog --getopenfilename . 'Audio Files (*.wav *.flac *.mp3)' 2>/dev/null", '\n'));
+#endif
+}
+
+std::optional<std::filesystem::path> openFolderDialog(void* /*ownerWindow*/) {
+#if defined(__APPLE__)
+    return firstOrNull(runPickerCommand(
+        "osascript -e 'POSIX path of (choose folder with prompt "
+        "\"Select Folder to Search for Audio Files\")' 2>/dev/null",
+        '\n'));
+#else
+    auto dirs = runPickerCommand(
+        "zenity --file-selection --directory "
+        "--title='Select Folder to Search for Audio Files' 2>/dev/null",
+        '\n');
+    if (!dirs.empty())
+        return std::move(dirs.front());
+    return firstOrNull(runPickerCommand("kdialog --getexistingdirectory . 2>/dev/null", '\n'));
+#endif
+}
+
+std::optional<std::filesystem::path> openSessionFileDialog(void* /*ownerWindow*/) {
+#if defined(__APPLE__)
+    return firstOrNull(runPickerCommand(
+        "osascript -e 'POSIX path of (choose file with prompt \"Open ConsoleLab Session\" "
+        "of type {\"clsession\"})' 2>/dev/null",
+        '\n'));
+#else
+    auto files = runPickerCommand(
+        "zenity --file-selection --title='Open ConsoleLab Session' "
+        "--file-filter='ConsoleLab Sessions | *.clsession' "
+        "--file-filter='All Files | *' 2>/dev/null",
+        '\n');
+    if (!files.empty())
+        return std::move(files.front());
+    return firstOrNull(runPickerCommand(
+        "kdialog --getopenfilename . 'ConsoleLab Sessions (*.clsession)' 2>/dev/null", '\n'));
+#endif
+}
+
+std::optional<std::filesystem::path> saveSessionFileDialog(
+    const std::filesystem::path& /*defaultName*/, void* /*ownerWindow*/) {
+#if defined(__APPLE__)
+    auto res = firstOrNull(runPickerCommand(
+        "osascript -e 'POSIX path of (choose file name with prompt \"Save ConsoleLab Session\" "
+        "default name \"Untitled.clsession\")' 2>/dev/null",
+        '\n'));
+#else
+    auto files = runPickerCommand(
+        "zenity --file-selection --save --confirm-overwrite "
+        "--title='Save ConsoleLab Session' --filename='Untitled.clsession' "
+        "--file-filter='ConsoleLab Sessions | *.clsession' 2>/dev/null",
+        '\n');
+    std::optional<std::filesystem::path> res =
+        !files.empty()
+            ? std::optional<std::filesystem::path>(std::move(files.front()))
+            : firstOrNull(runPickerCommand(
+                  "kdialog --getsavefilename Untitled.clsession "
+                  "'ConsoleLab Sessions (*.clsession)' 2>/dev/null",
+                  '\n'));
+#endif
+    if (res && !res->has_extension())
+        res->replace_extension(".clsession");
+    return res;
 }
 
 } // namespace lab::platform

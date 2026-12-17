@@ -1,12 +1,12 @@
 # ConsoleLab handoff
 
-Updated 2026-12-17 · Audio Engine baseline on branch `feat/audio-engine` (branched from `test_audio_engine` @ `bd5e888`)
+Updated 2026-12-17 · Milestone 1 Phase 1 (`.clsession` save/load, Recent Sessions, Missing Media relink, empty default board)
 
 ## Start here
 
-Continue on **`feat/audio-engine`** (or merge into `main` once satisfied). Run `git status -sb` and `git worktree list` before editing.
+Run `git status -sb` and `git worktree list` before editing.
 
-The AM2442 is a native C++20 mixing console simulator with a **lock-free, real-time audio engine** (`miniaudio` `0.11.26` + optional **Windows Steinberg GPLv3 ASIO** driver support via `CONSOLE_ASIO=ON`) for imported multitrack **WAV, FLAC, and MP3** playback. Imported stems appear in the Source Cloud, patch via virtual cables into the desk, and flow through full AM2442 analog routing (`0 dB VU = +4 dBu = -18 dBFS`, `+22 dBu = 0 dBFS` rail, dual-scale `MIC` `0..+72 dB` / `LINE` `-20..+52 dB` gain, analog VU master meter `+15..-48 dB VU`, generalized `+48V` phantom gating, pre/post AUX, dry FX send/return, split stereo Subgroups, MAIN, `PFL > AFL > MAIN` monitor priority, and Control Room/Phones). Channel EQ, 7-band GEQ, 100 Hz HPF, 1-knob compressor, and the 16 FX algorithms are clean pass-throughs for now. The Night Session demo and simulated Live 1–10 inputs remain envelope-only on the silent fallback path until audio files are imported.
+The AM2442 is a native C++20 mixing console simulator with a **lock-free, real-time audio engine** (`miniaudio` `0.11.26` + optional **Windows Steinberg GPLv3 ASIO** driver support via `CONSOLE_ASIO=ON`) for imported multitrack **WAV, FLAC, and MP3** playback, plus schema-versioned **`.clsession` session saving/loading**, a persistent **File → Open recent** menu, **Missing Audio Files** relink/offline recovery, and a **clean empty default startup board** (0 tracks, 0 simulated live inputs, all faders & AUX/FX masters at `0 dB` unity, all routing switches OFF). Imported stems appear in the Source Cloud, patch via virtual cables into the desk, and flow through full AM2442 analog routing (`0 dB VU = +4 dBu = -18 dBFS`, `+22 dBu = 0 dBFS` rail, dual-scale `MIC` `0..+72 dB` / `LINE` `-20..+52 dB` gain, analog VU master meter `+15..-48 dB VU`, generalized `+48V` phantom gating, pre/post AUX, dry FX send/return, split stereo Subgroups, MAIN, `PFL > AFL > MAIN` monitor priority, and Control Room/Phones). Channel EQ, 7-band GEQ, 100 Hz HPF, 1-knob compressor, and the 16 FX algorithms are clean pass-throughs for now. The Night Session demo is available via **File → Load example** (5 envelope-only tracks + 10 simulated live inputs).
 
 Read [repository rules](AGENTS.md), [Studio guide](docs/STUDIO.md), [Architecture](docs/ARCHITECTURE.md), the [Audio Engine Design Spec](docs/superpowers/specs/2026-12-17-audio-engine-design.md), and the [ASIO, Transport & Import Design Spec](docs/superpowers/specs/2026-12-17-asio-transport-import-design.md). Native reference captures live in [docs/reference/](docs/reference/).
 
@@ -54,6 +54,7 @@ Get-Content build/perf/checks.txt
 | Area | Entry points |
 |---|---|
 | Physical layout, audition helpers & calibration | [Console definition](docs/CONSOLES.md), `src/core/console.cpp`, `src/core/layout.cpp`, `src/core/stage.cpp` |
+| `.clsession` serialization, media relinking & Recent Sessions | `src/core/session_file.hpp`, `src/core/session_file.cpp`, `src/core/session.hpp`, `src/core/session.cpp` |
 | Lock-free real-time DSP engine & limiter | `src/dsp/rt_primitives.hpp`, `src/dsp/limiter.cpp`, `src/dsp/console_graph.cpp`, `src/dsp/console_engine.cpp` |
 | Audio I/O, ASIO, WAV/FLAC/MP3 decode & orchestration | `src/audio/audio_decoder.cpp`, `src/audio/miniaudio_backend.cpp`, `src/audio/asio_backend.cpp`, `src/audio/asio_formats.hpp`, `src/audio/audio_engine.cpp` |
 | OS platform shims (Windows ASIO, COM STA, native file picker) | `src/platform/platform.hpp`, `src/platform/windows/asio_backend_win.cpp`, `src/platform/windows/platform_win.cpp`, `src/platform/posix/platform_posix.cpp` |
@@ -64,10 +65,11 @@ Get-Content build/perf/checks.txt
 ## Last verification and open work
 
 - **Windows x64 MSVC 2022 (`/W4`, 0 warnings):**
-  - `build-core` (`CONSOLE_UI=OFF`): **3/3 CTests PASS** (`desk`, `artwork`, `audio_engine`), zero audio-thread allocations (`ScopedNoAlloc`), 32-strip / 4-aux / 48 kHz / 256-sample average DSP block time **`~0.24–0.36 ms`**.
-  - `build` (`CONSOLE_UI=ON`): **3/3 CTests PASS**, **`--workspace-shots` 177/177 PASS** (`~83.4 FPS` workspace with 11 cables, `~194.4 FPS` tracks with dual-layer Peak+RMS waveforms & vertical waveform zoom), **`--verify` 37/37 PASS** (`67.8 FPS` meter / `70.9 FPS` drag on default 22-in desk; `59.5 FPS` meter / `54.0 FPS` drag on 32-mono stress case), **`--capture` 31/31 bare hardware views clean** (audition glow suppressed when `workspace == false`).
+  - `build-core` (`CONSOLE_UI=OFF`): **3/3 CTests PASS** (`desk`, `artwork`, `audio_engine`), including full `.clsession` round-trip, system-setting exclusion, relative/absolute media resolution, folder relink, `RecentSessions`, and clean default board checks.
+  - `build` (`CONSOLE_UI=ON`): **3/3 CTests PASS**, **`--workspace-shots` 193/193 PASS** (`~70.1 FPS` workspace with 11 cables, `~200.3 FPS` tracks; covers empty default startup, File menu & Open Recent flyout, Save/Open `.clsession`, dirty `*` & OS close-guard Unsaved Changes modal, Missing Audio Files relink/offline modal, and system-setting isolation), **`--verify` 39/39 PASS**, **`--capture` 31/31 bare hardware views clean**.
+  - Unverified platforms: macOS and Linux (POSIX dialog & config shims implemented in `src/platform/posix/platform_posix.cpp`, pending CI/hardware build).
 - **Open / Future work (see [docs/ROADMAP.md](docs/ROADMAP.md) for the full 7-milestone roadmap):**
-  - **M1:** `.consolelab` session saving, portable audio bundles, and one-click `.zip` session export/import.
+  - **M1 (Phase 2):** Portable project bundles (`Save Bundle / Collect Audio…`) and one-click `.zip` session export/import.
   - **M2:** Audio engine & UI/GPU optimization and hardening (`>=60 FPS` on 32-strip stress case, soak tests, cross-platform validation).
   - **M3:** Built-in AM2442 DSP (100 Hz HPF, 3-band EQ, 7-band GEQ, 1-knob compressor w/ GR LED, all 16 Kessler-Vogt FX algorithms).
   - **M4:** Reusable multi-console architecture (`2+` additional mixer families, `3+` active mixers in workspace).

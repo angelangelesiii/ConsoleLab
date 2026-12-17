@@ -52,7 +52,7 @@ Layout compose(const Spec& s, const Theme& t) {
         text(name, x + width / 2, end + 17, width - 2, name.size() > 3 ? 4.4f : 5.4f);
     };
     auto assignments = [&](const string& id, float right) {
-        key(id + ".main", "MAIN", right, top + .33f * t.travel, 11, 1, 1);
+        key(id + ".main", "MAIN", right, top + .33f * t.travel, 11, 0, 0);
         float y = top + .45f * t.travel;
         for (int i = 0; i < int(s.groups.size()); ++i) {
             key(id + ".sub" + s.groups[i], groupPair(i), right, y);
@@ -86,7 +86,7 @@ Layout compose(const Spec& s, const Theme& t) {
             const float labelStart = cx + 7, space = x + p - 1.2f - labelStart;
             add(Part::Text, labelStart + space / 2, padY, space, std::min(t.legend, space / 3.4f),
                 id + ".padLabel", padLegend());
-            knob(id + ".gain", "GAIN", "gain", cx, gain, .37f + .04f * (n % 5));
+            knob(id + ".gain", "GAIN", "gain", cx, gain, 0.f);
             lamp(id + ".sig", x + p - 4, gain - 4);
             text("SIG", x + p - 4, gain - 8, 7, t.scale);
             float leftKey = x + p * .26f, rightKey = x + p * .74f;
@@ -102,7 +102,7 @@ Layout compose(const Spec& s, const Theme& t) {
                 text("INSERT", rightKey, filterY + 6.3f, 15, 2.48f);
             }
             if (features.at("compressor")) {
-                knob(id + ".comp", "COMP", "comp", cx, comp, .18f + .1f * (n % 3));
+                knob(id + ".comp", "COMP", "comp", cx, comp, 0.f);
                 lamp(id + ".gr", x + p - 4, comp - 4);
                 text("GR", x + p - 4, comp - 8, 7, t.scale);
             } else
@@ -121,14 +121,13 @@ Layout compose(const Spec& s, const Theme& t) {
             for (int a = 0; a < s.aux; ++a) {
                 float y = sends + a * row;
                 string send = id + "." + auxName(a);
-                knob(send, "AUX " + num(a + 1), a < 2 ? "aux" : "forest", cx, y,
-                     .38f + .10f * ((n + a) % 5));
+                knob(send, "AUX " + num(a + 1), a < 2 ? "aux" : "forest", cx, y, 0.f);
                 if (s.sends[a] == "switch")
                     key(send + ".pre", "PRE", x + p * .857f, y + row * .39f, 8.1f);
                 else
                     text("PRE", x + p * .855f, y + 7.5f, 9, t.scale);
             }
-            knob(id + ".fx", "FX", "fx", cx, fx, n % 6 ? .22f + .08f * (n % 6) : 0.f);
+            knob(id + ".fx", "FX", "fx", cx, fx, 0.f);
             knob(id + ".pan", pair ? "BAL" : "PAN", "pan", cx, pan, .5f, .5f);
             key(id + ".mute", "MUTE", x + p * .42f, mute, 15);
             lamp(id + ".mute", x + p * .78f, mute, 4.7f);
@@ -137,7 +136,7 @@ Layout compose(const Spec& s, const Theme& t) {
             const float stop = x + p + (n > s.inputs ? t.tapeOverhang : 0.f);
             add(Part::Tape, (start + stop) / 2, l.bed + 2 + t.tapeHeight / 2, stop - start, t.tapeHeight,
                 id, number);
-            fader(x, p, t.faderX, id, number, "channelFader", .52f + .047f * ((n * 3) % 7));
+            fader(x, p, t.faderX, id, number, "channelFader", unity);
             key(id + ".polarity", "POLARITY", right, top + .09f * t.travel);
             line(right, top + .21f * t.travel, 11);
             assignments(id, right);
@@ -198,7 +197,7 @@ Layout compose(const Spec& s, const Theme& t) {
             track(axis, id + (side ? ".right" : ".left"), "SUB " + channel, "subFader", unity);
             text(channel, axis, end + 17, separation, 4.5f);
         }
-        key(id + ".main", "MAIN", keys, top + .20f * t.travel, 11, 1, 1);
+        key(id + ".main", "MAIN", keys, top + .20f * t.travel, 11, 0, 0);
         aflKey(id, keys);
     }
     const float mainCenter = mainX + t.mainLane / 2;

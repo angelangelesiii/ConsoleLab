@@ -676,7 +676,8 @@ void Stage::draw(Canvas& c, Paint& paint, const Camera& cam, float width, float 
         for (int j = 0; j < 2; ++j)
             circle(r.w - 16 + 4.f * j, 9 + 4.f * i, 1.8f, muted);
     if (registry.sources.empty())
-        label("Drop WAV files here or add simulated inputs in F2", r.w / 2, 54, r.w - 50, 14, muted);
+        label("Import audio in Tracks (F3) or add simulated inputs in F2", r.w / 2, 54, r.w - 50,
+              14, muted);
     else if (layout.positions.empty())
         label("All sources hidden — open Hidden to restore them", r.w / 2, 54, r.w - 50, 14, muted);
     auto source = [&](const Source& s, Location pos) {

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core/console.hpp"
+#include "core/session_file.hpp"
+#include <fstream>
 #include <iostream>
 #include <sstream>
 #include "core/stage.hpp"
@@ -882,7 +884,27 @@ int main(int argc, char** argv) {
                               a.id + " overlaps " + b.id);
                     }
                 }
-                check(simulate(s, l, v, 0).lamps.at("main.l") > 0, "Simulated input");
+                // New default board contract: all faders & AUX/FX masters at unity, all routing OFF.
+                for (const auto& strip : l.strips) {
+                    check(v.at(strip.id + ".level") == unity && v.at(strip.id + ".gain") == 0.f &&
+                              !v.at(strip.id + ".main") && !v.at(strip.id + ".subA") &&
+                              !v.at(strip.id + ".subB"),
+                          "Default strip unity & routing off");
+                }
+                check(v.at("main.level") == unity && v.at("return.level") == unity &&
+                          !v.at("return.main") && !v.at("return.subA") && !v.at("return.subB") &&
+                          v.at("fx.level") == sendUnity,
+                      "Default master unity & routing off");
+                for (const auto& group : spec.groups)
+                    check(!v.at("sub" + group + ".main"), "Default subgroup routing off");
+                for (int a = 0; a < aux; ++a)
+                    check(v.at(auxName(a) + ".level") == sendUnity, "Default aux master unity");
+                check(simulate(s, l, v, 0).lamps.at("main.l") == 0,
+                      "Default unrouted board is silent");
+                auto routed = v;
+                routed["ch1.gain"] = .5f;
+                routed["ch1.main"] = 1.f;
+                check(simulate(s, l, routed, 0).lamps.at("main.l") > 0, "Simulated input");
             }
         auto invalid = [&](Spec s) {
             try {
@@ -939,8 +961,12 @@ int main(int argc, char** argv) {
                   "Full mono controls");
         }
         auto v = l.defaults(true);
+        for (const auto& group : spec.groups)
+            check(!v.at("sub" + group + ".main"), "Reset subgroup routing off");
+        check(!v.at("return.main"), "Reset return routing off");
         for (auto& st : l.strips)
-            v[st.id + ".main"] = 0;
+            check(!v.at(st.id + ".main"), "Reset strip routing off");
+        v["subA.main"] = v["subB.main"] = v["return.main"] = 1;
         v["ch1.main"] = 1;
         v["ch1.gain"] = .49f;
         auto sim = [&] { return simulate(spec, l, v, .83); };
@@ -989,7 +1015,7 @@ int main(int argc, char** argv) {
         v["subB.mute"] = 1;
         check(read("main.l") == 0, "Sub mute");
         v["ch1.aux1"] = v["ch1.aux2"] = v["ch1.fx"] = .8f;
-        check(v.at("geq.main") && v.at("return.main") && !v.contains("return.fx"),
+        check(v.at("geq.main") && !l.defaults(true).at("return.main") && !v.contains("return.fx"),
               "Destination defaults");
         check(v.contains("ch21/22.mic") && v.contains("ch21/22.mid") &&
                   !v.contains("ch21/22.insertBypass"),
@@ -1388,6 +1414,235 @@ int main(int argc, char** argv) {
             const float maxAbs = std::max(-p.low, p.high);
             check(p.rms > 0.01f && p.rms <= maxAbs + 1e-4f,
                   "Envelope range returns valid RMS body bounded by peak amplitude");
+        }
+
+        // Milestone 1: Session::empty(), .clsession serialization, media resolution, relink, and RecentSessions.
+        {
+            const Session empty = Session::empty();
+            check(!empty.demo && empty.tracks.empty() && empty.duration() == 0.0 && empty.cursor == 0.0 &&
+                      !empty.playing && !empty.cycling,
+                  "Session::empty() starts completely clean");
+
+            const fs::path tempRoot = fs::temp_directory_path() / "consolelab_m1_session_test";
+            std::error_code ec;
+            fs::remove_all(tempRoot, ec);
+            fs::create_directories(tempRoot / "audio", ec);
+            fs::create_directories(tempRoot / "moved_stems", ec);
+            fs::create_directories(tempRoot / "sessions", ec);
+
+            const fs::path kickWav = tempRoot / "audio" / "kick.wav";
+            const fs::path snareWav = tempRoot / "moved_stems" / "snare.wav";
+            {
+                std::ofstream(kickWav, std::ios::binary) << "dummy-wav-kick";
+                std::ofstream(snareWav, std::ios::binary) << "dummy-wav-snare";
+            }
+
+            // Build a rich session with non-default topology, controls, 2-line scribble names,
+            // trimmed/duplicated clips, Source Cloud custom properties/icons/hidden/manual positions,
+            // cables, audition target, and camera.
+            Spec customSpec = spec;
+            customSpec.inputs = 32;
+            customSpec.counts = customSpec.presets.at(32);
+            customSpec.aux = 2;
+            const Layout customBoard = compose(customSpec, k.theme);
+            Values customVals = customBoard.defaults();
+            customVals["ch1.gain"] = 0.62f;
+            customVals["ch1.main"] = 1.0f;
+            customVals["ch1.subA"] = 1.0f;
+            customVals["ch1.phantom"] = 1.0f;
+            customVals["ch2.mic"] = 0.0f;
+            customVals["main.level"] = 0.84f;
+            customVals["geq3"] = 0.72f;
+            customVals["fx.select"] = customSpec.snap(0.5f);
+
+            std::map<string, string> scribble{{"ch1", "Kick\nIn"}, {"ch2", "Snare"}, {"ch3", ""}};
+            AuditionTarget customAud{AuditionBus::SubA, AuditionLegs::LeftOnly};
+
+            Session sess = Session::empty();
+            sess.bpm = 124;
+            sess.beats = 3;
+            sess.bars = false;
+            sess.cursor = 17.25;
+            sess.cycling = true;
+
+            Track t1;
+            t1.name = "Kick";
+            t1.gain = -2.5f;
+            t1.on = true;
+            t1.color = 5;
+            t1.channels = 1;
+            Clip c1;
+            c1.start = 2.0;
+            c1.length = 10.0;
+            c1.sourceOffset = 1.5;
+            c1.sourceDuration = 20.0;
+            c1.sourcePath = kickWav;
+            t1.clips.push_back(c1);
+            Clip c1Dup = c1;
+            c1Dup.start = 15.0;
+            t1.clips.push_back(c1Dup);
+
+            Track t2;
+            t2.name = "Snare";
+            t2.gain = 1.0f;
+            t2.on = false;
+            t2.color = 11;
+            t2.channels = 2;
+            Clip c2;
+            c2.start = 0.5;
+            c2.length = 8.0;
+            c2.sourceOffset = 0.0;
+            c2.sourceDuration = 8.0;
+            c2.sourcePath = tempRoot / "audio" / "snare.wav"; // intentionally missing here, lives in moved_stems!
+            t2.clips.push_back(c2);
+
+            sess.append({t1, t2});
+            sess.setLoop(4.0, 20.0);
+
+            SourceRegistry reg;
+            reg.sync(sess, 3);
+            const SourceId kickSrc{sess.tracks[0].id, 0};
+            const SourceId snareL{sess.tracks[1].id, 0};
+            const SourceId live0{0, 0};
+            reg.sources.at(kickSrc).properties = presets[1]; // Condenser +48V
+            reg.sources.at(kickSrc).icon = Icon::Drums;
+            reg.sources.at(snareL).hidden = true;
+            reg.sources.at(live0).properties.dbu = -42.0f;
+
+            WorkspaceLayout wl;
+            wl.init(customBoard.w);
+            wl.sync(reg);
+            wl.desk = {42.5f, -18.0f};
+            wl.place(kickSrc, {145.0f, 52.0f});
+
+            PatchBay bay;
+            check(bay.connect({kickSrc, "ch1.xlr"}, reg, customBoard, true), "Connect kick");
+            check(bay.connect({live0, "ch2.xlr"}, reg, customBoard, true), "Connect live0");
+
+            Camera customCam{123.5f, 456.25f, 2.75f};
+            const fs::path sessionPath = tempRoot / "sessions" / "mix_01.clsession";
+
+            // Fingerprint excludes cursor & camera, catches real edits.
+            const uint64_t fp0 = computeSessionStateFingerprint(customSpec, customVals, scribble,
+                                                                customAud, sess, reg, bay, wl, 3);
+            sess.cursor = 99.0;
+            const uint64_t fpCursor = computeSessionStateFingerprint(
+                customSpec, customVals, scribble, customAud, sess, reg, bay, wl, 3);
+            check(fp0 == fpCursor, "Session dirty fingerprint ignores transient playhead cursor");
+            sess.cursor = 17.25;
+            customVals["ch1.gain"] = 0.63f;
+            check(computeSessionStateFingerprint(customSpec, customVals, scribble, customAud, sess,
+                                                 reg, bay, wl, 3) != fp0,
+                  "Session dirty fingerprint detects control change");
+            customVals["ch1.gain"] = 0.62f;
+
+            const SessionDocument captured = captureSessionDocument(
+                customSpec, customVals, scribble, customAud, sess, reg, bay, wl, 3, customCam, 0,
+                sessionPath);
+            const Json serialized = serializeSessionDocument(captured);
+            // Verify strict exclusion of system settings & personal preferences.
+            const string dumpStr = serialized.dump();
+            for (const char* forbidden : {"audioSettings", "driver", "sampleRate", "bufferSize",
+                                          "outputGain", "limiter", "dark", "theme", "grid",
+                                          "showValues", "fullscreen"}) {
+                check(dumpStr.find(string("\"") + forbidden + "\"") == string::npos,
+                      string("System setting leaked into .clsession: ") + forbidden);
+            }
+
+            writeSessionFile(sessionPath, captured);
+            const SessionDocument loaded = readSessionFile(sessionPath);
+            check(loaded.schemaVersion == kSessionSchemaVersion && loaded.inputs == 32 &&
+                      loaded.counts == customSpec.counts && loaded.aux == 2 && loaded.liveCount == 3 &&
+                      std::abs(loaded.controls.at("ch1.gain") - 0.62f) < 1e-5f &&
+                      loaded.controls.at("ch1.main") == 1.0f &&
+                      loaded.scribbleNames.at("ch1") == "Kick\nIn" &&
+                      !loaded.scribbleNames.contains("ch3") && loaded.audition == customAud &&
+                      std::abs(loaded.deskPos.x - 42.5f) < 1e-4f && !loaded.cloudAutomatic &&
+                      std::abs(loaded.cloudPositions.at(kickSrc).x - 145.0f) < 1e-4f &&
+                      std::abs(loaded.camera.z - 2.75f) < 1e-4f && loaded.cameraView == 0 &&
+                      !loaded.demo && loaded.bpm == 124 && loaded.beats == 3 && !loaded.bars &&
+                      loaded.cycling && std::abs(loaded.cursor - 17.25) < 1e-6 &&
+                      loaded.tracks.size() == 2 && loaded.tracks[0].clips.size() == 2 &&
+                      std::abs(loaded.tracks[0].clips[0].sourceOffset - 1.5) < 1e-6 &&
+                      loaded.sourceMeta.at(kickSrc).properties.requiresPhantom &&
+                      loaded.sourceMeta.at(kickSrc).icon == Icon::Drums &&
+                      loaded.sourceMeta.at(snareL).hidden && loaded.cables.size() == 2,
+                  "Full .clsession round-trip preserves all session data");
+
+            // Relative path resolution + missing file detection + folder auto-match.
+            MediaResolution media = resolveSessionMedia(loaded, sessionPath);
+            check(media.resolved.size() == 1 && media.missing.size() == 1 &&
+                      media.missing[0].displayName == "snare.wav",
+                  "Resolves existing relative path and detects missing file once");
+            const int matched = matchMissingMediaInFolder(media.missing, tempRoot / "moved_stems");
+            check(matched == 1 && !media.missing[0].relinkedPath.empty() &&
+                      fs::exists(media.missing[0].relinkedPath),
+                  "Folder search auto-matches missing audio file");
+
+            // Relative path takes priority over stale absolute path when session + audio move together.
+            {
+                SessionDocument relDoc = loaded;
+                relDoc.tracks[0].clips[0].absolutePath = pathToUtf8(tempRoot / "nonexistent" / "kick.wav");
+                relDoc.tracks[0].clips[1].absolutePath = relDoc.tracks[0].clips[0].absolutePath;
+                MediaResolution relRes = resolveSessionMedia(relDoc, sessionPath);
+                check(relRes.resolved.contains(clipMediaKey(relDoc.tracks[0].clips[0])),
+                      "Relative path resolves even when absolute path is stale");
+            }
+            // Absolute path fallback when session file moves to a different directory.
+            {
+                const fs::path movedSession = tempRoot / "other" / "deep" / "moved.clsession";
+                MediaResolution absRes = resolveSessionMedia(loaded, movedSession);
+                check(absRes.resolved.contains(clipMediaKey(loaded.tracks[0].clips[0])),
+                      "Absolute fallback resolves when .clsession moves away from relative path");
+            }
+
+            // Invalid / unsupported schema rejection.
+            {
+                bool badFormat = false;
+                try {
+                    (void)deserializeSessionDocument(Json{{"format", "Wrong"}, {"version", 1}});
+                } catch (const std::exception&) {
+                    badFormat = true;
+                }
+                bool badVersion = false;
+                try {
+                    (void)deserializeSessionDocument(
+                        Json{{"format", kSessionFormatTag}, {"version", 999}});
+                } catch (const std::exception&) {
+                    badVersion = true;
+                }
+                check(badFormat && badVersion, "Rejects invalid format and unsupported schema version");
+            }
+
+            // RecentSessions MRU ordering, dedup, cap-10, remove, clear, and persistence.
+            {
+                const fs::path recentFile = tempRoot / "recent_sessions.json";
+                RecentSessions recent;
+                for (int i = 0; i < 12; ++i)
+                    recent.add(tempRoot / "sessions" / ("sess_" + std::to_string(i) + ".clsession"));
+                check(recent.entries.size() == RecentSessions::kMaxEntries &&
+                          recent.entries.front().name == "sess_11" &&
+                          recent.entries.back().name == "sess_2",
+                      "RecentSessions caps at 10 entries in MRU order");
+                recent.add(tempRoot / "sessions" / "sess_5.clsession");
+                check(recent.entries.size() == RecentSessions::kMaxEntries &&
+                          recent.entries.front().name == "sess_5",
+                      "RecentSessions promotes re-opened session to top without duplicating");
+                recent.save(recentFile);
+                RecentSessions reloaded;
+                reloaded.load(recentFile);
+                check(reloaded.entries.size() == RecentSessions::kMaxEntries &&
+                          reloaded.entries.front().name == "sess_5",
+                      "RecentSessions persists and reloads cleanly");
+                reloaded.remove(tempRoot / "sessions" / "sess_5.clsession");
+                check(reloaded.entries.size() == RecentSessions::kMaxEntries - 1 &&
+                          reloaded.entries.front().name == "sess_11",
+                      "RecentSessions removes single entry");
+                reloaded.clear();
+                check(reloaded.entries.empty(), "RecentSessions clears all entries");
+            }
+
+            fs::remove_all(tempRoot, ec);
         }
         std::cout << "15 layouts, calibrated faders, hit regions, routing and validation passed\n";
     } catch (const std::exception& e) {

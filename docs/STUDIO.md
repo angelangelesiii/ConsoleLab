@@ -1,6 +1,6 @@
 # ConsoleLab AM2442 teaching desk
 
-The simulator opens on the desk and Source Cloud. Imported **WAV, FLAC, and MP3** stems play through a real-time C++20 audio engine (`miniaudio` plus optional native Windows **Steinberg GPLv3 ASIO** support) with full AM2442 routing, output jack auditioning, and unified transport metering. The built-in Night Session demo and simulated Live 1–10 inputs remain envelope-only until audio files are imported. Channel EQ, 7-band GEQ, 100 Hz HPF, 1-knob compression, and built-in FX DSP algorithms remain clean pass-throughs for now. The previous GUI study in `prototypes/` is independent history.
+The simulator opens on a clean, empty desk and Source Cloud (0 tracks, 0 simulated live inputs, all faders and AUX/FX masters at `0 dB` unity, all routing switches off, controls neutral). Sessions save and load cleanly as `.clsession` files (excluding local system settings such as audio hardware and UI preferences) with a persistent **File → Open recent** menu and interactive **Missing Audio Files** relinking. Imported **WAV, FLAC, and MP3** stems play through a real-time C++20 audio engine (`miniaudio` plus optional native Windows **Steinberg GPLv3 ASIO** support) with full AM2442 routing, output jack auditioning, and unified transport metering. The built-in **Night Session** demo (available under **File → Load example**, with 5 tracks and 10 simulated live inputs) and simulated Live inputs remain envelope-only until audio files are imported. Channel EQ, 7-band GEQ, 100 Hz HPF, 1-knob compression, and built-in FX DSP algorithms remain clean pass-throughs for now. The previous GUI study in `prototypes/` is independent history.
 
 See the [handoff](../HANDOFF.md) for the current build and test results. See [architecture](ARCHITECTURE.md), [definition and routing](CONSOLES.md), [visual standards](UI_UX_DESIGN.md) and the [Cycles workflow](GUI_PROTOTYPE_PIPELINE.md) for the implementation contract.
 
@@ -20,11 +20,19 @@ You can open `build/ConsoleLab.exe` directly. Keep `Lato-Regular.ttf` beside it 
 | 5, 6 | Fit the whole workspace or focus the Source Cloud. |
 | F2 | Choose input count, stereo composition, aux count and simulated live inputs (0–64). Each pair replaces two mono inputs. Apply or cancel. |
 | T, F5, F11 | Toggle engineering readouts, force a reload, or toggle fullscreen on Windows. Other platforms use maximize and resize. |
-| R, Enter | Restore neutral controls and lower all long faders. Escape cancels. |
+| R, Enter | Restore neutral controls, turn routing off, and lower all faders and send masters to −∞. Escape cancels. |
+| Ctrl+N / Ctrl+O / Ctrl+S / Ctrl+Shift+S | New session, Open `.clsession`, Save, and Save As (prompts to save unsaved changes when dirty). |
+
+## Sessions (`.clsession`)
+
+- **Save & Open (`Ctrl+S` / `Ctrl+Shift+S` / `Ctrl+O` / `Ctrl+N`):** Saves all session-specific state to a schema-versioned `.clsession` JSON file — console topology (`inputs`, mono/stereo counts, `aux`) and simulated live input count, all console controls and 2-line scribble strips, audition target, Tracks arrangement (order, gains, ON states, colors, clip placements/trims/`sourceOffset`, relative + fallback absolute audio paths), Source Cloud properties/icons/hidden states/layout, patch cables, timeline tempo/meter/loop/playhead, and workspace camera position.
+- **System settings excluded:** Audio driver/device/sample-rate/buffer/I-O pair/output volume/limiter, dark mode, dot grid, readouts, fullscreen, transport mini mode, and Tracks view toggles (`Snap`, `Follow`, `Waveform Zoom`, scroll/zoom) are never saved in `.clsession` and remain untouched when loading sessions.
+- **Recent Sessions & Unsaved Changes:** **File → Open recent ▸** remembers up to 10 recently opened or saved `.clsession` files in the standard OS user config folder (`%APPDATA%/ConsoleLab/recent_sessions.json` on Windows, `~/Library/Application Support/ConsoleLab/` on macOS, `~/.config/ConsoleLab/` on Linux). Edits mark the title bar with `*` and prompt **Save / Don't Save / Cancel** before `New`, `Open`, `Open recent`, `Load example`, or closing the window. Launching `ConsoleLab.exe <path.clsession>` opens the session directly.
+- **Missing Audio Files:** If referenced WAV/FLAC/MP3 files moved or were deleted, opening the `.clsession` presents the **Missing Audio Files** modal with per-file **Locate…**, recursive **Search Folder…** auto-matching, **Load Offline** (preserving tracks, clip placement/trims, Source Cloud properties, and patch cables while marking missing clips visually offline), or **Cancel**.
 
 ## Source Cloud
 
-There is one movable output per audio channel. Each colored playback tag carries a play triangle, track number and name. A stereo track creates separate L and R sources. A live tag has a white dot and a red background. The ten initial live inputs are simulated. No device is opened.
+There is one movable output per audio channel. Each colored playback tag carries a play triangle, track number and name. A stereo track creates separate L and R sources. A live tag has a white dot and a red background. New sessions start empty (0 playback tracks, 0 simulated live inputs); add live inputs in `F2` or load the Night Session example (`File → Load example`) for 5 demo tracks and 10 simulated live inputs. No audio input device is opened.
 
 - Drag the cloud header to move the collection. Drag the grip tab or either wooden cheek to move the desk. Hold Ctrl + Space and drag with the hand to pan the whole workspace. Middle drag and Space + drag still work. A tap of Space alone controls playback.
 - Drag a label or connector to move it. Drag a rectangle from blank cloud space to select several sources. Shift or Ctrl/Cmd toggles membership. Drag the selection as a group. Resize from the right edge, bottom edge or lower-right corner. The cloud preserves manually placed sources and stops at their bounds.

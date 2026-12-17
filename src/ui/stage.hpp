@@ -6,7 +6,7 @@ namespace lab::ui {
 struct Stage {
     SourceRegistry registry;
     WorkspaceLayout layout;
-    int live = 10;
+    int live = 0;
     enum class Drag { None, Desk, Cloud, Source, Level, Resize, Marquee };
     enum class Popup { None, Arrange, Properties, Icons, Confirm, Console, Set, Audition, Hidden };
     enum class Field {

@@ -1,6 +1,6 @@
 # ConsoleLab Roadmap
 
-Updated 2026-12-17 · Active baseline on `main`: **AM2442** + lock-free real-time audio engine (`miniaudio` + Windows Steinberg GPLv3 ASIO), full routing, output jack auditioning, unified transport metering, full rearrangeable Track Player, and Source Cloud batch/hidden/linked-color tools.
+Updated 2026-12-17 · Active baseline: **AM2442** + lock-free real-time audio engine (`miniaudio` + Windows Steinberg GPLv3 ASIO), full routing, output jack auditioning, unified transport metering, full rearrangeable Track Player, Source Cloud batch/hidden/linked-color tools, basic **`.clsession` Save/Load + Recent Sessions + Missing Audio Files relinking**, and **clean empty default startup board** (0 tracks, 0 live inputs, unity faders & AUX/FX masters, all routing OFF).
 
 See [HANDOFF.md](../HANDOFF.md) for current build and verification numbers, [STUDIO.md](STUDIO.md) for the current feature set, [ARCHITECTURE.md](ARCHITECTURE.md) for system boundaries, and [AGENTS.md](../AGENTS.md) for engineering, real-time audio, and clean-room rules. The [original phase plan](history/ROADMAP.md) is archived for historical context only.
 
@@ -10,10 +10,10 @@ See [HANDOFF.md](../HANDOFF.md) for current build and verification numbers, [STU
 
 Enable fast iteration, classroom handoff, and reproducible teaching rigs by persisting complete workspace sessions to disk.
 
-- **Lightweight session file (`.consolelab`):** Versioned JSON format saving tracks, clip placements/trims (`sourceOffset`/`length`), track ON states/gains/colors/order, Source Cloud properties/icons/hidden states/positions, patch cables, console topology/controls/scribble strips, audition target, and audio/transport settings. Stores relative and fallback absolute paths to imported audio files, with a clean missing-file relink flow when stems move.
-- **Portable project bundle (`Save Bundle / Collect Audio…`):** Copies referenced audio stems into a self-contained project folder alongside the `.consolelab` file so teachers can move sessions between machines without broken paths.
-- **Zipped session archive (`Export / Import Session Archive…`):** One-click export packing the `.consolelab` session file and all referenced audio clips into a single `.zip` archive, and one-click import extracting and opening the complete session immediately for students.
-- **Reusable property/state serialization:** Schema-versioned, forward-compatible serialization built directly on core data structs (`Session`, `SourceRegistry`, `PatchBay`, `Layout`/`Values`, `AudioSettingsConfig`) to support future device presets and multi-console workspaces.
+- **Basic session file (`.clsession`) *(Done)*:** Versioned JSON format saving tracks, clip placements/trims (`sourceOffset`/`length`), track ON states/gains/colors/order, Source Cloud properties/icons/hidden states/positions, patch cables, console topology/controls/scribble strips, audition target, workspace camera, and musical timeline state (strictly excluding system/audio/theme preferences). Stores relative and fallback absolute paths to imported audio files, with an interactive **Missing Audio Files** relink/offline modal, persistent **File → Open recent** menu, dirty-state `*` tracking & `Save / Don't Save / Cancel` prompts (including OS window close), CLI `.clsession` launch, and a clean empty default startup board (0 tracks, 0 live, unity faders & AUX/FX masters, all routing OFF).
+- **Portable project bundle (`Save Bundle / Collect Audio…`) *(Remaining in M1)*:** Copies referenced audio stems into a self-contained project folder alongside the `.clsession` file so teachers can move sessions between machines without broken paths.
+- **Zipped session archive (`Export / Import Session Archive…`) *(Remaining in M1)*:** One-click export packing the `.clsession` session file and all referenced audio clips into a single `.zip` archive, and one-click import extracting and opening the complete session immediately for students.
+- **Reusable property/state serialization *(Foundation Done)*:** Schema-versioned, forward-compatible serialization built directly on core data structs (`SessionDocument`, `Session`, `SourceRegistry`, `PatchBay`, `Layout`/`Values`) to support future device presets and multi-console workspaces.
 
 ---
 

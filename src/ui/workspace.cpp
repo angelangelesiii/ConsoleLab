@@ -613,9 +613,18 @@ struct Command {
     const char* hint;
     A action;
     int i = -1;
+    bool dividerAfter = false;
+    bool submenu = false;
 };
 const std::array<std::vector<Command>, 5> menus{
-    {{{"Import audio files…", "Ctrl+I", A::Import}, {"Load example", "", A::Demo}, {"Exit", "", A::Exit}},
+    {{{"New session", "Ctrl+N", A::NewSession},
+      {"Open session…", "Ctrl+O", A::OpenSession},
+      {"Open recent", "", A::OpenRecent, -1, false, true},
+      {"Save", "Ctrl+S", A::SaveSession},
+      {"Save as…", "Ctrl+Shift+S", A::SaveSessionAs, -1, true, false},
+      {"Import audio files…", "Ctrl+I", A::Import},
+      {"Load example", "", A::Demo, -1, true, false},
+      {"Exit", "", A::Exit}},
      {{"Console setup", "F2", A::Setup},
       {"Audio settings…", "", A::AudioSettings},
       {"Zero board…", "R", A::Reset}},
@@ -765,10 +774,24 @@ bool Shell::overMenu(Point p) const {
 }
 void Shell::move(Point pt) {
     panel.mouse = pt;
-    if (menu >= 0)
+    if (menu >= 0) {
         for (int i = 0; i < 5; ++i)
-            if (menuRect(i).contains(pt.x, pt.y))
+            if (menuRect(i).contains(pt.x, pt.y)) {
+                if (menu != i)
+                    recentSubmenuOpen = false;
                 menu = i;
+            }
+        if (menu == 0) {
+            if (recentTriggerRect.w > 0 && recentTriggerRect.contains(pt.x, pt.y))
+                recentSubmenuOpen = true;
+            else if (recentSubmenuOpen && recentMenuRect.w > 0 && recentMenuRect.contains(pt.x, pt.y))
+                recentSubmenuOpen = true;
+            else if (fileMenuRect.w > 0 && fileMenuRect.contains(pt.x, pt.y))
+                recentSubmenuOpen = false;
+        } else {
+            recentSubmenuOpen = false;
+        }
+    }
 }
 void Shell::drag(float x) {
     if (draggingOutput && outSliderRect.w > 8) {
@@ -781,12 +804,18 @@ Hit Shell::click(Point pt) {
     Hit h = panel.held = panel.find(pt);
     if (h.action == A::Menu) {
         outputPopupOpen = false;
+        recentSubmenuOpen = false;
         menu = menu == h.index ? -1 : h.index;
         return h;
+    }
+    if (h.action == A::OpenRecent) {
+        recentSubmenuOpen = !recentSubmenuOpen;
+        return {h.box, A::Surface};
     }
     if (menu >= 0 && (h.action == A::None || pt.y < 34))
         h.action = A::Surface;
     menu = -1;
+    recentSubmenuOpen = false;
     if (h.action == A::OutputPopup) {
         outputPopupOpen = !outputPopupOpen;
         draggingOutput = false;
@@ -827,8 +856,9 @@ void Shell::draw(Canvas& c, Paint& paint, float w, float h, bool showTracks, boo
         d.label(titles[i], r, 15, white);
     }
     if (w > 915 + leftPad)
-        d.label(session.demo ? "Night Session" : "Multitrack session",
-                {std::max(w / 2 - 93, leftPad + 428), 0, 186, 34}, 14, 0xffd2d2d2);
+        d.label(displaySessionTitle(),
+                {std::max(w / 2 - 140, leftPad + 428), 0, 280, 34}, 14,
+                sessionDirty ? 0xffffd89c : 0xffd2d2d2);
     float f = transportView.amount;
     float width = barWidth(w), height = std::lerp(64.f, 38.f, f);
     Rect bar{w - width - 18, h - height - 20, width, height};
@@ -882,19 +912,32 @@ void Shell::draw(Canvas& c, Paint& paint, float w, float h, bool showTracks, boo
         outSliderRect = {};
     }
 
-    if (menu < 0)
+    if (menu < 0) {
+        fileMenuRect = recentTriggerRect = recentMenuRect = {};
+        recentSubmenuOpen = false;
         return;
+    }
     auto& items = menus[menu];
-    Rect pop{menuRect(menu).x, 33, 240, 10 + float(items.size()) * 31};
+    float totalH = 10.f;
+    for (const auto& item : items)
+        totalH += 31.f + (item.dividerAfter ? 9.f : 0.f);
+    const float popW = menu == 0 ? 256.f : 240.f;
+    Rect pop{menuRect(menu).x, 33, popW, totalH};
+    fileMenuRect = menu == 0 ? pop : Rect{};
+    recentTriggerRect = {};
+    recentMenuRect = {};
     d.shadow(pop);
     d.fill(pop, graphite, 6);
     d.border(pop, 0xff565656, 6);
     panel.add(pop, A::Surface);
     float top = pop.y + 5;
     for (auto item : items) {
-        Rect r{pop.x + 5, top, 230, 31};
+        Rect r{pop.x + 5, top, popW - 10, 31};
         panel.add(r, item.action, item.i);
-        if (d.hover(r))
+        if (item.action == A::OpenRecent)
+            recentTriggerRect = r;
+        const bool hot = d.hover(r) || (item.action == A::OpenRecent && recentSubmenuOpen);
+        if (hot)
             d.fill(r, 0xff494949, 4);
         bool enabled = (item.action == A::Theme && dark) || (item.action == A::Grid && grid) ||
                        (item.action == A::Values && values) || (item.action == A::Tracks && showTracks) ||
@@ -903,9 +946,66 @@ void Shell::draw(Canvas& c, Paint& paint, float w, float h, bool showTracks, boo
             c.setColor(white);
             c.circle(r.x + 7, top + 13, 5);
         }
-        d.label(item.text, {r.x + 19, top, 152, 31}, 15, white, true);
-        d.label(item.hint, {r.x + 170, top, 56, 31}, 13, 0xffcacaca);
+        d.label(item.text, {r.x + 19, top, popW - 108, 31}, 15, white, true);
+        if (item.submenu) {
+            float ax = r.x + r.w - 13.f, ay = top + 15.5f;
+            c.setColor(0xffcacaca);
+            c.triangle(ax - 3.f, ay - 4.5f, ax - 3.f, ay + 4.5f, ax + 3.5f, ay);
+        } else if (item.hint && *item.hint) {
+            d.label(item.hint, {r.x + r.w - 86.f, top, 80.f, 31}, 12.5f, 0xffcacaca);
+        }
         top += 31;
+        if (item.dividerAfter) {
+            d.fill({pop.x + 12.f, top + 4.f, popW - 24.f, 1.f}, 0xff444444);
+            top += 9;
+        }
+    }
+    if (menu == 0 && recentSubmenuOpen && recentTriggerRect.w > 0) {
+        const float subW = 300.f;
+        const size_t nRecent = recentSessions.size();
+        const float rowH = 31.f;
+        const float subH =
+            10.f + (nRecent == 0 ? rowH : float(nRecent) * rowH + 9.f + rowH);
+        float sx = pop.x + pop.w + 2.f;
+        if (sx + subW > w - 8.f)
+            sx = std::max(8.f, pop.x - subW - 2.f);
+        float sy = std::clamp(recentTriggerRect.y - 5.f, 33.f, std::max(33.f, h - subH - 8.f));
+        Rect sub{sx, sy, subW, subH};
+        recentMenuRect = sub;
+        d.shadow(sub);
+        d.fill(sub, graphite, 6);
+        d.border(sub, 0xff565656, 6);
+        panel.add(sub, A::Surface);
+        float ry = sub.y + 5.f;
+        if (nRecent == 0) {
+            d.label("No recent sessions", {sub.x + 16.f, ry, subW - 32.f, rowH}, 14, 0xff8d9299, true);
+        } else {
+            for (size_t idx = 0; idx < nRecent; ++idx) {
+                const auto& entry = recentSessions[idx];
+                Rect row{sub.x + 5.f, ry, subW - 10.f, rowH};
+                panel.add(row, A::OpenRecentItem, int(idx));
+                if (d.hover(row))
+                    d.fill(row, 0xff494949, 4);
+                string parentHint;
+                if (entry.path.has_parent_path()) {
+                    parentHint = pathToUtf8(entry.path.parent_path().filename());
+                }
+                d.label(entry.name, {row.x + 12.f, ry, row.w - (parentHint.empty() ? 20.f : 106.f), rowH},
+                        14.f, white, true);
+                if (!parentHint.empty()) {
+                    d.label(parentHint, {row.x + row.w - 92.f, ry, 84.f, rowH}, 11.5f, 0xff9aa0a8);
+                }
+                ry += rowH;
+            }
+            d.fill({sub.x + 12.f, ry + 4.f, subW - 24.f, 1.f}, 0xff444444);
+            ry += 9.f;
+            Rect clearRow{sub.x + 5.f, ry, subW - 10.f, rowH};
+            panel.add(clearRow, A::ClearRecent);
+            if (d.hover(clearRow))
+                d.fill(clearRow, 0xff494949, 4);
+            d.label("Clear recent", {clearRow.x + 12.f, ry, clearRow.w - 24.f, rowH}, 14.f,
+                    0xffe0a8a8, true);
+        }
     }
 }
 Tracks::Tracks(Shell& model, Paint& painter, SourceRegistry& reg)
@@ -1087,7 +1187,8 @@ void Tracks::draw(Canvas& c) {
     c.batchInDrawOrder(true);
     d.fill({0, 0, w, h}, t.base);
     d.title("Tracks", false, w);
-    d.label(s.demo ? "Night Session" : "Multitrack session", {w / 2 - 120, 0, 240, 34}, 14, 0xffcccccc);
+    d.label(shell.displaySessionTitle(), {w / 2 - 140, 0, 280, 34}, 14,
+            shell.sessionDirty ? 0xffffd89c : 0xffcccccc);
     d.plate({0, 34, w, loopTop - 34});
     d.button({10, 48, 74, 36}, A::Import, "+ Import");
     d.button({90, 48, 78, 36}, A::TracksMenu, "Tracks", -1, popup.action == A::TracksMenu, true);
@@ -1318,22 +1419,33 @@ void Tracks::draw(Canvas& c) {
             const bool dimmedSource = isMovingElsewhere && active.clip == j;
             unsigned edge = (quiet || dimmedSource) ? t.soft : shell.dark ? light[col] : deep[col];
             unsigned ink = (quiet || dimmedSource) ? t.soft : shell.dark ? 0xfff4f8fc : darkInk[col];
-            unsigned fillCol = (quiet || dimmedSource) ? t.face : shell.dark ? deep[col] : light[col];
-            if (dimmedSource)
+            unsigned fillCol = clip.offline ? (shell.dark ? 0xff3b1c20 : 0xffe4c5c7)
+                             : (quiet || dimmedSource) ? t.face
+                                                       : (shell.dark ? deep[col] : light[col]);
+            if (dimmedSource && !clip.offline)
                 fillCol = (fillCol & 0x00ffffffu) | 0x68000000u;
             d.fill(area, fillCol, 3);
             if (b - a < 3)
                 continue;
             d.gradient(area, 0x20ffffff, 0x16000000, 3);
             const float headerBarH = area.h >= 46.f ? 14.f : 4.f;
+            const unsigned headerEdge = clip.offline ? 0xffc94844u : edge;
             d.fill({a + 1, area.y + 1, b - a - 2, headerBarH},
-                   (edge & 0x00ffffffu) | (area.h >= 46.f ? 0xd8000000u : 0xff000000u), 2);
+                   (headerEdge & 0x00ffffffu) | (area.h >= 46.f ? 0xd8000000u : 0xff000000u), 2);
             if (area.h >= 46.f && b - a >= 44.f) {
-                d.label(tr.name, {a + 6.f, area.y + 1.f, b - a - 12.f, headerBarH}, 10.5f,
-                        shell.dark ? 0xff0c1118 : white, true);
+                const string clipHeading = clip.offline ? (tr.name + " (OFFLINE)") : tr.name;
+                d.label(clipHeading, {a + 6.f, area.y + 1.f, b - a - 12.f, headerBarH}, 10.5f,
+                        clip.offline ? white : (shell.dark ? 0xff0c1118 : white), true);
             }
             const float waveTop = area.y + headerBarH + 2.f;
             const float waveH = std::max(6.f, area.h - headerBarH - 4.f);
+            if (clip.offline && b - a >= 54.f) {
+                string fname = pathToUtf8(clip.sourcePath.filename());
+                string msg = fname.empty() ? "Offline — audio file missing"
+                                           : ("Offline · " + fname);
+                d.label(msg, {a + 6.f, waveTop, b - a - 12.f, waveH}, 11.5f,
+                        shell.dark ? 0xffffb0aa : 0xff7a1e1c, true);
+            }
             int n = int(clip.traces.size());
             const double srcDur = clip.sourceDuration > 0.0 ? clip.sourceDuration : clip.length;
             const float wScale = waveformZoomScale();
@@ -2417,6 +2529,12 @@ bool Tracks::keyPress(const visage::KeyEvent& e) {
         shell.follow = false;
     } else if (k == Key::Z && e.isAltDown())
         scale(0);
+    else if (k == Key::N && e.isMainModifier() && shell.onSessionAction)
+        shell.onSessionAction(A::NewSession);
+    else if (k == Key::O && e.isMainModifier() && shell.onSessionAction)
+        shell.onSessionAction(A::OpenSession);
+    else if (k == Key::S && e.isMainModifier() && shell.onSessionAction)
+        shell.onSessionAction(e.isShiftDown() ? A::SaveSessionAs : A::SaveSession);
     else if (k == Key::I && e.isMainModifier())
         importFromDialog();
     else if (k == Key::Space) {

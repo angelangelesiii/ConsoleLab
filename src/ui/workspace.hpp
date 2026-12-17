@@ -4,6 +4,7 @@
 #include "stage.hpp"
 #include "audio/audio_decoder.hpp"
 #include "core/session.hpp"
+#include "core/session_file.hpp"
 #include <functional>
 #include <future>
 #include <set>
@@ -14,6 +15,13 @@ enum class Action {
     None,
     Surface,
     Menu,
+    NewSession,
+    OpenSession,
+    OpenRecent,
+    OpenRecentItem,
+    ClearRecent,
+    SaveSession,
+    SaveSessionAs,
     Import,
     Demo,
     Exit,
@@ -106,9 +114,15 @@ struct Shell {
     TransportViewState transportView;
     double phase = 0;
     Panel panel;
-    Session session = Session::example();
+    Session session = Session::empty();
+    string sessionTitle = "Untitled";
+    bool sessionDirty = false;
+    std::vector<RecentEntry> recentSessions;
+    bool recentSubmenuOpen = false;
+    Rect fileMenuRect{}, recentTriggerRect{}, recentMenuRect{};
     bool dark = false, grid = true, follow = true;
     int menu = -1;
+    string displaySessionTitle() const { return sessionTitle + (sessionDirty ? " *" : ""); }
     unsigned audioSampleRate = 48000;
     string audioDriverName = "WASAPI";
     string auditionLabel = "MAIN L/R";
@@ -122,6 +136,7 @@ struct Shell {
     Rect outButtonRect{}, outSliderRect{}, meterRect{}, outputPopupRect{}, barRect{}, displayRect{};
     std::function<void()> onSessionChanged;
     std::function<void(bool playing, double seekSec, bool doSeek)> onTransportChanged;
+    std::function<void(Action)> onSessionAction;
     float barWidth(float windowWidth) const;
     bool isLimitingActive() const { return limiterEnabled && (limiting || phase < limHoldUntil); }
     string outputGainLabel() const;

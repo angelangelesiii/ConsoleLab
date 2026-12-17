@@ -5,8 +5,10 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <knownfolders.h>
 #include <objbase.h>
 #include <ole2.h>
+#include <shlobj.h>
 #include <shobjidl.h>
 
 namespace lab::platform {
@@ -28,6 +30,29 @@ struct ComPtr {
     explicit operator bool() const { return ptr != nullptr; }
 };
 
+std::wstring utf8ToWide(const std::string& s) {
+    if (s.empty())
+        return {};
+    int needed = MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0);
+    if (needed <= 0)
+        return {};
+    std::wstring out(size_t(needed), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), out.data(), needed);
+    return out;
+}
+
+std::optional<std::filesystem::path> readSingleResult(IFileDialog* dialog) {
+    ComPtr<IShellItem> item;
+    if (FAILED(dialog->GetResult(item.put())) || !item)
+        return std::nullopt;
+    PWSTR pathStr = nullptr;
+    if (FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &pathStr)) || pathStr == nullptr)
+        return std::nullopt;
+    std::filesystem::path out(pathStr);
+    CoTaskMemFree(pathStr);
+    return out;
+}
+
 } // namespace
 
 ComStaGuard::ComStaGuard() {
@@ -39,6 +64,19 @@ ComStaGuard::~ComStaGuard() {
     if (initialized_) {
         OleUninitialize();
     }
+}
+
+std::filesystem::path userConfigDirectory() {
+    PWSTR roaming = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, KF_FLAG_CREATE, nullptr, &roaming)) &&
+        roaming != nullptr) {
+        std::filesystem::path dir(roaming);
+        CoTaskMemFree(roaming);
+        return dir / "ConsoleLab";
+    }
+    if (roaming)
+        CoTaskMemFree(roaming);
+    return std::filesystem::current_path() / ".consolelab";
 }
 
 std::vector<std::filesystem::path> openAudioFilesDialog(void* ownerWindow) {
@@ -96,6 +134,122 @@ std::vector<std::filesystem::path> openAudioFilesDialog(void* ownerWindow) {
         }
     }
     return results;
+}
+
+std::optional<std::filesystem::path> openSingleAudioFileDialog(const std::string& suggestedFilename,
+                                                               void* ownerWindow) {
+    ComStaGuard com;
+    ComPtr<IFileOpenDialog> dialog;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(dialog.put())))) {
+        return std::nullopt;
+    }
+
+    DWORD options = 0;
+    if (SUCCEEDED(dialog->GetOptions(&options))) {
+        dialog->SetOptions(options | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM);
+    }
+
+    static constexpr COMDLG_FILTERSPEC kFilters[] = {
+        {L"Audio Files (*.wav; *.flac; *.mp3)", L"*.wav;*.flac;*.mp3"},
+        {L"All Files (*.*)", L"*.*"},
+    };
+    dialog->SetFileTypes(static_cast<UINT>(sizeof(kFilters) / sizeof(kFilters[0])), kFilters);
+    dialog->SetFileTypeIndex(1);
+    const std::wstring title = suggestedFilename.empty()
+                                   ? L"Locate Audio File"
+                                   : (L"Locate: " + utf8ToWide(suggestedFilename));
+    dialog->SetTitle(title.c_str());
+
+    if (FAILED(dialog->Show(static_cast<HWND>(ownerWindow))))
+        return std::nullopt;
+    return readSingleResult(dialog.ptr);
+}
+
+std::optional<std::filesystem::path> openFolderDialog(void* ownerWindow) {
+    ComStaGuard com;
+    ComPtr<IFileOpenDialog> dialog;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(dialog.put())))) {
+        return std::nullopt;
+    }
+
+    DWORD options = 0;
+    if (SUCCEEDED(dialog->GetOptions(&options))) {
+        dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM);
+    }
+    dialog->SetTitle(L"Select Folder to Search for Audio Files");
+
+    if (FAILED(dialog->Show(static_cast<HWND>(ownerWindow))))
+        return std::nullopt;
+    return readSingleResult(dialog.ptr);
+}
+
+std::optional<std::filesystem::path> openSessionFileDialog(void* ownerWindow) {
+    ComStaGuard com;
+    ComPtr<IFileOpenDialog> dialog;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(dialog.put())))) {
+        return std::nullopt;
+    }
+
+    DWORD options = 0;
+    if (SUCCEEDED(dialog->GetOptions(&options))) {
+        dialog->SetOptions(options | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM);
+    }
+
+    static constexpr COMDLG_FILTERSPEC kFilters[] = {
+        {L"ConsoleLab Sessions (*.clsession)", L"*.clsession"},
+        {L"All Files (*.*)", L"*.*"},
+    };
+    dialog->SetFileTypes(static_cast<UINT>(sizeof(kFilters) / sizeof(kFilters[0])), kFilters);
+    dialog->SetFileTypeIndex(1);
+    dialog->SetTitle(L"Open ConsoleLab Session");
+
+    if (FAILED(dialog->Show(static_cast<HWND>(ownerWindow))))
+        return std::nullopt;
+    return readSingleResult(dialog.ptr);
+}
+
+std::optional<std::filesystem::path> saveSessionFileDialog(const std::filesystem::path& defaultName,
+                                                           void* ownerWindow) {
+    ComStaGuard com;
+    ComPtr<IFileSaveDialog> dialog;
+    if (FAILED(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(dialog.put())))) {
+        return std::nullopt;
+    }
+
+    DWORD options = 0;
+    if (SUCCEEDED(dialog->GetOptions(&options))) {
+        dialog->SetOptions(options | FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM);
+    }
+
+    static constexpr COMDLG_FILTERSPEC kFilters[] = {
+        {L"ConsoleLab Session (*.clsession)", L"*.clsession"},
+        {L"All Files (*.*)", L"*.*"},
+    };
+    dialog->SetFileTypes(static_cast<UINT>(sizeof(kFilters) / sizeof(kFilters[0])), kFilters);
+    dialog->SetFileTypeIndex(1);
+    dialog->SetDefaultExtension(L"clsession");
+    dialog->SetTitle(L"Save ConsoleLab Session");
+
+    if (!defaultName.empty()) {
+        std::filesystem::path fname = defaultName.filename();
+        if (fname.extension() != ".clsession")
+            fname.replace_extension(".clsession");
+        dialog->SetFileName(fname.wstring().c_str());
+    } else {
+        dialog->SetFileName(L"Untitled.clsession");
+    }
+
+    if (FAILED(dialog->Show(static_cast<HWND>(ownerWindow))))
+        return std::nullopt;
+
+    auto res = readSingleResult(dialog.ptr);
+    if (res && !res->has_extension())
+        res->replace_extension(".clsession");
+    return res;
 }
 
 } // namespace lab::platform

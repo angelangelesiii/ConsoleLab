@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "audio/audio_engine.hpp"
+#include "core/session_file.hpp"
 #include "platform/platform.hpp"
 #include "workspace.hpp"
 #include "stage.hpp"
@@ -7,9 +8,20 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <future>
 #include <visage_graphics/screenshot.h>
 namespace lab {
 enum class AudioDropdown { None, Driver, Device, Buffer, Rate };
+enum class PendingSessionAction { None, New, Open, OpenRecent, LoadExample, Exit };
+struct LoadedSessionJob {
+    SessionDocument doc;
+    fs::path file;
+    std::map<string, audio::DecodeResult> decoded;
+    int failed = 0;
+    bool budgetExceeded = false;
+    bool relinkedAny = false;
+    string error;
+};
 using Clock = std::chrono::steady_clock;
 #ifdef _WIN32
 void fullscreenWindow(void*, bool);
@@ -34,7 +46,25 @@ struct Desk : visage::ApplicationWindow {
     ui::Shell shell;
     ui::Stage stage;
     AuditionTarget audition{AuditionBus::Main, AuditionLegs::Stereo};
-    int pendingLive = 10;
+    int pendingLive = 0;
+    std::optional<fs::path> currentSessionPath;
+    uint64_t savedSessionFingerprint = 0;
+    RecentSessions recentSessions;
+    fs::path recentConfigPath;
+    bool unsavedModal = false, missingMediaModal = false, forceClosing = false;
+    PendingSessionAction pendingAction = PendingSessionAction::None;
+    fs::path pendingRecentPath;
+    SessionDocument pendingLoadDoc;
+    fs::path pendingLoadFile;
+    MediaResolution pendingMedia;
+    int missingMediaScroll = 0;
+    Rect missingMediaListRect{};
+    bool pendingMediaRelinked = false;
+    std::future<LoadedSessionJob> sessionLoadJob;
+    std::function<std::optional<fs::path>(void*)> openSessionDialogFn;
+    std::function<std::optional<fs::path>(const fs::path&, void*)> saveSessionDialogFn;
+    std::function<std::optional<fs::path>(const string&, void*)> locateAudioDialogFn;
+    std::function<std::optional<fs::path>(void*)> browseFolderDialogFn;
     Location world(visage::Point p) const {
         return {cam.x + (p.x - width() * .5f) / cam.z, cam.y + (p.y - height() * .5f) / cam.z};
     }
@@ -68,7 +98,7 @@ struct Desk : visage::ApplicationWindow {
         shell.move(e.position);
         stage.mouse = e.position;
         hoverUntil = now() + 2;
-        if (!workspace || setup || confirm || showAudioSettings ||
+        if (!workspace || setup || confirm || showAudioSettings || unsavedModal || missingMediaModal ||
             stage.popup != ui::Stage::Popup::None)
             return;
         updateCursor();
@@ -142,6 +172,26 @@ struct Desk : visage::ApplicationWindow {
         }
         auto press = [&](visage::KeyCode k) { keyPress(visage::KeyEvent(k, 0, true)); };
         switch (hit.action) {
+        case A::NewSession:
+            requestSessionTransition(PendingSessionAction::New);
+            break;
+        case A::OpenSession:
+            requestSessionTransition(PendingSessionAction::Open);
+            break;
+        case A::OpenRecentItem:
+            if (hit.index >= 0 && size_t(hit.index) < recentSessions.entries.size())
+                requestSessionTransition(PendingSessionAction::OpenRecent,
+                                         recentSessions.entries[size_t(hit.index)].path);
+            break;
+        case A::ClearRecent:
+            clearRecentSessions();
+            break;
+        case A::SaveSession:
+            saveSession(false);
+            break;
+        case A::SaveSessionAs:
+            saveSession(true);
+            break;
         case A::Import: {
             void* owner = window() ? window()->nativeHandle() : nullptr;
             tracks.importFromDialog(owner);
@@ -150,10 +200,10 @@ struct Desk : visage::ApplicationWindow {
             break;
         }
         case A::Demo:
-            replaceExample = true;
+            requestSessionTransition(PendingSessionAction::LoadExample);
             break;
         case A::Exit:
-            close();
+            requestSessionTransition(PendingSessionAction::Exit);
             break;
         case A::Setup:
             press(visage::KeyCode::F2);
@@ -235,6 +285,12 @@ struct Desk : visage::ApplicationWindow {
             if (tracks.isShowing())
                 tracks.hide();
         };
+        onCloseRequested() += [this]() -> bool {
+            if (forceClosing || !workspace || !isSessionDirty())
+                return true;
+            requestSessionTransition(PendingSessionAction::Exit);
+            return false;
+        };
         setTitle(boardName);
         setAcceptsKeystrokes(true);
         setMinimumDimensions(720, 520);
@@ -257,12 +313,18 @@ struct Desk : visage::ApplicationWindow {
         shell.onSessionChanged = [this] {
             stage.sync(shell.session, board);
             syncAudioSessionAndPatch();
+            updateSessionTitle();
         };
         shell.onTransportChanged = [this](bool /*playing*/, double /*seekSec*/, bool doSeek) {
             syncAudioTransport(doSeek);
         };
+        shell.onSessionAction = [this](ui::Action act) {
+            command({{}, act});
+            redraw();
+        };
         lastAudioSyncFingerprint = computeAudioFingerprint();
         view = 5;
+        markSessionClean();
     }
     visage::Svg loadWordmark(const char* fileName) const {
         std::ifstream file(root / fileName, std::ios::binary);
@@ -547,6 +609,451 @@ struct Desk : visage::ApplicationWindow {
         notice = std::move(msg);
         noticeUntil = now() + duration;
     }
+    uint64_t currentSessionFingerprint() const {
+        return computeSessionStateFingerprint(kit.spec, controls, paint.names, audition,
+                                              shell.session, stage.registry, stage.bay,
+                                              stage.layout, stage.live);
+    }
+    bool isSessionDirty() const { return currentSessionFingerprint() != savedSessionFingerprint; }
+    void updateSessionTitle() {
+        shell.sessionDirty = isSessionDirty();
+        if (currentSessionPath && !currentSessionPath->empty()) {
+            string stem = pathToUtf8(currentSessionPath->stem());
+            shell.sessionTitle = stem.empty() ? pathToUtf8(currentSessionPath->filename()) : stem;
+        } else if (shell.session.demo) {
+            shell.sessionTitle = "Night Session";
+        } else {
+            shell.sessionTitle = "Untitled";
+        }
+        setTitle(string("ConsoleLab — ") + shell.displaySessionTitle());
+    }
+    void markSessionClean() {
+        savedSessionFingerprint = currentSessionFingerprint();
+        updateSessionTitle();
+    }
+    void syncRecentMenu() { shell.recentSessions = recentSessions.entries; }
+    void loadRecentSessions() {
+        if (recentConfigPath.empty())
+            recentConfigPath = platform::userConfigDirectory() / "recent_sessions.json";
+        recentSessions.load(recentConfigPath);
+        syncRecentMenu();
+    }
+    void recordRecentSession(const fs::path& file) {
+        recentSessions.add(file);
+        if (!recentConfigPath.empty())
+            recentSessions.save(recentConfigPath);
+        syncRecentMenu();
+    }
+    void clearRecentSessions() {
+        recentSessions.clear();
+        if (!recentConfigPath.empty())
+            recentSessions.save(recentConfigPath);
+        syncRecentMenu();
+        flash("Recent sessions cleared");
+    }
+    bool saveSession(bool saveAs) {
+        if (sessionLoadJob.valid()) {
+            flash("Please wait for session loading to finish");
+            return false;
+        }
+        fs::path dest;
+        if (!saveAs && currentSessionPath && !currentSessionPath->empty()) {
+            dest = *currentSessionPath;
+        } else {
+            void* owner = window() ? window()->nativeHandle() : nullptr;
+            fs::path suggested = currentSessionPath ? currentSessionPath->filename()
+                                                    : fs::path("Untitled.clsession");
+            auto chosen = saveSessionDialogFn ? saveSessionDialogFn(suggested, owner)
+                                              : platform::saveSessionFileDialog(suggested, owner);
+            if (!chosen || chosen->empty())
+                return false;
+            dest = *chosen;
+        }
+        if (dest.extension() != kSessionExtension)
+            dest.replace_extension(kSessionExtension);
+        try {
+            const SessionDocument doc = captureSessionDocument(
+                kit.spec, controls, paint.names, audition, shell.session, stage.registry,
+                stage.bay, stage.layout, stage.live, cam, view, dest);
+            writeSessionFile(dest, doc);
+            currentSessionPath = dest;
+            recordRecentSession(dest);
+            markSessionClean();
+            flash("Saved " + pathToUtf8(dest.filename()));
+            return true;
+        } catch (const std::exception& e) {
+            flash("Save failed: " + string(e.what()), 5);
+            return false;
+        }
+    }
+    void resetWorkspaceToSession(Session nextSession, int nextLive) {
+        try {
+            Kit fresh = readKit(root);
+            if (fresh.spec.inputs != kit.spec.inputs || fresh.spec.counts != kit.spec.counts ||
+                fresh.spec.aux != kit.spec.aux) {
+                apply(std::move(fresh), false);
+            }
+        } catch (...) {
+        }
+        tempo = {};
+        controls = board.defaults();
+        paint.names.clear();
+        shell.session = std::move(nextSession);
+        stage.live = std::clamp(nextLive, 0, 64);
+        pendingLive = stage.live;
+        stage.resetPatch();
+        stage.bay.cables.clear();
+        stage.selection.clear();
+        stage.registry = {};
+        stage.layout = {};
+        stage.layout.init(board.w);
+        stage.sync(shell.session, board);
+        setAudition({AuditionBus::Main, AuditionLegs::Stereo});
+        preset(5, true);
+        tracks.resetView();
+        tracks.status.clear();
+        shell.loadedAudioBytes = 0;
+        shell.outPeakL = shell.outPeakR = 0.f;
+        shell.limiting = false;
+        shell.limHoldUntil = 0;
+        clearOutputClip();
+        currentSessionPath.reset();
+        syncAudioControls();
+        syncAudioSessionAndPatch();
+        syncAudioTransport(true);
+        markSessionClean();
+    }
+    void applyNewEmptySession() { resetWorkspaceToSession(Session::empty(), 0); }
+    void applyExampleSession() { resetWorkspaceToSession(Session::example(), 10); }
+    void startSessionDecode(SessionDocument doc, fs::path file,
+                            std::map<string, fs::path> resolvedMedia, bool relinkedAny) {
+        if (resolvedMedia.empty()) {
+            LoadedSessionJob immediate;
+            immediate.doc = std::move(doc);
+            immediate.file = std::move(file);
+            immediate.relinkedAny = relinkedAny;
+            commitLoadedSession(std::move(immediate));
+            return;
+        }
+        const unsigned targetRate = shell.audioSampleRate > 0 ? shell.audioSampleRate : 48000u;
+        flash("Loading session…", 10);
+        sessionLoadJob = std::async(
+            std::launch::async, [doc = std::move(doc), file = std::move(file),
+                                 resolvedMedia = std::move(resolvedMedia), targetRate,
+                                 relinkedAny]() mutable {
+                LoadedSessionJob job;
+                job.doc = std::move(doc);
+                job.file = std::move(file);
+                job.relinkedAny = relinkedAny;
+                size_t budgetUsed = 0;
+                for (const auto& [key, path] : resolvedMedia) {
+                    try {
+                        auto decoded = audio::decodeAudioFile(path, targetRate, budgetUsed);
+                        if (decoded.audio)
+                            budgetUsed += decoded.audio->memoryBytes();
+                        job.decoded.emplace(key, std::move(decoded));
+                    } catch (const std::exception& e) {
+                        ++job.failed;
+                        const string msg = e.what();
+                        if (msg.find("budget") != string::npos)
+                            job.budgetExceeded = true;
+                        if (job.error.empty())
+                            job.error = msg;
+                    }
+                }
+                return job;
+            });
+    }
+    void commitLoadedSession(LoadedSessionJob job) {
+        const auto& doc = job.doc;
+        // Apply topology if different from current desk.
+        try {
+            Kit next = kit;
+            next.spec.inputs = doc.inputs;
+            next.spec.counts = doc.counts;
+            next.spec.aux = doc.aux;
+            next.spec.validate();
+            if (next.spec.inputs != kit.spec.inputs || next.spec.counts != kit.spec.counts ||
+                next.spec.aux != kit.spec.aux) {
+                apply(std::move(next), false);
+            }
+        } catch (const std::exception& e) {
+            flash("Session topology invalid: " + string(e.what()), 5);
+            return;
+        }
+
+        tempo = {};
+        Values freshVals = board.defaults();
+        restore(freshVals, doc.controls);
+        freshVals["fx.select"] = kit.spec.snap(freshVals["fx.select"]);
+        freshVals["fx.tap"] = 0.f;
+        controls = std::move(freshVals);
+
+        paint.names = doc.scribbleNames;
+        setAudition(doc.audition);
+
+        // Rebuild Session & Tracks.
+        Session nextSess = doc.demo ? Session::example() : Session::empty();
+        int offlineClips = 0;
+        if (doc.demo) {
+            std::map<TrackId, Track> exampleById;
+            for (auto& tr : nextSess.tracks)
+                exampleById.emplace(tr.id, std::move(tr));
+            nextSess.tracks.clear();
+            for (const auto& trRec : doc.tracks) {
+                auto exIt = exampleById.find(trRec.id);
+                if (exIt != exampleById.end()) {
+                    Track tr = std::move(exIt->second);
+                    tr.name = trRec.name;
+                    tr.gain = trRec.gain;
+                    tr.on = trRec.on;
+                    tr.color = trRec.color % trackColors;
+                    if (trRec.clips.size() == tr.clips.size()) {
+                        for (size_t ci = 0; ci < tr.clips.size(); ++ci) {
+                            tr.clips[ci].start = trRec.clips[ci].start;
+                            tr.clips[ci].length = trRec.clips[ci].length;
+                            tr.clips[ci].sourceOffset = trRec.clips[ci].sourceOffset;
+                            tr.clips[ci].sourceDuration = trRec.clips[ci].sourceDuration;
+                        }
+                    }
+                    nextSess.tracks.push_back(std::move(tr));
+                }
+            }
+            if (nextSess.tracks.empty() && !doc.tracks.empty())
+                nextSess = Session::example();
+        } else {
+            nextSess.tracks.reserve(doc.tracks.size());
+            for (const auto& trRec : doc.tracks) {
+                Track tr;
+                tr.id = trRec.id;
+                tr.name = trRec.name;
+                tr.gain = trRec.gain;
+                tr.on = trRec.on;
+                tr.color = trRec.color % trackColors;
+                tr.channels = trRec.channels;
+                tr.clips.reserve(trRec.clips.size());
+                for (const auto& cr : trRec.clips) {
+                    Clip cl;
+                    cl.start = cr.start;
+                    cl.length = cr.length;
+                    cl.sourceOffset = cr.sourceOffset;
+                    cl.sourceDuration = cr.sourceDuration;
+                    const string key = clipMediaKey(cr);
+                    auto decIt = job.decoded.find(key);
+                    if (decIt != job.decoded.end() && !decIt->second.track.clips.empty()) {
+                        const auto& srcClip = decIt->second.track.clips.front();
+                        cl.traces = srcClip.traces;
+                        cl.audio = decIt->second.audio;
+                        cl.sourcePath = decIt->second.audio ? decIt->second.audio->sourcePath
+                                                            : srcClip.sourcePath;
+                        cl.offline = false;
+                        if (srcClip.sourceDuration > 0.0) {
+                            cl.sourceDuration = srcClip.sourceDuration;
+                            if (cl.length <= 0.0)
+                                cl.length = std::max(0.0, cl.sourceDuration - cl.sourceOffset);
+                        }
+                    } else {
+                        cl.offline = true;
+                        cl.audio.reset();
+                        cl.traces.clear();
+                        cl.sourcePath = utf8ToPath(!cr.absolutePath.empty() ? cr.absolutePath
+                                                                            : cr.relativePath);
+                        ++offlineClips;
+                    }
+                    tr.clips.push_back(std::move(cl));
+                }
+                nextSess.tracks.push_back(std::move(tr));
+            }
+        }
+        nextSess.nextId = std::max<TrackId>(1, doc.nextId);
+        nextSess.bpm = doc.bpm;
+        nextSess.beats = doc.beats;
+        nextSess.bars = doc.bars;
+        nextSess.cycling = doc.cycling;
+        nextSess.playing = false;
+        nextSess.paused = false;
+        nextSess.revision = 1;
+        const double dur = nextSess.duration();
+        if (dur > 0.0) {
+            nextSess.setLoop(doc.loopIn, doc.loopOut > doc.loopIn ? doc.loopOut : dur);
+            nextSess.cursor = std::clamp(doc.cursor, 0.0, dur);
+        } else {
+            nextSess.loopIn = 0.0;
+            nextSess.loopOut = 0.0;
+            nextSess.cursor = 0.0;
+        }
+        shell.session = std::move(nextSess);
+
+        // Restore Source Cloud & WorkspaceLayout.
+        stage.live = std::clamp(doc.liveCount, 0, 64);
+        pendingLive = stage.live;
+        stage.resetPatch();
+        stage.bay.cables.clear();
+        stage.selection.clear();
+        stage.registry = {};
+        stage.registry.sync(shell.session, stage.live);
+        for (const auto& [sid, meta] : doc.sourceMeta) {
+            if (auto it = stage.registry.sources.find(sid); it != stage.registry.sources.end()) {
+                it->second.properties = meta.properties;
+                it->second.icon = meta.icon;
+                it->second.hidden = meta.hidden;
+            }
+        }
+
+        stage.layout = {};
+        stage.layout.init(board.w);
+        stage.layout.desk = doc.deskPos;
+        if (doc.cloudRect.w > 0.0f && doc.cloudRect.h > 0.0f) {
+            stage.layout.cloud = doc.cloudRect;
+            stage.layout.columns = std::max(1, doc.cloudColumns);
+            stage.layout.automatic = doc.cloudAutomatic;
+            if (!doc.cloudAutomatic)
+                stage.layout.positions = doc.cloudPositions;
+        }
+        stage.layout.sync(stage.registry);
+
+        for (const auto& cable : doc.cables)
+            stage.bay.connect(cable, stage.registry, board, true);
+        stage.bay.reconcile(stage.registry, board);
+
+        // Restore camera.
+        view = doc.cameraView;
+        if (doc.camera.z >= 0.15f && doc.camera.z <= 17.f &&
+            (doc.camera.x != 0.f || doc.camera.y != 0.f || doc.cameraView == 0)) {
+            cam = target = doc.camera;
+        } else {
+            preset(view ? view : 5, true);
+        }
+
+        tracks.resetView();
+        tracks.status.clear();
+        shell.loadedAudioBytes = ui::sessionAudioBytes(shell.session);
+        shell.outPeakL = shell.outPeakR = 0.f;
+        shell.limiting = false;
+        shell.limHoldUntil = 0;
+        clearOutputClip();
+
+        if (audioStarted) {
+            audioEngine.syncTopology(kit.spec, board, controls);
+            audioEngine.setAudition(audition);
+        }
+        syncAudioSessionAndPatch();
+        syncAudioTransport(true);
+
+        currentSessionPath = job.file;
+        recordRecentSession(job.file);
+        if (job.relinkedAny) {
+            savedSessionFingerprint = currentSessionFingerprint() ^ 1ull;
+            updateSessionTitle();
+        } else {
+            markSessionClean();
+        }
+
+        string msg = "Opened " + pathToUtf8(job.file.stem());
+        if (offlineClips > 0)
+            msg += " (" + std::to_string(offlineClips) +
+                   (offlineClips == 1 ? " clip offline)" : " clips offline)");
+        else if (job.relinkedAny)
+            msg += " (relinked — press Ctrl+S to save)";
+        flash(msg, offlineClips > 0 || job.relinkedAny ? 4.5 : 2.5);
+    }
+    void pollSessionLoad() {
+        if (!sessionLoadJob.valid() ||
+            sessionLoadJob.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+            return;
+        commitLoadedSession(sessionLoadJob.get());
+    }
+    void openSessionFile(const fs::path& file, bool fromRecent = false) {
+        if (sessionLoadJob.valid()) {
+            flash("Please wait for session loading to finish");
+            return;
+        }
+        std::error_code ec;
+        if (!fs::is_regular_file(file, ec)) {
+            if (fromRecent) {
+                recentSessions.remove(file);
+                if (!recentConfigPath.empty())
+                    recentSessions.save(recentConfigPath);
+                syncRecentMenu();
+                flash("Session file not found — removed from Recent", 4);
+            } else {
+                flash("Session file not found: " + pathToUtf8(file.filename()), 4);
+            }
+            return;
+        }
+        SessionDocument doc;
+        try {
+            doc = readSessionFile(file);
+            Spec checkSpec = kit.spec;
+            checkSpec.inputs = doc.inputs;
+            checkSpec.counts = doc.counts;
+            checkSpec.aux = doc.aux;
+            checkSpec.validate();
+        } catch (const std::exception& e) {
+            flash("Cannot open session: " + string(e.what()), 5);
+            return;
+        }
+        MediaResolution media = resolveSessionMedia(doc, file);
+        if (!media.missing.empty()) {
+            pendingLoadDoc = std::move(doc);
+            pendingLoadFile = file;
+            pendingMedia = std::move(media);
+            pendingMediaRelinked = false;
+            missingMediaScroll = 0;
+            missingMediaModal = true;
+            setup = confirm = showAudioSettings = help = replaceExample = unsavedModal = false;
+            shell.menu = -1;
+            shell.outputPopupOpen = false;
+            buttons.clear();
+            redraw();
+            return;
+        }
+        startSessionDecode(std::move(doc), file, std::move(media.resolved), false);
+    }
+    void requestSessionTransition(PendingSessionAction act, fs::path recentPath = {}) {
+        shell.menu = -1;
+        shell.recentSubmenuOpen = false;
+        shell.outputPopupOpen = false;
+        if (isSessionDirty()) {
+            unsavedModal = true;
+            pendingAction = act;
+            pendingRecentPath = std::move(recentPath);
+            setup = confirm = showAudioSettings = help = replaceExample = missingMediaModal = false;
+            buttons.clear();
+            redraw();
+            return;
+        }
+        executePendingTransition(act, std::move(recentPath));
+    }
+    void executePendingTransition(PendingSessionAction act, fs::path recentPath) {
+        switch (act) {
+        case PendingSessionAction::New:
+            applyNewEmptySession();
+            flash("New session");
+            break;
+        case PendingSessionAction::Open: {
+            void* owner = window() ? window()->nativeHandle() : nullptr;
+            auto chosen = openSessionDialogFn ? openSessionDialogFn(owner)
+                                              : platform::openSessionFileDialog(owner);
+            if (chosen && !chosen->empty())
+                openSessionFile(*chosen, false);
+            break;
+        }
+        case PendingSessionAction::OpenRecent:
+            openSessionFile(recentPath, true);
+            break;
+        case PendingSessionAction::LoadExample:
+            applyExampleSession();
+            flash("Loaded Night Session example");
+            break;
+        case PendingSessionAction::Exit:
+            forceClosing = true;
+            close();
+            break;
+        case PendingSessionAction::None:
+            break;
+        }
+    }
     void apply(Kit next, bool force) {
         auto layout = compose(next.spec, next.theme);
         auto values = layout.defaults();
@@ -598,9 +1105,12 @@ struct Desk : visage::ApplicationWindow {
     void tick() {
         double t = now();
         if (workspace) {
+            pollSessionLoad();
             tracks.poll();
             if (stage.sync(shell.session, board) && (view == 5 || view == 6))
                 preset(view);
+            if (shell.sessionDirty != isSessionDirty())
+                updateSessionTitle();
             shell.phase = t;
             shell.loadedAudioBytes = ui::sessionAudioBytes(shell.session);
             syncAudioSessionIfChanged();
@@ -683,6 +1193,7 @@ struct Desk : visage::ApplicationWindow {
     }
     void begin() {
         interactive = true;
+        loadRecentSessions();
         fileSpec = kit.spec;
         watch();
         audioEngine.setAudition(audition);
@@ -782,7 +1293,7 @@ struct Desk : visage::ApplicationWindow {
         auto p = e.position;
         last = p;
         stage.mouse = p;
-        if (setup || confirm || showAudioSettings) {
+        if (setup || confirm || showAudioSettings || unsavedModal || missingMediaModal) {
             if (e.isLeftButton()) {
                 bool hitAny = false;
                 for (auto it = buttons.rbegin(); it != buttons.rend(); ++it)
@@ -1056,6 +1567,17 @@ struct Desk : visage::ApplicationWindow {
         }
     }
     bool mouseWheel(const Mouse& e) override {
+        if (missingMediaModal) {
+            int delta = e.wheel_delta_y < 0 ? 1 : (e.wheel_delta_y > 0 ? -1 : 0);
+            if (missingMediaListRect.contains(e.position.x, e.position.y)) {
+                int maxScroll = std::max(0, int(pendingMedia.missing.size()) - 5);
+                missingMediaScroll = std::clamp(missingMediaScroll + delta, 0, maxScroll);
+                redraw();
+            }
+            return true;
+        }
+        if (unsavedModal)
+            return true;
         if (showAudioSettings) {
             const auto st = audioEngine.status();
             int delta = e.wheel_delta_y < 0 ? 1 : (e.wheel_delta_y > 0 ? -1 : 0);
@@ -1115,6 +1637,20 @@ struct Desk : visage::ApplicationWindow {
         if (e.isRepeat())
             return true;
         Key k = e.keyCode();
+        if (unsavedModal) {
+            if (k == Key::Escape)
+                choose("unsaved:cancel");
+            else if (k == Key::Return || k == Key::KPEnter)
+                choose("unsaved:save");
+            return true;
+        }
+        if (missingMediaModal) {
+            if (k == Key::Escape)
+                choose("missing:cancel");
+            else if (k == Key::Return || k == Key::KPEnter)
+                choose("missing:continue");
+            return true;
+        }
         if (showAudioSettings) {
             if (k == Key::Escape) {
                 if (audioDropdown != AudioDropdown::None)
@@ -1151,29 +1687,13 @@ struct Desk : visage::ApplicationWindow {
             }
             if (k == Key::Escape && (shell.menu >= 0 || shell.outputPopupOpen)) {
                 shell.menu = -1;
+                shell.recentSubmenuOpen = false;
                 shell.outputPopupOpen = false;
                 return true;
             }
             if (help || replaceExample) {
-                if (k == Key::Return && replaceExample) {
-                    shell.session = Session::example();
-                    stage.resetPatch();
-                    stage.bay.cables.clear();
-                    stage.selection.clear();
-                    stage.registry = {};
-                    stage.layout.positions.clear();
-                    stage.sync(shell.session, board);
-                    preset(5);
-                    tracks.resetView();
-                    tracks.status.clear();
-                    shell.loadedAudioBytes = 0;
-                    shell.outPeakL = shell.outPeakR = 0.f;
-                    shell.limiting = false;
-                    shell.limHoldUntil = 0;
-                    clearOutputClip();
-                    syncAudioSessionAndPatch();
-                    syncAudioTransport(true);
-                }
+                if (k == Key::Return && replaceExample)
+                    applyExampleSession();
                 if (k == Key::Return || k == Key::Escape || k == Key::F1)
                     help = replaceExample = false;
                 return true;
@@ -1185,6 +1705,18 @@ struct Desk : visage::ApplicationWindow {
                 }
                 if (k == Key::F3) {
                     command({{}, ui::Action::Tracks});
+                    return true;
+                }
+                if (k == Key::N && e.isMainModifier()) {
+                    command({{}, ui::Action::NewSession});
+                    return true;
+                }
+                if (k == Key::O && e.isMainModifier()) {
+                    command({{}, ui::Action::OpenSession});
+                    return true;
+                }
+                if (k == Key::S && e.isMainModifier()) {
+                    command({{}, e.isShiftDown() ? ui::Action::SaveSessionAs : ui::Action::SaveSession});
                     return true;
                 }
                 if (k == Key::I && e.isMainModifier()) {
@@ -1257,6 +1789,83 @@ struct Desk : visage::ApplicationWindow {
         return true;
     }
     void choose(const string& action) {
+        if (action == "unsaved:cancel") {
+            unsavedModal = false;
+            pendingAction = PendingSessionAction::None;
+            pendingRecentPath.clear();
+            return;
+        }
+        if (action == "unsaved:dontsave") {
+            auto act = pendingAction;
+            auto recent = std::move(pendingRecentPath);
+            unsavedModal = false;
+            pendingAction = PendingSessionAction::None;
+            executePendingTransition(act, std::move(recent));
+            return;
+        }
+        if (action == "unsaved:save") {
+            auto act = pendingAction;
+            auto recent = std::move(pendingRecentPath);
+            unsavedModal = false;
+            pendingAction = PendingSessionAction::None;
+            if (saveSession(false))
+                executePendingTransition(act, std::move(recent));
+            return;
+        }
+        if (action == "missing:cancel") {
+            missingMediaModal = false;
+            pendingLoadDoc = {};
+            pendingLoadFile.clear();
+            pendingMedia = {};
+            pendingMediaRelinked = false;
+            return;
+        }
+        if (action == "missing:folder") {
+            void* owner = window() ? window()->nativeHandle() : nullptr;
+            auto folder = browseFolderDialogFn ? browseFolderDialogFn(owner)
+                                               : platform::openFolderDialog(owner);
+            if (folder && !folder->empty()) {
+                int matched = matchMissingMediaInFolder(pendingMedia.missing, *folder);
+                if (matched > 0) {
+                    pendingMediaRelinked = true;
+                    flash("Matched " + std::to_string(matched) +
+                          (matched == 1 ? " audio file" : " audio files"));
+                } else {
+                    flash("No matching audio files found in folder", 3);
+                }
+            }
+            return;
+        }
+        if (action.starts_with("missing:locate:")) {
+            const size_t idx = size_t(std::stoul(action.substr(15)));
+            if (idx < pendingMedia.missing.size()) {
+                void* owner = window() ? window()->nativeHandle() : nullptr;
+                const auto& item = pendingMedia.missing[idx];
+                auto chosen = locateAudioDialogFn
+                                  ? locateAudioDialogFn(item.displayName, owner)
+                                  : platform::openSingleAudioFileDialog(item.displayName, owner);
+                if (chosen && !chosen->empty()) {
+                    pendingMedia.missing[idx].relinkedPath = *chosen;
+                    pendingMediaRelinked = true;
+                }
+            }
+            return;
+        }
+        if (action == "missing:continue") {
+            auto resolved = std::move(pendingMedia.resolved);
+            for (const auto& item : pendingMedia.missing) {
+                if (!item.relinkedPath.empty())
+                    resolved[item.key] = item.relinkedPath;
+            }
+            auto doc = std::move(pendingLoadDoc);
+            auto file = std::move(pendingLoadFile);
+            bool relinked = pendingMediaRelinked;
+            missingMediaModal = false;
+            pendingMedia = {};
+            pendingMediaRelinked = false;
+            startSessionDecode(std::move(doc), std::move(file), std::move(resolved), relinked);
+            return;
+        }
         if (action == "audio:close") {
             closeAudioSettings();
             return;
@@ -1422,7 +2031,133 @@ struct Desk : visage::ApplicationWindow {
             c.setColor(color);
             c.roundedRectangle(x - w / 2, y - h / 2, w, h, 5.f);
         };
-        if (showAudioSettings) {
+        if (unsavedModal) {
+            c.setColor(0x99040507);
+            c.fill(0, 0, width(), height());
+            buttons.clear();
+            const float mw = 468.f, mh = 204.f;
+            const float mx = std::round(cx - mw * .5f);
+            const float my = std::round(cy - mh * .5f);
+            c.setColor(0xff1e2024);
+            c.roundedRectangle(mx, my, mw, mh, 8.f);
+            c.setColor(0xff3d424b);
+            c.roundedRectangleBorder(mx, my, mw, mh, 8.f, 1.f);
+            text("Save changes to \"" + shell.sessionTitle + "\"?", cx, my + 44.f, mw - 40.f, 20.f,
+                 ink);
+            text("Your unsaved changes will be lost if you don't save them.", cx, my + 86.f,
+                 mw - 48.f, 14.5f, dim);
+            auto btn = [&](const string& id, const string& lbl, float bx, float bw, unsigned bg,
+                           unsigned fg) {
+                Rect r{bx, my + mh - 54.f, bw, 32.f};
+                const bool hov = r.contains(stage.mouse.x, stage.mouse.y);
+                c.setColor(hov ? (bg == honey ? 0xffffd188 : 0xff494e56) : bg);
+                c.roundedRectangle(r.x, r.y, r.w, r.h, 5.f);
+                text(lbl, r.x + r.w * .5f, r.y + r.h * .5f, r.w - 8.f, 14.5f, fg);
+                buttons.emplace_back(r, id);
+            };
+            btn("unsaved:dontsave", "Don't Save", mx + 22.f, 128.f, 0xff3b2628, 0xffffb8b2);
+            btn("unsaved:cancel", "Cancel", mx + mw - 246.f, 102.f, 0xff343840, ink);
+            btn("unsaved:save", "Save", mx + mw - 134.f, 112.f, honey, base);
+        } else if (missingMediaModal) {
+            c.setColor(0x99040507);
+            c.fill(0, 0, width(), height());
+            buttons.clear();
+            const float mw = std::min(620.f, float(width()) - 40.f);
+            const float mh = std::min(410.f, float(height()) - 64.f);
+            const float mx = std::round(cx - mw * .5f);
+            const float my = std::round(std::clamp(cy - mh * .5f, 38.f, std::max(38.f, height() - mh - 8.f)));
+            c.setColor(0xff1e2024);
+            c.roundedRectangle(mx, my, mw, mh, 8.f);
+            c.setColor(0xff15171a);
+            c.roundedRectangle(mx, my, mw, 36.f, 8.f);
+            c.rectangle(mx, my + 28.f, mw, 8.f);
+            c.setColor(0xff3d424b);
+            c.roundedRectangleBorder(mx, my, mw, mh, 8.f, 1.f);
+            paint.label(c, "Missing Audio Files", mx + 18.f + (mw - 60.f) * .5f, my + 18.f,
+                        mw - 60.f, 16.f, ink, false, true);
+            size_t unresolvedCount = 0;
+            for (const auto& item : pendingMedia.missing)
+                if (item.relinkedPath.empty())
+                    ++unresolvedCount;
+            string subText =
+                unresolvedCount == 0
+                    ? "All missing files located — click Continue to load session."
+                    : (std::to_string(unresolvedCount) +
+                       (unresolvedCount == 1 ? " audio file could not be found."
+                                             : " audio files could not be found.") +
+                       " Locate them or load offline.");
+            paint.label(c, subText, mx + 18.f + (mw - 36.f) * .5f, my + 54.f, mw - 36.f, 13.f,
+                        unresolvedCount == 0 ? 0xff7be89b : 0xffc6ccd4, false, true);
+
+            const float listTop = my + 74.f;
+            const float listH = std::max(100.f, mh - 142.f);
+            missingMediaListRect = {mx + 18.f, listTop, mw - 36.f, listH};
+            c.setColor(0xff121417);
+            c.roundedRectangle(missingMediaListRect.x, missingMediaListRect.y,
+                               missingMediaListRect.w, missingMediaListRect.h, 5.f);
+            c.setColor(0xff2f343c);
+            c.roundedRectangleBorder(missingMediaListRect.x, missingMediaListRect.y,
+                                     missingMediaListRect.w, missingMediaListRect.h, 5.f, 1.f);
+
+            const float rowH = 44.f;
+            const int visRows = std::max(1, int(listH / rowH));
+            const int total = int(pendingMedia.missing.size());
+            const int maxScroll = std::max(0, total - visRows);
+            missingMediaScroll = std::clamp(missingMediaScroll, 0, maxScroll);
+            const float rowW = total > visRows ? missingMediaListRect.w - 10.f : missingMediaListRect.w - 2.f;
+
+            for (int r = 0; r < std::min(visRows, total - missingMediaScroll); ++r) {
+                const size_t idx = size_t(missingMediaScroll + r);
+                const auto& item = pendingMedia.missing[idx];
+                Rect row{missingMediaListRect.x + 1.f, missingMediaListRect.y + 1.f + float(r) * rowH,
+                         rowW, rowH};
+                c.setColor(r % 2 == 1 ? 0xff191c21 : 0xff14161a);
+                c.rectangle(row.x, row.y, row.w, row.h);
+                const bool linked = !item.relinkedPath.empty();
+                paint.label(c, item.displayName, row.x + 12.f + (row.w - 122.f) * .5f,
+                            row.y + 14.f, row.w - 122.f, 13.5f, linked ? 0xff7be89b : ink, false,
+                            true);
+                string detail = linked ? ("Linked → " + pathToUtf8(item.relinkedPath))
+                                       : item.expectedPath;
+                paint.label(c, detail, row.x + 12.f + (row.w - 122.f) * .5f, row.y + 31.f,
+                            row.w - 122.f, 11.5f, linked ? 0xff5eb37a : 0xff8a929c, false, true);
+                Rect locBtn{row.x + row.w - 96.f, row.y + 9.f, 84.f, 26.f};
+                const bool hov = locBtn.contains(stage.mouse.x, stage.mouse.y);
+                c.setColor(hov ? 0xff3b424c : 0xff2b3038);
+                c.roundedRectangle(locBtn.x, locBtn.y, locBtn.w, locBtn.h, 4.f);
+                c.setColor(0xff4c535f);
+                c.roundedRectangleBorder(locBtn.x, locBtn.y, locBtn.w, locBtn.h, 4.f, 1.f);
+                text(linked ? "Change…" : "Locate…", locBtn.x + locBtn.w * .5f,
+                     locBtn.y + locBtn.h * .5f, locBtn.w - 6.f, 12.5f, ink);
+                buttons.emplace_back(locBtn, "missing:locate:" + std::to_string(idx));
+            }
+            if (total > visRows) {
+                float trackH = missingMediaListRect.h - 8.f;
+                float thumbH = std::max(18.f, trackH * float(visRows) / float(total));
+                float thumbY = missingMediaListRect.y + 4.f +
+                               (maxScroll > 0 ? (trackH - thumbH) * float(missingMediaScroll) /
+                                                    float(maxScroll)
+                                              : 0.f);
+                c.setColor(0xff525862);
+                c.roundedRectangle(missingMediaListRect.x + missingMediaListRect.w - 6.f, thumbY,
+                                   3.5f, thumbH, 1.5f);
+            }
+
+            const float btnY = my + mh - 48.f;
+            auto footBtn = [&](const string& id, const string& lbl, float bx, float bw, unsigned bg,
+                               unsigned fg) {
+                Rect r{bx, btnY, bw, 32.f};
+                const bool hov = r.contains(stage.mouse.x, stage.mouse.y);
+                c.setColor(hov ? (bg == honey ? 0xffffd188 : 0xff464c56) : bg);
+                c.roundedRectangle(r.x, r.y, r.w, r.h, 5.f);
+                text(lbl, r.x + r.w * .5f, r.y + r.h * .5f, r.w - 8.f, 14.f, fg);
+                buttons.emplace_back(r, id);
+            };
+            footBtn("missing:folder", "Search Folder…", mx + 18.f, 142.f, 0xff2b3847, 0xff8ad8ff);
+            footBtn("missing:cancel", "Cancel", mx + mw - 270.f, 102.f, 0xff343840, ink);
+            footBtn("missing:continue", unresolvedCount == 0 ? "Continue" : "Load Offline",
+                    mx + mw - 158.f, 140.f, honey, base);
+        } else if (showAudioSettings) {
             c.setColor(0x99040507);
             c.fill(0, 0, width(), height());
             buttons.clear();
@@ -1932,11 +2667,11 @@ struct Desk : visage::ApplicationWindow {
                 int i = 0;
                 for (auto line :
                      {"1–4  Desk     5  Workspace     6  Sources     F2  Setup     F3  Tracks",
+                      "Ctrl + N  New     Ctrl + O  Open     Ctrl + S  Save     Ctrl + Shift + S  Save As",
                       "Space   Play or pause      /      Ctrl + Space + drag   Pan",
                       "K   Stop      /      L   Loop      /      Home   Return to start",
                       "Ctrl + I   Import audio      /      F11   Fullscreen",
-                      "T   Readouts      /      R   Zero board      /      F5   Reload",
-                      "Ctrl + Click output jack   Audition   /   Right-click OUT   Audio"}) {
+                      "T   Readouts      /      R   Zero board      /      F5   Reload"}) {
                     paint.label(c, line, x, y - 66 + 31.f * i++, 430, 16, ink);
                 }
                 paint.label(c, "Click anywhere to close", x, y + 129, 400, 14, ink);
@@ -1953,6 +2688,16 @@ struct Desk : visage::ApplicationWindow {
             app.drawWindow();
             app.takeScreenshot().save((path / (name + ".png")).string());
         };
+        const bool startupClean =
+            shell.session.tracks.empty() && !shell.session.demo && stage.live == 0 &&
+            shell.sessionTitle == "Untitled" && !shell.sessionDirty &&
+            controls.at("ch1.level") == unity && controls.at("main.level") == unity &&
+            controls.at("aux1.level") == sendUnity && controls.at("fx.level") == sendUnity &&
+            !controls.at("ch1.main") && !controls.at("return.main") && !controls.at("subA.main") &&
+            !controls.at("subB.main");
+        if (!highResolution)
+            shot(*this, "default-empty");
+        applyExampleSession();
         shell.session.cursor = 42.385;
         shell.session.play();
         if (highResolution) {
@@ -3085,6 +3830,179 @@ struct Desk : visage::ApplicationWindow {
             shot(*this, "small-options");
             keyPress(visage::KeyEvent(Key::Escape, 0, true));
             check(stage.popup == ui::Stage::Popup::Console, "Escape returns from Set");
+            stage.dismiss();
+            setWindowless(1920, 1080);
+
+            // Milestone 1: default empty startup verification, .clsession save/load, Recent menu,
+            // Unsaved Changes modal, Missing Audio Files relink/offline modal, and system-setting isolation.
+            {
+                check(startupClean,
+                      "App launches empty (0 tracks, 0 live, unity faders/aux masters, all routing OFF)");
+                const fs::path m1Dir = path / "m1_session_test";
+                std::error_code ec;
+                fs::remove_all(m1Dir, ec);
+                fs::create_directories(m1Dir / "stems", ec);
+                fs::create_directories(m1Dir / "moved", ec);
+                recentConfigPath = m1Dir / "recent_sessions.json";
+                recentSessions.clear();
+                syncRecentMenu();
+
+                const fs::path stemWav = m1Dir / "stems" / "lead_vocal.wav";
+                {
+                    std::ofstream out(stemWav, std::ios::binary);
+                    const uint32_t sr = 48000, wavFrames = 24000, dataBytes = wavFrames * 2;
+                    const uint32_t riffSize = 36 + dataBytes, fmtSize = 16, byteRate = sr * 2;
+                    const uint16_t pcm = 1, ch = 1, align = 2, bps = 16;
+                    out.write("RIFF", 4);
+                    out.write(reinterpret_cast<const char*>(&riffSize), 4);
+                    out.write("WAVEfmt ", 8);
+                    out.write(reinterpret_cast<const char*>(&fmtSize), 4);
+                    out.write(reinterpret_cast<const char*>(&pcm), 2);
+                    out.write(reinterpret_cast<const char*>(&ch), 2);
+                    out.write(reinterpret_cast<const char*>(&sr), 4);
+                    out.write(reinterpret_cast<const char*>(&byteRate), 4);
+                    out.write(reinterpret_cast<const char*>(&align), 2);
+                    out.write(reinterpret_cast<const char*>(&bps), 2);
+                    out.write("data", 4);
+                    out.write(reinterpret_cast<const char*>(&dataBytes), 4);
+                    std::vector<int16_t> samples(wavFrames, 12000);
+                    out.write(reinterpret_cast<const char*>(samples.data()),
+                              std::streamsize(samples.size() * sizeof(int16_t)));
+                }
+
+                applyNewEmptySession();
+                tracks.loadWaves({stemWav}, 1.5, -1);
+                for (int w = 0; w < 200 && tracks.job.valid(); ++w) {
+                    tracks.poll();
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+                stage.sync(shell.session, board);
+                check(!shell.session.tracks.empty() && shell.session.tracks[0].clips.size() == 1 &&
+                          shell.session.tracks[0].clips[0].sourcePath == stemWav,
+                      "Imported clip preserves sourcePath for .clsession");
+                const TrackId vocalTid = shell.session.tracks[0].id;
+                controls["ch1.gain"] = 0.44f;
+                controls["ch1.main"] = 1.0f;
+                controls["ch1.mic"] = 0.0f;
+                paint.names["ch1"] = "Lead\nVox";
+                setAudition({AuditionBus::Room, AuditionLegs::Stereo});
+                stage.bay.connect({{vocalTid, 0}, "ch1.line"}, stage.registry, board, true);
+                updateSessionTitle();
+                check(shell.sessionDirty, "Session marks dirty after edits");
+
+                const fs::path savedFile = m1Dir / "classroom_mix.clsession";
+                saveSessionDialogFn = [&](const fs::path&, void*) {
+                    return std::optional<fs::path>(savedFile);
+                };
+                command({{}, A::SaveSession});
+                saveSessionDialogFn = nullptr;
+                repaint(*this);
+                check(fs::exists(savedFile) && !shell.sessionDirty &&
+                          shell.sessionTitle == "classroom_mix" && recentSessions.entries.size() == 1,
+                      "Save writes .clsession, clears dirty flag, updates title and Recent list");
+
+                click(shell.panel, A::Menu, 0);
+                repaint(*this);
+                shell.move({shell.recentTriggerRect.x + 12.f, shell.recentTriggerRect.y + 12.f});
+                repaint(*this);
+                check(shell.menu == 0 && shell.recentSubmenuOpen && shell.recentMenuRect.w > 0,
+                      "File -> Open recent flyout submenu opens with saved session");
+                shot(*this, "file-menu");
+                keyPress(visage::KeyEvent(Key::Escape, 0, true));
+                repaint(*this);
+
+                controls["ch1.gain"] = 0.77f;
+                updateSessionTitle();
+                check(shell.sessionDirty, "Control edit triggers dirty indicator");
+                check(!onCloseRequested().callback() && unsavedModal &&
+                          pendingAction == PendingSessionAction::Exit,
+                      "Dirty OS window close is intercepted by Unsaved Changes modal");
+                choose("unsaved:cancel");
+                repaint(*this);
+                command({{}, A::NewSession});
+                repaint(*this);
+                check(unsavedModal, "New Session opens Unsaved Changes modal when dirty");
+                shot(*this, "unsaved-modal");
+                choose("unsaved:cancel");
+                repaint(*this);
+                check(!unsavedModal && std::abs(controls.at("ch1.gain") - 0.77f) < 1e-5f,
+                      "Unsaved Changes Cancel keeps current edits");
+                command({{}, A::NewSession});
+                repaint(*this);
+                choose("unsaved:dontsave");
+                repaint(*this);
+                check(!unsavedModal && shell.session.tracks.empty() && stage.live == 0 &&
+                          !shell.sessionDirty && shell.sessionTitle == "Untitled" &&
+                          controls.at("ch1.level") == unity && !controls.at("ch1.main"),
+                      "Unsaved Changes Don't Save resets to clean empty default board");
+
+                shell.dark = true;
+                shell.grid = false;
+                audioSettings.bufferSize = 512;
+                command({{}, A::OpenRecentItem, 0});
+                for (int w = 0; w < 200 && sessionLoadJob.valid(); ++w) {
+                    pollSessionLoad();
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+                repaint(*this);
+                check(shell.dark && !shell.grid && audioSettings.bufferSize == 512,
+                      "Loading .clsession never overwrites system settings (dark, grid, audio)");
+                check(shell.session.tracks.size() == 1 && !shell.session.tracks[0].clips[0].offline &&
+                          std::abs(controls.at("ch1.gain") - 0.44f) < 1e-5f &&
+                          controls.at("ch1.main") == 1.0f && paint.names.at("ch1") == "Lead\nVox" &&
+                          audition == AuditionTarget{AuditionBus::Room, AuditionLegs::Stereo} &&
+                          stage.bay.at("ch1.line") == SourceId{vocalTid, 0},
+                      "Opening .clsession from Recent restores mix, scribble, audition, tracks, and cables");
+                shell.dark = false;
+                shell.grid = true;
+                audioSettings.bufferSize = 256;
+
+                const fs::path movedWav = m1Dir / "moved" / "lead_vocal.wav";
+                fs::rename(stemWav, movedWav, ec);
+                openSessionFile(savedFile, false);
+                repaint(*this);
+                check(missingMediaModal && pendingMedia.missing.size() == 1,
+                      "Missing WAV triggers Missing Audio Files modal");
+                shot(*this, "missing-media");
+                choose("missing:continue");
+                for (int w = 0; w < 200 && sessionLoadJob.valid(); ++w) {
+                    pollSessionLoad();
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+                repaint(*this);
+                repaint(tracks);
+                check(!missingMediaModal && shell.session.tracks.size() == 1 &&
+                          shell.session.tracks[0].clips[0].offline &&
+                          stage.bay.at("ch1.line") == SourceId{vocalTid, 0},
+                      "Load Offline keeps tracks, clip placement, and patch cables intact");
+                shot(tracks, "tracks-offline");
+
+                openSessionFile(savedFile, false);
+                repaint(*this);
+                browseFolderDialogFn = [&](void*) {
+                    return std::optional<fs::path>(m1Dir / "moved");
+                };
+                choose("missing:folder");
+                browseFolderDialogFn = nullptr;
+                repaint(*this);
+                check(!pendingMedia.missing[0].relinkedPath.empty(),
+                      "Search Folder auto-matches moved WAV file");
+                choose("missing:continue");
+                for (int w = 0; w < 200 && sessionLoadJob.valid(); ++w) {
+                    pollSessionLoad();
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+                repaint(*this);
+                check(!shell.session.tracks[0].clips[0].offline &&
+                          shell.session.tracks[0].clips[0].audio != nullptr && shell.sessionDirty,
+                      "Relinked session decodes audio cleanly and marks dirty to save updated paths");
+
+                recentConfigPath.clear();
+                recentSessions.clear();
+                syncRecentMenu();
+                fs::remove_all(m1Dir, ec);
+                noticeUntil = tipUntil = 0;
+            }
         }
     }
     void verify(const fs::path& path) {
@@ -3142,7 +4060,7 @@ struct Desk : visage::ApplicationWindow {
         click("ch1.gain", 30);
         float gain = controls.at("ch1.gain");
         click("ch1.gain", 30, 1, true);
-        expect(gain > .5f && controls.at("ch1.gain") > gain && controls.at("ch1.gain") < gain + .04f,
+        expect(gain > .15f && controls.at("ch1.gain") > gain && controls.at("ch1.gain") < gain + .04f,
                "Knob and fine drag");
         click("ch1.gain", 0, 2);
         expect(!controls.at("ch1.gain"), "Double click reset");
@@ -3205,6 +4123,8 @@ struct Desk : visage::ApplicationWindow {
         click("aux1.level", -18);
         click("aux1.level", 0, 2);
         expect(controls.at("aux1.level") == sendUnity, "Send master resets to 0 dB");
+        expect(!controls.at("return.main"), "FX return starts unassigned");
+        click("return.main");
         click("return.subA");
         click("return.subB");
         expect(controls.at("return.subA") && controls.at("return.subB") && controls.at("return.main"),
@@ -3221,6 +4141,8 @@ struct Desk : visage::ApplicationWindow {
                "Subgroup unity reset");
         click("geq.main");
         expect(!controls.at("geq.main"), "GEQ AUX 1/2 raised");
+        expect(!controls.at("ch1.main"), "Input strip starts unassigned");
+        click("ch1.main");
         click("ch1.pad");
         click("ch1.polarity");
         expect(controls.at("ch1.pad") && controls.at("ch1.polarity") && controls.at("ch1.main"),
@@ -3534,6 +4456,10 @@ int main(int argc, char** argv) {
             app.requestKeyboardFocus();
             if (argc == 2 && string(argv[1]) == "--preview")
                 app.tracks.open();
+            else if (argc == 2 && !string(argv[1]).starts_with("--")) {
+                fs::path launchSession = utf8ToPath(argv[1]);
+                app.openSessionFile(launchSession, false);
+            }
             app.runEventLoop();
         }
     } catch (const std::exception& e) {

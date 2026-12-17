@@ -29,6 +29,8 @@ struct Envelope {
 struct Clip {
     double start = 0, length = 0;
     double sourceOffset = 0, sourceDuration = 0;
+    fs::path sourcePath;
+    bool offline = false;
     std::vector<Envelope> traces;
     std::shared_ptr<const void> audio;
     float at(double seconds, unsigned channel = 0) const;
@@ -69,6 +71,7 @@ struct Session {
     bool duplicateClip(size_t trackIdx, size_t clipIdx);
     bool deleteClip(size_t trackIdx, size_t clipIdx);
     float peak(const Track&, unsigned channel) const;
+    static Session empty();
     static Session example();
 };
 Track scanWave(std::istream& input, uint64_t fileBytes, string name);

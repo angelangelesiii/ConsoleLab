@@ -71,6 +71,8 @@ Peak Envelope::range(double from, double to) const {
     return peak;
 }
 float Clip::at(double seconds, unsigned channel) const {
+    if (offline)
+        return 0;
     double local = seconds - start;
     if (local < 0 || local >= length)
         return 0;
@@ -420,6 +422,18 @@ Session Session::example() {
     add("Vocal", -3, {{2, 21}, {32, 27}, {64, 26}, {94, 24}});
     return s;
 }
+Session Session::empty() {
+    Session s;
+    s.demo = false;
+    s.cursor = 0;
+    s.loopIn = 0;
+    s.loopOut = 0;
+    s.playing = s.paused = s.cycling = false;
+    s.bars = true;
+    s.bpm = 96;
+    s.beats = 4;
+    return s;
+}
 
 namespace {
 unsigned le(const unsigned char* b, unsigned count) {
@@ -433,7 +447,10 @@ unsigned le(const unsigned char* b, unsigned count) {
 Track readWave(const fs::path& file) {
     std::ifstream in(file, std::ios::binary);
     auto name = file.stem().u8string();
-    return scanWave(in, fs::file_size(file), string(name.begin(), name.end()));
+    Track t = scanWave(in, fs::file_size(file), string(name.begin(), name.end()));
+    for (auto& clip : t.clips)
+        clip.sourcePath = file;
+    return t;
 }
 Track scanWave(std::istream& in, uint64_t fileBytes, string name) {
     in.exceptions(std::ios::badbit | std::ios::failbit);
