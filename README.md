@@ -42,7 +42,7 @@ Install the compiler, CMake, Ninja, X11/OpenGL development files for Visage, and
 sudo apt-get update
 sudo apt-get install build-essential cmake ninja-build git pkg-config \
   libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev \
-  libxkbcommon-dev libgl1-mesa-dev libglu1-mesa-dev libvulkan-dev \
+  libxkbcommon-dev libgl1-mesa-dev libglu1-mesa-dev libvulkan-dev libfontconfig1-dev \
   libasound2-dev libpulse-dev libjack-jackd2-dev
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCONSOLE_UI=ON -DCONSOLE_ASIO=OFF
 cmake --build build --parallel 2
