@@ -1,6 +1,6 @@
 # ConsoleLab Roadmap
 
-Updated 2026-12-18 · **Milestone 2 implemented.** Next is **Milestone 3**, built-in AM2442 processing. Hosted compatibility testing and hardware checks are deferred until installer readiness.
+Updated 2026-12-18 · **Milestone 3 implemented.** Next is **Milestone 4**, multi-console architecture. Hosted compatibility testing and hardware checks are deferred until installer readiness.
 
 See [HANDOFF.md](../HANDOFF.md) for current build and verification numbers, [STUDIO.md](STUDIO.md) for the current feature set, [ARCHITECTURE.md](ARCHITECTURE.md) for system boundaries, and [AGENTS.md](../AGENTS.md) for engineering, real-time audio, and clean-room rules. The [original phase plan](history/ROADMAP.md) is archived for historical context only.
 
@@ -30,12 +30,12 @@ Audit, profile, test, and harden the existing foundation before layering heavier
 
 ## Milestone 3 — Built-In AM2442 Console DSP (EQ, Compression & FX)
 
-Replace the current clean pass-through placeholders inside the AM2442 DSP graph with authentic, lightweight, zero-allocation real-time audio processors.
+Imported audio now runs through [the built-in processors](STUDIO.md#teaching-with-the-built-in-processors). The upper-left audition display follows the selected output, device name and monitor source. Device names persist in sessions and portable copies.
 
 - **Input channel dynamics & filters:**
   - **100 Hz High-Pass Filter (HPF):** Switchable analog-modeled slope per channel strip.
   - **1-Knob Compressor:** Smooth RMS/peak detector with musical soft-knee gain reduction, automatic makeup gain, and live amber **GR** LED telemetry.
-  - **3-Band Semi-Parametric EQ:** High shelf, sweepable Mid bell (`100 Hz–8 kHz`), and Low shelf per mono strip (and 3-band stereo EQ on stereo pairs).
+  - **3-Band Semi-Parametric EQ:** High shelf, sweepable proportional-Q Mid bell (`100 Hz–8 kHz`), and Low shelf per mono strip (and 3-band stereo EQ on stereo pairs).
 - **Master 7-Band Stereo Graphic EQ:** Constant-Q 7-band stereo GEQ (`63 Hz–8 kHz`, `±15 dB`) respecting `BYPASS` and `ROUTE` (`MAIN` vs `AUX 1/2`).
 - **Built-in Kessler-Vogt Stereo FX Unit (all 16 programs):** Distinct, lightweight, zero-allocation DSP algorithms covering all 16 directory slots (FDN/Schroeder hall/room/plate/chamber reverbs, stereo/tape/slapback/bounce delays, chorus, flanger, and echo-plate combos), driven by `SELECT`, `VALUE`, and `TAP` tempo.
 - **CPU-conscious automatic bypass:** Automatically bypass flat EQ bands, zeroed compressors, bypassed GEQ, and unpatched/muted FX returns so idle stages cost near-zero CPU on student laptops.

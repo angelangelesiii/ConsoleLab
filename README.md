@@ -6,6 +6,8 @@ A free educational mixing desk for teaching gain structure, sends, routing and m
 
 ## Share a lesson
 
+Use [the channel EQ, compressor and 16 effects](docs/STUDIO.md#teaching-with-the-built-in-processors) with imported audio. The upper-left display follows the auditioned output and solo source. Click the console name below the desk to rename it. Older sessions open with their stored processing active and can sound different.
+
 Use **File → Save** for a working `.clsession` that links to your audio. To move the project, choose **File → Save bundle / Collect audio…** and copy the whole new folder. For a single file to send to students, choose **File → Export session archive…**. Students choose **File → Import session archive…** to unpack the ZIP beside the archive and open the lesson.
 
 See [portable sessions and file associations](docs/STUDIO.md#portable-sessions-and-file-associations) for details.
