@@ -24,7 +24,7 @@ struct Paint {
     std::vector<std::shared_ptr<Sheet>> retired;
     std::vector<unsigned char> font, marker, fallbackMarker;
     std::map<int, visage::Font> fonts, hand, fallbackHand;
-    visage::Svg wordmark, fxBrand;
+    visage::Svg wordmark, fxBrand, appIcon;
     std::vector<float> itemGlow, peakGlow;
     std::array<std::array<float, 12>, 2> meterGlow{};
     std::array<float, 2> listenGlow{};

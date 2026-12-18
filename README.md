@@ -4,6 +4,12 @@ A free educational mixing desk for teaching gain structure, sends, routing and m
 
 ![ConsoleLab workspace with source meters, the AM2442 desk and transport](docs/reference/workspace.png)
 
+## Share a lesson
+
+Use **File → Save** for a working `.clsession` that links to your audio. To move the project, choose **File → Save bundle / Collect audio…** and copy the whole new folder. For a single file to send to students, choose **File → Export session archive…**. Students choose **File → Import session archive…** to unpack the ZIP beside the archive and open the lesson.
+
+See [portable sessions and file associations](docs/STUDIO.md#portable-sessions-and-file-associations) for details.
+
 ## Build and run
 
 The first build downloads the pinned CMake dependencies. The final artwork is checked in, so Blender is optional.
@@ -18,7 +24,7 @@ ctest --test-dir build --output-on-failure
 .\build\ConsoleLab.exe
 ```
 
-The default Windows build includes optional ASIO support. To build without the GUI, use the headless commands below.
+The default Windows build includes optional ASIO support. Run `.\tools\register-session.ps1` once after building to associate `.clsession` with this executable for your Windows account.
 
 ### macOS
 
@@ -29,10 +35,10 @@ brew install cmake ninja
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCONSOLE_UI=ON -DCONSOLE_ASIO=OFF
 cmake --build build --parallel 2
 ctest --test-dir build --output-on-failure
-./build/ConsoleLab
+open build/ConsoleLab.app
 ```
 
-Audio uses CoreAudio. ASIO is not available on macOS.
+The app bundle includes the studio assets, document icon and Finder support. Audio uses CoreAudio.
 
 ### Linux (Ubuntu/Debian)
 
@@ -51,6 +57,8 @@ ctest --test-dir build --output-on-failure
 ./build/ConsoleLab
 ```
 
+Run `python3 tools/register-session-linux.py` for an optional per-user desktop launcher and session file association.
+
 ### Headless core tests
 
 These commands build the core, DSP and audio tests without the Visage GUI, a GPU window or an audio device:
@@ -63,7 +71,7 @@ ctest --test-dir build-core --output-on-failure
 
 ## Try the desk
 
-The desk opens unpatched. Click a red live connector, then a channel MIC jack. The five LEDs show activity at the source. Console meters follow the patch and the selected input.
+The desk opens empty and unpatched. Choose **File → Load example**, click a red live connector, then a channel MIC jack. The five LEDs show activity at the source. Console meters follow the patch and the selected input.
 
 - **5** frames the workspace. **6** focuses the Source Cloud. **1–4** show the desk, four strips, faders and masters.
 - **F3** opens Tracks. Press **Space** to start playback. Import WAV, FLAC or MP3 files to hear real-time audio through the console; the built-in demo remains envelope-only. Try patching Keys L and R to the stereo LINE inputs on 17/18.

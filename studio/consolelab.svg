@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="-6.64 -12 120 120">
+  <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+  <!-- Generated from studio/AM2442.svg by tools/icons/generate.py. -->
+  <g transform="matrix(1 0 -0.18 1 17 0)">
+    <path fill="#ffb855" d="M0 9H18V48H0Z M0 57H18V87H0Z" />
+    <path fill="#ff9343" d="M24 9H42V48H24Z M24 57H42V87H24Z" />
+    <path fill="#f66b38" d="M48 9H66V27H48Z M48 36H66V87H48Z" />
+    <path fill="#dd4831" d="M72 9H90V27H72Z M72 36H90V87H72Z" />
+  </g>
+</svg>

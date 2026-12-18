@@ -1,6 +1,6 @@
 # ConsoleLab Roadmap
 
-Updated 2026-12-17 · Active baseline: **AM2442** + lock-free real-time audio engine (`miniaudio` + Windows Steinberg GPLv3 ASIO), full routing, output jack auditioning, unified transport metering, full rearrangeable Track Player, Source Cloud batch/hidden/linked-color tools, basic **`.clsession` Save/Load + Recent Sessions + Missing Audio Files relinking**, and **clean empty default startup board** (0 tracks, 0 live inputs, unity faders & AUX/FX masters, all routing OFF).
+Updated 2026-12-18 · **Milestone 1 complete.** The AM2442 now supports editable sessions, portable project folders and ZIP classroom handoff. Next is **Milestone 2**, audio engine and UI hardening.
 
 See [HANDOFF.md](../HANDOFF.md) for current build and verification numbers, [STUDIO.md](STUDIO.md) for the current feature set, [ARCHITECTURE.md](ARCHITECTURE.md) for system boundaries, and [AGENTS.md](../AGENTS.md) for engineering, real-time audio, and clean-room rules. The [original phase plan](history/ROADMAP.md) is archived for historical context only.
 
@@ -11,8 +11,8 @@ See [HANDOFF.md](../HANDOFF.md) for current build and verification numbers, [STU
 Enable fast iteration, classroom handoff, and reproducible teaching rigs by persisting complete workspace sessions to disk.
 
 - **Basic session file (`.clsession`) *(Done)*:** Versioned JSON format saving tracks, clip placements/trims (`sourceOffset`/`length`), track ON states/gains/colors/order, Source Cloud properties/icons/hidden states/positions, patch cables, console topology/controls/scribble strips, audition target, workspace camera, and musical timeline state (strictly excluding system/audio/theme preferences). Stores relative and fallback absolute paths to imported audio files, with an interactive **Missing Audio Files** relink/offline modal, persistent **File → Open recent** menu, dirty-state `*` tracking & `Save / Don't Save / Cancel` prompts (including OS window close), CLI `.clsession` launch, and a clean empty default startup board (0 tracks, 0 live, unity faders & AUX/FX masters, all routing OFF).
-- **Portable project bundle (`Save Bundle / Collect Audio…`) *(Remaining in M1)*:** Copies referenced audio stems into a self-contained project folder alongside the `.clsession` file so teachers can move sessions between machines without broken paths.
-- **Zipped session archive (`Export / Import Session Archive…`) *(Remaining in M1)*:** One-click export packing the `.clsession` session file and all referenced audio clips into a single `.zip` archive, and one-click import extracting and opening the complete session immediately for students.
+- **Portable project bundle (Done)** — [Save bundle / Collect audio](STUDIO.md#portable-sessions-and-file-associations) creates a self-contained folder with a relative-path session and one copy of each referenced stem.
+- **Zipped session archive (Done)** — Export packs the session and its audio into a single ZIP. Import extracts and opens a fresh working copy without overwriting earlier imports.
 - **Reusable property/state serialization *(Foundation Done)*:** Schema-versioned, forward-compatible serialization built directly on core data structs (`SessionDocument`, `Session`, `SourceRegistry`, `PatchBay`, `Layout`/`Values`) to support future device presets and multi-console workspaces.
 
 ---
@@ -95,7 +95,7 @@ Implement a rock-solid, memory-bounded Undo/Redo command history across the enti
 Prepare ConsoleLab's first public **Alpha** release for audio teachers and students.
 
 - **Distribution:** Signed/clean **Windows x64 installer + portable `.zip`** first (with macOS and Linux builds validated via CI and real-hardware testing as follow-up or stretch).
-- **Bundled teaching content:** Curated, ready-to-open `.consolelab` / archived sample sessions demonstrating gain staging, `+48V` phantom power, AUX monitor mixes, subgroup routing, and outboard patching (using strictly license-verified CC0/CC-BY or original audio stems).
+- **Bundled teaching content** — Curated, ready-to-open `.clsession` / archived sample sessions demonstrating gain staging, `+48V` phantom power, AUX monitor mixes, subgroup routing, and outboard patching (using strictly license-verified CC0/CC-BY or original audio stems).
 - **Quality & performance gate:**
   - Zero real-time audio-thread allocations, stable low-latency playback across WASAPI and ASIO without clicks/dropouts.
   - Smooth `>= 60 FPS` UI on the default workspace and clean legibility at 1080p over video calls.

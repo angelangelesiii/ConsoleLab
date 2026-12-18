@@ -18,6 +18,18 @@ endfunction()
 FetchContent_Declare(json URL https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz
   URL_HASH SHA256=42f6e95cad6ec532fd372391373363b62a14af6d771056dbfc86160e6dfff7aa)
 FetchContent_MakeAvailable(json)
+FetchContent_Declare(miniz
+  GIT_REPOSITORY https://github.com/richgel999/miniz.git
+  GIT_TAG 77d0dce8627735138c51770d1799a1ef48f2117d) # 3.1.2
+function(fetch_miniz)
+  # miniz declares 3.5. Use current policy behavior through 3.10 for this dependency.
+  if(NOT DEFINED CMAKE_POLICY_VERSION_MINIMUM)
+    set(CMAKE_POLICY_VERSION_MINIMUM 3.10)
+  endif()
+  FetchContent_MakeAvailable(miniz)
+endfunction()
+fetch_miniz()
+FetchContent_GetProperties(miniz)
 FetchContent_Declare(miniaudio
   GIT_REPOSITORY https://github.com/mackron/miniaudio.git
   GIT_TAG 0.11.26
@@ -39,9 +51,10 @@ if(WIN32 AND CONSOLE_ASIO)
     "${asiosdk_SOURCE_DIR}/host"
     "${asiosdk_SOURCE_DIR}/host/pc")
 endif()
-add_library(console_core src/core/console.cpp src/core/layout.cpp src/core/simulation.cpp src/core/session.cpp src/core/stage.cpp src/core/session_file.cpp)
+add_library(console_core src/core/console.cpp src/core/layout.cpp src/core/simulation.cpp
+  src/core/session.cpp src/core/stage.cpp src/core/session_file.cpp src/core/session_package.cpp)
 target_include_directories(console_core PUBLIC src)
-target_link_libraries(console_core PUBLIC nlohmann_json::nlohmann_json)
+target_link_libraries(console_core PUBLIC nlohmann_json::nlohmann_json PRIVATE miniz)
 strict(console_core)
 add_library(console_dsp STATIC src/dsp/limiter.cpp src/dsp/console_graph.cpp src/dsp/console_engine.cpp)
 target_link_libraries(console_dsp PUBLIC console_core)
@@ -75,6 +88,10 @@ if(BUILD_TESTING)
   target_link_libraries(check_desk PRIVATE console_core)
   strict(check_desk)
   add_test(NAME desk COMMAND check_desk "${CMAKE_CURRENT_SOURCE_DIR}/studio")
+  add_executable(check_session_package tests/session_package.cpp)
+  target_link_libraries(check_session_package PRIVATE console_core miniz)
+  strict(check_session_package)
+  add_test(NAME session_package COMMAND check_session_package)
   add_test(NAME artwork COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/artwork.cmake")
   add_executable(check_audio_engine tests/audio_engine.cpp)
   target_link_libraries(check_audio_engine PRIVATE console_audio)
@@ -105,6 +122,7 @@ if(CONSOLE_UI)
   notice("${visage_SOURCE_DIR}/visage_graphics/third_party/stb/LICENSE" stb)
   notice("${visage_SOURCE_DIR}/visage_windowing/cursors/LICENSE" Cursors)
   notice("${json_SOURCE_DIR}/LICENSE.MIT" JSON)
+  notice("${miniz_SOURCE_DIR}/LICENSE" miniz)
   notice("${miniaudio_SOURCE_DIR}/LICENSE" miniaudio)
   if(WIN32 AND CONSOLE_ASIO)
     notice("${asiosdk_SOURCE_DIR}/LICENSE.txt" ASIO-SDK)
@@ -126,7 +144,24 @@ if(CONSOLE_UI)
   add_executable(ConsoleLab src/ui/desk.cpp src/ui/paint.cpp src/ui/workspace.cpp src/ui/stage.cpp src/ui/patch.cpp)
   target_link_libraries(ConsoleLab PRIVATE console_audio visage)
   if(WIN32)
-    target_sources(ConsoleLab PRIVATE src/platform/windows/fullscreen.cpp)
+    enable_language(RC)
+    target_sources(ConsoleLab PRIVATE src/platform/windows/fullscreen.cpp
+      src/platform/windows/window_icon.cpp src/platform/windows/consolelab.rc)
+    set_source_files_properties(src/platform/windows/consolelab.rc PROPERTIES
+      OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/icons/consolelab.ico")
+  elseif(APPLE)
+    enable_language(OBJCXX)
+    target_sources(ConsoleLab PRIVATE src/platform/macos/session_open.mm tools/icons/consolelab.icns)
+    set_source_files_properties(src/platform/macos/session_open.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
+    set_source_files_properties(tools/icons/consolelab.icns PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+    set_target_properties(ConsoleLab PROPERTIES MACOSX_BUNDLE TRUE OBJCXX_STANDARD 20
+      MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/macos/Info.plist.in")
+    target_link_libraries(ConsoleLab PRIVATE "-framework AppKit")
+    add_custom_command(TARGET ConsoleLab POST_BUILD
+      COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${CMAKE_BINARY_DIR}/Lato-Regular.ttf"
+              "$<TARGET_BUNDLE_CONTENT_DIR:ConsoleLab>/Resources/Lato-Regular.ttf"
+      COMMAND "${CMAKE_COMMAND}" -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/studio"
+              "$<TARGET_BUNDLE_CONTENT_DIR:ConsoleLab>/Resources/studio" VERBATIM)
   endif()
   if(MSVC)
     set_target_properties(ConsoleLab PROPERTIES WIN32_EXECUTABLE TRUE)

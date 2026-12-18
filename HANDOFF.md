@@ -1,6 +1,8 @@
 # ConsoleLab handoff
 
-Updated 2026-12-18 · Milestone 1 Phase 1 (`.clsession` save/load, Recent Sessions, Missing Media relink, empty default board)
+Updated 2026-12-18 · Milestone 1 complete · Next up is Milestone 2, audio and UI hardening.
+
+[Portable sessions](docs/STUDIO.md#portable-sessions-and-file-associations) are in the [File menu](docs/reference/file-menu.png). Collect Audio saves a separate folder. Export produces a single ZIP and Import opens a new editable copy beside it. These operations preserve the original media. The title bar, app and `.clsession` icons use the orange rails from the desk. Windows and Linux registration helpers are opt-in. The macOS build now produces `ConsoleLab.app`.
 
 ## Start here
 
@@ -55,6 +57,8 @@ Get-Content build/perf/checks.txt
 |---|---|
 | Physical layout, audition helpers & calibration | [Console definition](docs/CONSOLES.md), `src/core/console.cpp`, `src/core/layout.cpp`, `src/core/stage.cpp` |
 | `.clsession` serialization, media relinking & Recent Sessions | `src/core/session_file.hpp`, `src/core/session_file.cpp`, `src/core/session.hpp`, `src/core/session.cpp` |
+| Collect Audio and ZIP export/import | `src/core/session_package.cpp`, `src/ui/desk.cpp`, `tests/session_package.cpp` |
+| App and document icons, file associations | `tools/icons/generate.py`, `tools/register-session.ps1`, `tools/register-session-linux.py`, `src/platform/macos/` |
 | Lock-free real-time DSP engine & limiter | `src/dsp/rt_primitives.hpp`, `src/dsp/limiter.cpp`, `src/dsp/console_graph.cpp`, `src/dsp/console_engine.cpp` |
 | Audio I/O, ASIO, WAV/FLAC/MP3 decode & orchestration | `src/audio/audio_decoder.cpp`, `src/audio/miniaudio_backend.cpp`, `src/audio/asio_backend.cpp`, `src/audio/asio_formats.hpp`, `src/audio/audio_engine.cpp` |
 | OS platform shims (Windows ASIO, COM STA, native file picker) | `src/platform/platform.hpp`, `src/platform/windows/asio_backend_win.cpp`, `src/platform/windows/platform_win.cpp`, `src/platform/posix/platform_posix.cpp` |
@@ -64,12 +68,14 @@ Get-Content build/perf/checks.txt
 
 ## Last verification and open work
 
+- **Milestone 1 is local only.** The project owner deferred cross-platform compatibility testing until the project is ready to build an installer. There is no milestone-based trigger. The results below are local Windows results. All three hosted jobs remain unverified for this revision.
 - **Windows x64 MSVC 2022 (`/W4`, 0 warnings):**
-  - `build-core` (`CONSOLE_UI=OFF`): **3/3 CTests PASS** (`desk`, `artwork`, `audio_engine`), including full `.clsession` round-trip, system-setting exclusion, relative/absolute media resolution, folder relink, `RecentSessions`, clean default board checks, and all audit regression tests.
-  - `build` (`CONSOLE_UI=ON`): **3/3 CTests PASS**, **`--workspace-shots` 202/202 PASS** (`~87.7 FPS` workspace with 11 cables, `~224.4 FPS` tracks; covers empty default startup, File menu & Open Recent flyout, Save/Open `.clsession`, dirty `*` & OS close-guard Unsaved Changes modal, Missing Audio Files relink/offline modal, system-setting isolation, scrollable ASIO/Hidden drawers, and Reset board sendUnity regression), **`--verify` 39/39 PASS** (`66.6 FPS` meter / `66.5 FPS` drag on default 22-in desk; `62.0 FPS` meter / `57.4 FPS` drag on 32-mono stress case), **`--capture` 31/31 bare hardware views clean**.
-- **Cross-platform CI gate:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) builds the Release GUI and runs the headless CTests on hosted Windows, macOS, and Linux runners. When asked to “check Linux and macOS compatibility,” run this workflow on the current branch or PR and wait for all three jobs to finish; do not substitute static review or a Windows-only build. Follow [AGENTS.md](AGENTS.md) and [Studio verification](docs/STUDIO.md#cross-platform-build-gate); macOS and Linux CTest skip native audio-device enumeration on the hosted runner while retaining the DSP, decoder, and `NullAudioBackend` checks.
+  - Both Release builds (`CONSOLE_UI=OFF` and `ON`) passed **4/4 CTests**. The new `session_package` test covers move and reimport, media identity, Unicode, edit preservation, missing stems, invalid references and corrupt ZIPs.
+  - **206/206 workspace checks** passed, including Collect Audio, offline rejection, ZIP export, import cancellation and automatic reopening with decoded WAV audio after removing the original. The workspace reached 75.1 FPS with 11 cables and Tracks reached 208 FPS.
+  - **39/39 native verification checks** passed. The 22-input desk reached 72.9 FPS metering and 69.9 FPS dragging. The 32-mono case reached 60.4 FPS metering and 54.8 FPS dragging, below the M2 target during drags. All 31 hardware views, the 4K desk and both 4K workspace themes were captured.
+  - Windows per-user registration was checked against the built executable. Native Finder and Linux desktop launches still need hands-on testing.
+- **At installer readiness**, run the [CI workflow](.github/workflows/ci.yml) on the current branch or PR and wait for the Windows, macOS and Linux jobs to finish. Each job builds the Release GUI and runs the headless CTests. See [Studio verification](docs/STUDIO.md#cross-platform-build-gate) for the procedure.
 - **Open / Future work (see [docs/ROADMAP.md](docs/ROADMAP.md) for the full 7-milestone roadmap):**
-  - **M1 (Phase 2):** Portable project bundles (`Save Bundle / Collect Audio…`) and one-click `.zip` session export/import.
   - **M2:** Audio engine & UI/GPU optimization and hardening (`>=60 FPS` on 32-strip stress case, soak tests, cross-platform validation).
   - **M3:** Built-in AM2442 DSP (100 Hz HPF, 3-band EQ, 7-band GEQ, 1-knob compressor w/ GR LED, all 16 Kessler-Vogt FX algorithms).
   - **M4:** Reusable multi-console architecture (`2+` additional mixer families, `3+` active mixers in workspace).
