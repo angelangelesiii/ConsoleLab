@@ -107,3 +107,6 @@ Prepare ConsoleLab's first public **Alpha** release for audio teachers and stude
 ## Future UX Ideas (Unscheduled)
 
 - Reserve the left edge of the workspace for a vertical toolbar with annotation and drawing tools, a device picker and navigation controls.
+- Add an **optional teaching visualizer** that students can toggle on or off. When enabled, it switches automatically to the EQ or compressor they’re adjusting.
+  - **EQ** overlays the filter curves on a live frequency spectrum so students can see which frequencies they’re boosting or cutting.
+  - **Compressor** shows input and output levels alongside the compression curve so students can see how changes in input level affect the output.
