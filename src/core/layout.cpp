@@ -250,7 +250,11 @@ Layout compose(const Spec& s, const Theme& t) {
     }
     const float monitorX = x + .744f * w;
     add(Part::Meter, monitorX, masterTop + 38, std::min(w * .43f, 82.f), 95, "meter", "");
-    const float module = std::max(masterTop + 89.f, sends - 91.f - padRow);
+    const float meterBottom = l.items.back().box.y + l.items.back().box.h;
+    const float module = std::max(meterBottom + 10.f, sends - 91.f - padRow);
+    const float holdY = (meterBottom + module) * .5f;
+    key("meter.hold", "", monitorX - 18.f, holdY);
+    text("Hold peaks (3 sec)", monitorX + 7.f, holdY, 35.f, 3.65f);
     // One painted effects panel. Its directory grows horizontally with the program count.
     const float panelBottom = sends - 20;
     l.processor = {x + 3, module, w - 6, panelBottom - module};

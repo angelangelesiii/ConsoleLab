@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <map>
 #include <string>
@@ -98,11 +99,19 @@ struct MonitorSource {
     enum class Kind { Main, Channel, Aux, Group, Fx, Return, Master };
     Kind kind = Kind::Main;
     size_t index = 0, count = 0;
+    // Equal counts and the same last solo can still describe different mixes.
+    std::uint64_t members = 0;
+    bool operator==(const MonitorSource&) const = default;
     void add(Kind source, size_t position = 0) noexcept {
         if (kind == Kind::Channel && source != Kind::Channel)
             return;
-        if (source == Kind::Channel && kind != source)
+        if (source == Kind::Channel && kind != source) {
             count = 0;
+            members = 0;
+        }
+        // PFL uses strip indices. AFL gives each bus kind its own byte.
+        const auto bit = source == Kind::Channel ? position : size_t(source) * 8 + position;
+        members |= std::uint64_t{1} << bit;
         kind = source;
         index = position;
         ++count;
@@ -113,6 +122,20 @@ struct Snapshot {
     Values lamps;
     bool listening = false, afl = false;
     MonitorSource monitor;
+    std::array<float, 2> monitorPeaks{};
+};
+class MeterHold {
+  public:
+    void update(bool enabled, const Snapshot& meters, double seconds);
+    int segment(size_t side) const { return peaks_[side].segment; }
+
+  private:
+    struct Peak {
+        int segment = 0; // One-based from the bottom. Zero means no marker.
+        double dropAt = 0;
+    };
+    std::array<Peak, 2> peaks_{};
+    MonitorSource source_;
 };
 class TapTempo {
   public:

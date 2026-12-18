@@ -12,6 +12,10 @@ Each clip keeps signed peak bins for one independent trace per source channel. T
 
 The compiled graph owns independent filter history for each signal leg and preallocates the effects delay lines. Controls address the compiled indices. The callback interpolates filter changes, applies compression before channel EQ and publishes gain reduction and listen selections with the meter snapshot. The interface reads that snapshot without inspecting audio buffers. The dry FX output and the wet stereo return are independent. The silent demo remains illustrative.
 
+The meter snapshot carries the selected solo channels or buses and two peak levels accumulated across unread callbacks. Source changes discard earlier peaks and the peak detector skips solo crossfades. Live bars still use the latest callback. The silent demo supplies the same pair of peaks from its simulated levels.
+
+The display tracks a deadline per side. An equal or higher LED restarts the three-second hold. Each marker then drops one LED every 30 ms until it reaches the live bar or goes dark. A change in the monitored mix clears both markers, even when the number of soloed channels stays the same.
+
 The callback processes at most one queue capacity of each command type per block. It skips nonfinite clip contributions and checks the ordered strip IDs on a patch against the active graph. During a layout transition, mismatched inputs stay silent until the matching patch arrives. Retired snapshots are reclaimed on the control thread.
 
 Each distinct source shares one conversion at the active rate across all clips. The conversion cache has a 2 GiB aggregate PCM budget, separate from the source decode budget. Changing sample rate drops old cache entries. Live snapshots retain their readers until safe reclamation, so this is not a process memory limit. An edit made during conversion is picked up after the current worker finishes. Failed conversions stay silent and report an error.

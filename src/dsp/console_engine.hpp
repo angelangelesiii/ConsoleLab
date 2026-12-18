@@ -43,6 +43,8 @@ struct TelemetryFrame {
     float mainR = 0.0f;
     float monitorL = 0.0f;
     float monitorR = 0.0f;
+    // Separate interval peaks leave the live bar readings above untouched.
+    std::array<float, 2> monitorPeaks{};
     float roomL = 0.0f;
     float roomR = 0.0f;
     float phonesL = 0.0f;

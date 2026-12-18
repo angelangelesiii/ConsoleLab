@@ -932,6 +932,7 @@ struct Desk : visage::ApplicationWindow {
         }
         tempo = {};
         controls = board.defaults();
+        paint.meterHold = {};
         paint.names.clear();
         shell.session = std::move(nextSession);
         stage.live = std::clamp(nextLive, 0, 64);
@@ -1022,6 +1023,7 @@ struct Desk : visage::ApplicationWindow {
 
         tempo = {};
         Values freshVals = board.defaults();
+        paint.meterHold = {};
         restore(freshVals, doc.controls);
         freshVals["fx.select"] = kit.spec.snap(freshVals["fx.select"]);
         freshVals["fx.tap"] = 0.f;
@@ -1337,6 +1339,7 @@ struct Desk : visage::ApplicationWindow {
         if (stage.held)
             stage.finish(false, board);
         board = std::move(layout);
+        paint.meterHold = {};
         stage.bay.reconcile(stage.registry, board);
         controls = std::move(values);
         selected = std::min(selected, int(board.strips.size()) - 1);
@@ -1547,6 +1550,8 @@ struct Desk : visage::ApplicationWindow {
             if (it.type == Part::Button && it.id.starts_with("sub" + kit.spec.groups[i] + "."))
                 name = "SUB " + groupPair(i) + "   ";
         auto label = it.label;
+        if (it.id == "meter.hold")
+            label = "Hold peaks (3 sec)";
         if (label == "BAL" && controls.at(it.id.substr(0, sep) + ".mic"))
             label = "PAN";
         if (label.empty())
@@ -4592,6 +4597,7 @@ struct Desk : visage::ApplicationWindow {
                       "Imported clip preserves sourcePath for .clsession");
                 const TrackId vocalTid = shell.session.tracks[0].id;
                 shell.boardName = "Studio FOH";
+                controls.at("meter.hold") = 1.f;
                 controls["ch1.mid"] = .7f;
                 controls["ch1.gain"] = 0.44f;
                 controls["ch1.main"] = 1.0f;
@@ -4644,6 +4650,7 @@ struct Desk : visage::ApplicationWindow {
                 choose("unsaved:dontsave");
                 repaint(*this);
                 check(!unsavedModal && shell.session.tracks.empty() && stage.live == 0 &&
+                          controls.at("meter.hold") == 0.f &&
                           !shell.sessionDirty && shell.sessionTitle == "Untitled" &&
                           controls.at("ch1.level") == unity && !controls.at("ch1.main"),
                       "Unsaved Changes Don't Save resets to clean empty default board");
@@ -4660,6 +4667,7 @@ struct Desk : visage::ApplicationWindow {
                 check(shell.dark && !shell.grid && audioSettings.bufferSize == 512,
                       "Loading .clsession never overwrites system settings (dark, grid, audio)");
                 check(shell.boardName == "Studio FOH" &&
+                          controls.at("meter.hold") == 1.f &&
                           shell.session.tracks.size() == 1 && !shell.session.tracks[0].clips[0].offline &&
                           std::abs(controls.at("ch1.gain") - 0.44f) < 1e-5f &&
                           controls.at("ch1.main") == 1.0f && paint.names.at("ch1") == "Lead\nVox" &&
@@ -4675,6 +4683,7 @@ struct Desk : visage::ApplicationWindow {
                 oldSession["version"] = 1;
                 oldSession["console"].erase("boardName");
                 oldSession["console"].erase("boardId");
+                oldSession["console"]["controls"].erase("meter.hold");
                 std::ofstream(legacyPath, std::ios::binary) << oldSession.dump();
                 for (int pass = 0; pass < 2; ++pass) {
                     legacyNoticeSeen = false;
@@ -4684,6 +4693,7 @@ struct Desk : visage::ApplicationWindow {
                         std::this_thread::sleep_for(std::chrono::milliseconds(5));
                     }
                     check(shell.boardName == kDefaultBoardName && controls.at("ch1.mid") == .7f &&
+                              controls.at("meter.hold") == 0.f &&
                               (notice.find("now audible") != string::npos) == (pass == 0),
                           "Legacy controls load with one local notice across repeated opens");
                 }
@@ -4843,6 +4853,10 @@ struct Desk : visage::ApplicationWindow {
         keyRelease(visage::KeyEvent(Key::Space, 0, false));
         expect(view == 0 && !panning && !space && cam.x < board.w / 2, "Space pan");
         preset(1, true);
+        click("meter.hold");
+        expect(controls.at("meter.hold") == 1.f, "Peak hold latches on below the stereo meter");
+        click("meter.hold");
+        expect(controls.at("meter.hold") == 0.f, "Peak hold releases on the second click");
         click("ch1.gain", 30);
         float gain = controls.at("ch1.gain");
         click("ch1.gain", 30, 1, true);
@@ -5058,7 +5072,8 @@ struct Desk : visage::ApplicationWindow {
         for (int i = 5; i <= 31; ++i) {
             float masterWidth = board.w - board.master;
             auto meterView = [&] {
-                cam.frame({board.master - 2, kit.theme.jacks - 3, masterWidth + 4, 103}, 1920, 1080);
+                cam.frame({board.master - 2, kit.theme.jacks - 3, masterWidth + 4,
+                           board.processor.y - kit.theme.jacks + 6}, 1920, 1080);
             };
             if (i == 5)
                 cam = {2 * board.pitch, kit.theme.jacks + kit.theme.row * 3.8f, 1920 / (board.pitch * 4)};
@@ -5211,6 +5226,18 @@ struct Desk : visage::ApplicationWindow {
             redraw();
             drawWindow();
             takeScreenshot().save((path / ("view" + num(i) + ".png")).string());
+            if (i == 17) {
+                // Follow a louder input with the regular demo envelope to expose both held LEDs.
+                const auto previous = controls;
+                controls.at("meter.hold") = controls.at("ch1.main") = 1.f;
+                controls.at("ch1.gain") = .5f;
+                controls.at("ch1.pan") = .34f;
+                paint.meterHold.update(true, simulate(kit.spec, board, controls, 0, {}, {{.32f, .32f}}), 0);
+                redraw();
+                drawWindow();
+                takeScreenshot().save((path / "peak-hold.png").string());
+                controls = previous;
+            }
         }
     }
 };

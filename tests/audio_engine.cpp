@@ -878,6 +878,9 @@ void testFullRoutingTruthTable(const lab::Kit& kit) {
         const auto near = [](float a, float b) { return std::abs(a - b) < .002f; };
         auto tel = read();
         check(tel.monitor.label(board) == "PFL · CH 1", "Live monitor source names the PFL channel");
+        check(near(tel.monitorPeaks[0], .2f) && near(tel.monitorPeaks[1], .2f) &&
+                  engine.readTelemetry().monitorPeaks[0] == 0.f,
+              "Polling a stale frame cannot extend the meter hold");
         check(near(tel.mainL, .399f) && near(tel.auxSig[0], .2f) && near(tel.monitorL, .2f),
               "GEQ on MAIN must leave AUX and PFL flat");
         setParamById(engine, *graph, "geq.main", 0.f);
@@ -903,6 +906,18 @@ void testFullRoutingTruthTable(const lab::Kit& kit) {
         check(read().monitor.label(board) == "AFL · AUX 1", "Resume AFL after clearing PFL");
         setParamById(engine, *graph, "aux1.afl", 0.f);
         check(read().monitor.label(board) == "MAIN", "Resume MAIN after clearing AFL");
+        pumpBlocks(engine, outL, outR, 2);
+        setParamById(engine, *graph, "ch1.mute", 1.f);
+        tel = read();
+        check(tel.monitorL < 1.e-6f && tel.monitorPeaks[0] > .01f && tel.monitorPeaks[1] < 1.e-6f,
+              "Keep a short left transient across callbacks without changing the live bar");
+        check(read().monitorPeaks[0] < 1.e-6f, "A consumed transient cannot refresh the hold");
+        setParamById(engine, *graph, "ch1.mute", 0.f);
+        pumpBlocks(engine, outL, outR, 10);
+        setParamById(engine, *graph, "ch2.pfl", 1.f);
+        tel = read();
+        check(tel.monitorPeaks[0] < 1.e-6f && tel.monitorPeaks[1] < 1.e-6f,
+              "Switching to a silent PFL discards MAIN peaks including the crossfade");
     }
 
     // 1. Pre/Post AUX sends under channel mute & fader 0.

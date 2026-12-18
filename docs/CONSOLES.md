@@ -31,6 +31,8 @@ Generate `.xlr` and `.line` ports per strip, plus `.right` for stereo, and stabl
 
 The real-time audio engine uses true analog voltage calibration: **`0 dB VU` (`+4 dBu` nominal) = `-18 dBFS`**, with `+18 dB` headroom to the **`+22 dBu` (`0 dBFS`)** analog clip rail and strip `SIG` red clip lighting at **`-3 dBFS` (`+19 dBu`)**. The shared `GAIN` knob is dual-scale (`0.0` to `+50.0 dB` in `MIC` mode; `-20.0` to `+30.0 dB` in `LINE` mode, with `0.0 dB` unity at `0.40`). Sources with `requiresPhantom == true` (default on condenser mics, available on any source for active DI boxes or custom gear) output exact silence unless patched to a balanced `XLR` input with `MIC` selected and that strip's `+48V` switch ON. For the silent envelope demo (`simulate()`), the legacy deterministic envelope scaling remains active alongside live demo envelopes.
 
+The **Hold peaks (3 sec)** switch uses the stable control ID `meter.hold`. Its default and reset values are both off. Sessions store this switch with the other controls. The [held LEDs](reference/peak-hold.png) and their independent timers are transient. Peak hold uses the existing `meterDb` thresholds and has no audio parameter or routing effect.
+
 ## Routing invariants to test
 
 | Exercise | Expected result |

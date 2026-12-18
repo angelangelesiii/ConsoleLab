@@ -29,6 +29,7 @@ struct Paint {
     visage::Svg wordmark, fxBrand, appIcon;
     std::vector<float> itemGlow, peakGlow;
     std::array<std::array<float, 12>, 2> meterGlow{};
+    MeterHold meterHold;
     std::array<float, 2> listenGlow{};
     size_t cachedItemCount = 0;
     double lastLight = -1;

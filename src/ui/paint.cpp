@@ -299,6 +299,8 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
         auto it = state.find(id);
         return it == state.end() ? 0.f : it->second;
     };
+    // Track the peaks even when the meter is outside the current camera view.
+    meterHold.update(readState("meter.hold") > .5f, s, std::max(0., time));
     auto alpha = [](unsigned rgb, float a) {
         return (rgb & 0xffffffu) | (unsigned(clamp(a) * 255 + .5f) << 24);
     };
@@ -770,7 +772,7 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
             const bool polarity = it.id.ends_with(".polarity");
             if (polarity || it.id.ends_with(".cut"))
                 marksToPrint.push_back({x, face, polarity});
-            else {
+            else if (!it.label.empty()) {
                 const bool compactLabel = it.label == "MONO" || (mute && it.skin.empty());
                 const float fit = compactLabel ? w * .221f : w * 1.33f / float(it.label.size());
                 const float fs = std::min(t.legend * 1.08f, fit);
@@ -866,7 +868,9 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
                     const float yy = b + 13.8f + j * 5.58f;
                     if (sideIndex < 0)
                         ink(meterMarks[j], x, yy, 12, 3.3f);
-                    const float glow = stepGlow(meterGlow[sIdx][size_t(j)], j >= dark ? 1.f : 0.f);
+                    const float live = stepGlow(meterGlow[sIdx][size_t(j)], j >= dark ? 1.f : 0.f);
+                    const bool held = meterHold.segment(sIdx) == int(meterDb.size()) - j;
+                    const float glow = held ? 1.f : live;
                     const bool red = meterDb[j] >= 15, amber = meterDb[j] >= 3;
                     if (glow < .999f)
                         sprite("meterOff", cx, yy, 1, 0, 0xffffffff);

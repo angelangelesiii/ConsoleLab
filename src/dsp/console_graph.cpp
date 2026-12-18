@@ -175,7 +175,7 @@ std::shared_ptr<ConsoleGraph> compileGraph(const Spec& spec, const Layout& layou
     g->maxBlockSize = std::max<size_t>(1, maxBlockSize);
 
     for (const auto& item : layout.items) {
-        if (!item.active()) {
+        if (!item.active() || item.id == "meter.hold") {
             continue;
         }
         const uint32_t idx = static_cast<uint32_t>(g->paramIds.size());

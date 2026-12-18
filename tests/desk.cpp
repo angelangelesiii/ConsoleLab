@@ -10,6 +10,54 @@ void check(bool ok, const string& msg) {
     if (!ok)
         throw std::runtime_error(msg);
 }
+void checkMeterHold() {
+    MeterHold hold;
+    Snapshot s;
+    auto hit = [&](double time, float left = 0.f, float right = 0.f) {
+        s.monitorPeaks = {left, right};
+        hold.update(true, s, time);
+    };
+    hit(0, .126f, .126f);
+    hit(2, .126f, .01f);
+    hit(2.999);
+    check(hold.segment(0) == 8 && hold.segment(1) == 8, "Hold both sides for three seconds");
+    hit(3);
+    check(hold.segment(0) == 8 && hold.segment(1) == 7, "Only equal or higher hits restart the timer");
+    hit(3.095);
+    check(hold.segment(1) == 4, "Peak steps down quickly and catches up after skipped frames");
+    hit(4.999);
+    check(hold.segment(0) == 8 && !hold.segment(1), "Independent L/R timers");
+    hit(5);
+    check(hold.segment(0) == 7, "Refreshed marker releases at its new deadline");
+    hit(5.01, .71f);
+    hit(8);
+    check(hold.segment(0) == 12, "Higher peak during fall starts a fresh three-second hold");
+    hit(8.4);
+    check(!hold.segment(0), "Even the highest marker falls to silence in under 400 ms");
+
+    using Kind = MonitorSource::Kind;
+    hit(9, .71f, .71f);
+    s.monitor.add(Kind::Aux, 0);
+    hit(9.1);
+    check(!hold.segment(0) && !hold.segment(1), "AFL clears both MAIN peaks");
+    hit(9.2, .71f, .71f);
+    s.monitor.add(Kind::Channel, 0);
+    s.monitor.add(Kind::Channel, 2);
+    hit(9.3, 0, .126f);
+    check(!hold.segment(0) && hold.segment(1) == 8, "PFL immediately replaces the AFL peaks");
+    s.monitor.add(Kind::Aux, 1);
+    hit(9.4);
+    check(hold.segment(1) == 8, "A hidden AFL change leaves PFL peaks intact");
+    s.monitor = {};
+    s.monitor.add(Kind::Channel, 1);
+    s.monitor.add(Kind::Channel, 2);
+    hit(9.5);
+    check(!hold.segment(1), "Changing PFL members with the same count and last strip resets hold");
+    hit(9.6, .71f, .126f);
+    hold.update(false, s, 9.7);
+    hit(9.8);
+    check(!hold.segment(0) && !hold.segment(1), "Re-enabling peak hold starts fresh");
+}
 void checkMaster(const Layout& board, const Spec& spec, const Theme& theme) {
     auto box = [&](const string& id) {
         for (const auto& item : board.items)
@@ -28,6 +76,15 @@ void checkMaster(const Layout& board, const Spec& spec, const Theme& theme) {
     auto near = [](float a, float b) { return std::abs(a - b) < .001f; };
     const auto& mon = board.monitor;
     const auto& panel = board.processor;
+    const auto meter = box("meter"), hold = box("meter.hold");
+    check(hold.y > meter.y + meter.h && hold.y + hold.h < panel.y &&
+              hold.w == 11 && hold.h == 7 && hold.x > meter.x,
+          "Peak hold fits below the meter and clears the FX panel");
+    check(std::any_of(board.items.begin(), board.items.end(), [&](const Item& item) {
+              return item.type == Part::Text && item.label == "Hold peaks (3 sec)" &&
+                     item.box.x > hold.x + hold.w && item.box.x + item.box.w < meter.x + meter.w &&
+                     near(item.box.y + item.box.h / 2, y("meter.hold"));
+          }), "Peak hold legend sits to the right of the button");
     const bool stacked = mon.h >= theme.phonesClearance + theme.monitorKeySpacing + 45;
     check(stacked ? near(x("phones"), x("room")) && y("room") + 23 <= y("phones.jack")
                   : near(y("phones"), y("room")) && near(x("phones") - x("room"), theme.monitorSpacing),
@@ -811,6 +868,15 @@ int main(int argc, char** argv) {
         check(tempo.lit(5) && !tempo.lit(5.3), "Restart tempo after pause");
         tempo.tap(5.5);
         auto demo = compose(spec, k.theme);
+        checkMeterHold();
+        check(!demo.defaults().at("meter.hold") && !demo.defaults(true).at("meter.hold"),
+              "Peak hold defaults to off");
+        auto tight = k.theme;
+        tight.row = 21;
+        tight.compToHigh = 24;
+        tight.midGap = 4;
+        tight.lowToSend = 26;
+        checkMaster(compose(spec, tight), spec, tight);
         check(std::abs(demo.w - demo.master - 190.f) < .001f, "Default compact master bay");
         auto values = demo.defaults();
         check(simulate(spec, demo, values, 6, tempo).lamps.at("fx.beat") == 1 &&

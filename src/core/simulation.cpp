@@ -101,6 +101,27 @@ int meterSegments(float level) {
     }();
     return int(std::upper_bound(thresholds.begin(), thresholds.end(), level) - thresholds.begin());
 }
+void MeterHold::update(bool enabled, const Snapshot& meters, double seconds) {
+    if (!enabled || source_ != meters.monitor) {
+        peaks_ = {};
+        source_ = meters.monitor;
+    }
+    if (!enabled)
+        return;
+    constexpr double step = .03; // A full-scale fall takes about a third of a second.
+    for (size_t side = 0; side < peaks_.size(); ++side) {
+        auto& peak = peaks_[side];
+        const int incoming = meterSegments(meters.monitorPeaks[side]);
+        // Catch up after slow frames, bounded by the number of LEDs.
+        while (peak.segment && seconds >= peak.dropAt) {
+            --peak.segment;
+            peak.dropAt += step;
+        }
+        if (incoming && incoming >= peak.segment)
+            peak = {incoming, seconds + 3.0};
+    }
+}
+
 Snapshot simulate(const Spec& s, const Layout& layout, const Values& v, double time,
                   const TapTempo& tempo, const std::vector<Feed>& sources) {
     Snapshot out;
@@ -232,6 +253,7 @@ Snapshot simulate(const Spec& s, const Layout& layout, const Values& v, double t
     Stereo monitor = out.listening ? solo : out.afl ? after : main;
     lamp["L"] = std::abs(monitor.l);
     lamp["R"] = std::abs(monitor.r);
+    out.monitorPeaks = {lamp["L"], lamp["R"]};
     auto output = [&](const string& id, float attenuation) {
         auto feed = read(id + ".mono") ? monitor.mono() : monitor;
         feed = feed.scaled(monitorGain(read(id)) * attenuation);

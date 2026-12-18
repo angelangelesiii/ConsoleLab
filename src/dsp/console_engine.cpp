@@ -322,12 +322,24 @@ TelemetryFrame ConsoleEngine::readTelemetry() const noexcept {
         telemetryReadIdx_ = prev & 0x03u;
     }
     TelemetryFrame copy = telemetryBuffers_[telemetryReadIdx_];
+    if ((cur & 0x04u) == 0u)
+        copy.monitorPeaks = {}; // Rereading an idle frame is not another peak.
     copy.outputClipped = outputClipLatched_.load(std::memory_order_relaxed);
     return copy;
 }
 
 void ConsoleEngine::publishTelemetry(const TelemetryFrame& frame) noexcept {
-    telemetryBuffers_[telemetryWriteIdx_] = frame;
+    auto& next = telemetryBuffers_[telemetryWriteIdx_];
+    next = frame;
+    // Preserve brief transients between UI polls. The producer alone writes
+    // buffers and the pending frame is immutable until the exchange below.
+    const auto pending = telemetryState_.load(std::memory_order_acquire);
+    if (pending & 0x04u) {
+        const auto& last = telemetryBuffers_[pending & 0x03u];
+        if (last.monitor == next.monitor)
+            for (size_t i = 0; i < next.monitorPeaks.size(); ++i)
+                next.monitorPeaks[i] = std::max(next.monitorPeaks[i], last.monitorPeaks[i]);
+    }
     const uint8_t prev =
         telemetryState_.exchange(static_cast<uint8_t>(telemetryWriteIdx_ | 0x04u),
                                  std::memory_order_acq_rel);
@@ -661,6 +673,19 @@ void ConsoleEngine::processSubBlock(ConsoleGraph& g, const AudioSessionSnapshot*
     telemetry.stripCount = std::min(stripCount, TelemetryFrame::maxStrips);
     telemetry.auxCount = std::min(auxCount, TelemetryFrame::maxAux);
     telemetry.groupCount = std::min(groupCount, TelemetryFrame::maxGroups);
+
+    // A solo crossfade can still contain the preceding source. Do not latch
+    // that source's level for three seconds under the new monitor selection.
+    const bool switching = g.masterState.pflMonitorMix.active() ||
+        (g.anyPflActive
+             ? std::any_of(g.stripStates.begin(), g.stripStates.end(),
+                           [](const auto& strip) { return strip.pflGain.active(); })
+             : g.masterState.aflMonitorMix.active() || g.masterState.mainAflGain.active() ||
+                   g.fxReturnState.fxAflGain.active() || g.fxReturnState.retAflGain.active() ||
+                   std::any_of(g.auxStates.begin(), g.auxStates.end(),
+                               [](const auto& aux) { return aux.aflGain.active(); }) ||
+                   std::any_of(g.subStates.begin(), g.subStates.end(),
+                               [](const auto& sub) { return sub.aflGain.active(); }));
 
     for (size_t a = 0; a < auxCount; ++a) {
         std::fill_n(g.auxBus[a].data(), n, 0.0f);
@@ -1251,8 +1276,7 @@ void ConsoleEngine::processSubBlock(ConsoleGraph& g, const AudioSessionSnapshot*
         auto& st = g.masterState;
         float mainPkL = telemetry.mainL;
         float mainPkR = telemetry.mainR;
-        float monPkL = telemetry.monitorL;
-        float monPkR = telemetry.monitorR;
+        float monPkL = 0.f, monPkR = 0.f;
         float roomPkL = telemetry.roomL;
         float roomPkR = telemetry.roomR;
         float phonesPkL = telemetry.phonesL;
@@ -1391,8 +1415,12 @@ void ConsoleEngine::processSubBlock(ConsoleGraph& g, const AudioSessionSnapshot*
 
         telemetry.mainL = mainPkL;
         telemetry.mainR = mainPkR;
-        telemetry.monitorL = monPkL;
-        telemetry.monitorR = monPkR;
+        telemetry.monitorL = std::max(telemetry.monitorL, monPkL);
+        telemetry.monitorR = std::max(telemetry.monitorR, monPkR);
+        if (!switching) {
+            telemetry.monitorPeaks[0] = std::max(telemetry.monitorPeaks[0], monPkL);
+            telemetry.monitorPeaks[1] = std::max(telemetry.monitorPeaks[1], monPkR);
+        }
         telemetry.roomL = roomPkL;
         telemetry.roomR = roomPkR;
         telemetry.phonesL = phonesPkL;
