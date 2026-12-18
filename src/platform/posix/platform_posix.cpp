@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "platform/platform.hpp"
+#include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -62,6 +64,126 @@ std::optional<std::filesystem::path> firstOrNull(std::vector<std::filesystem::pa
     if (paths.empty())
         return std::nullopt;
     return std::move(paths.front());
+}
+
+std::string shellQuote(const std::string& argument) {
+    std::string quoted = "'";
+    for (const char ch : argument) {
+        if (ch == '\'')
+            quoted += "'\\''";
+        else
+            quoted += ch;
+    }
+    quoted += '\'';
+    return quoted;
+}
+
+#if defined(__APPLE__)
+std::string appleScriptStringLiteral(const std::string& value) {
+    std::string escaped = "\"";
+    for (const char ch : value) {
+        if (ch == '\\' || ch == '"')
+            escaped += '\\';
+        if (ch == '\n' || ch == '\r')
+            escaped += ' ';
+        else
+            escaped += ch;
+    }
+    escaped += '"';
+    return escaped;
+}
+#endif
+
+bool hasExtensionCaseInsensitive(const std::filesystem::path& path, const std::string& expected) {
+    std::string actual = path.extension().string();
+    std::string normalizedExpected = expected;
+    const auto lower = [](std::string& value) {
+        std::transform(value.begin(), value.end(), value.begin(),
+                       [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    };
+    lower(actual);
+    lower(normalizedExpected);
+    return actual == normalizedExpected;
+}
+
+std::optional<std::filesystem::path> openTypedFileDialog(const std::string& title,
+                                                         const std::string& extension,
+                                                         const std::string& filterName,
+                                                         bool includeAllFiles) {
+#if defined(__APPLE__)
+    (void)filterName;
+    (void)includeAllFiles;
+    const std::string script = "POSIX path of (choose file with prompt " + appleScriptStringLiteral(title) +
+                               " of type {" + appleScriptStringLiteral(extension) + "})";
+    const std::string command = "osascript -e " + shellQuote(script) + " 2>/dev/null";
+#else
+    const std::string fileFilter = filterName + " | *." + extension;
+    std::string command = "zenity --file-selection --title=" + shellQuote(title) +
+                          " --file-filter=" + shellQuote(fileFilter);
+    if (includeAllFiles)
+        command += " --file-filter='All Files | *'";
+    command += " 2>/dev/null";
+#endif
+    auto picker = runPickerCommand(command.c_str(), '\n');
+#if !defined(__APPLE__)
+    if (picker.commandMissing) {
+        const std::string filter = filterName + " (*." + extension + ")";
+        const std::string fallback = "kdialog --getopenfilename . " + shellQuote(filter) +
+                                     " " + shellQuote(title) + " 2>/dev/null";
+        picker = runPickerCommand(fallback.c_str(), '\n');
+    }
+#endif
+    auto result = firstOrNull(std::move(picker.files));
+    if (result && !includeAllFiles && !hasExtensionCaseInsensitive(*result, "." + extension))
+        return std::nullopt;
+    return result;
+}
+
+std::optional<std::filesystem::path> saveTypedFileDialog(const std::string& title,
+                                                         const std::string& extension,
+                                                         const std::string& filterName,
+                                                         const std::filesystem::path& defaultName,
+                                                         bool includeAllFiles) {
+    std::filesystem::path suggestedName = defaultName.empty() ? std::filesystem::path("Untitled")
+                                                              : defaultName.filename();
+    if (suggestedName.extension() != ("." + extension))
+        suggestedName.replace_extension("." + extension);
+    const std::string suggested = suggestedName.string();
+#if defined(__APPLE__)
+    (void)filterName;
+    (void)includeAllFiles;
+    const std::string script = "POSIX path of (choose file name with prompt " + appleScriptStringLiteral(title) +
+                               " default name " + appleScriptStringLiteral(suggested) + ")";
+    const std::string command = "osascript -e " + shellQuote(script) + " 2>/dev/null";
+#else
+    const std::string filter = filterName + " (*." + extension + ")";
+    std::string command = "zenity --file-selection --save --confirm-overwrite --title=" +
+                          shellQuote(title) + " --filename=" + shellQuote(suggested) +
+                          " --file-filter=" + shellQuote(filter);
+    if (includeAllFiles)
+        command += " --file-filter='All Files | *'";
+    command += " 2>/dev/null";
+#endif
+    auto picker = runPickerCommand(command.c_str(), '\n');
+#if !defined(__APPLE__)
+    if (picker.commandMissing) {
+        const std::string fallback = "kdialog --getsavefilename " + shellQuote(suggested) + " " +
+                                     shellQuote(filter) + " " + shellQuote(title) + " 2>/dev/null";
+        picker = runPickerCommand(fallback.c_str(), '\n');
+    }
+#endif
+    auto result = firstOrNull(std::move(picker.files));
+    if (result && !result->has_extension()) {
+        auto extended = *result;
+        extended.replace_extension("." + extension);
+        std::error_code ec;
+        if (std::filesystem::exists(extended, ec) || ec)
+            return std::nullopt;
+        result = std::move(extended);
+    }
+    if (result && !includeAllFiles && !hasExtensionCaseInsensitive(*result, "." + extension))
+        return std::nullopt;
+    return result;
 }
 
 } // namespace
@@ -131,77 +253,50 @@ std::optional<std::filesystem::path> openSingleAudioFileDialog(
 #endif
 }
 
-std::optional<std::filesystem::path> openFolderDialog(void* /*ownerWindow*/) {
+std::optional<std::filesystem::path> openFolderDialog(void* /*ownerWindow*/, const std::string& title) {
+    const std::string prompt = title.empty() ? "Select Folder to Search for Audio Files" : title;
 #if defined(__APPLE__)
-    return firstOrNull(
-        runPickerCommand(
-            "osascript -e 'POSIX path of (choose folder with prompt "
-            "\"Select Folder to Search for Audio Files\")' 2>/dev/null",
-            '\n')
-            .files);
+    const std::string script = "POSIX path of (choose folder with prompt " + appleScriptStringLiteral(prompt) + ")";
+    const std::string command = "osascript -e " + shellQuote(script) + " 2>/dev/null";
+    return firstOrNull(runPickerCommand(command.c_str(), '\n').files);
 #else
-    auto zenity = runPickerCommand(
-        "zenity --file-selection --directory "
-        "--title='Select Folder to Search for Audio Files' 2>/dev/null",
-        '\n');
+    const std::string command = "zenity --file-selection --directory --title=" + shellQuote(prompt) +
+                                " 2>/dev/null";
+    auto zenity = runPickerCommand(command.c_str(), '\n');
     if (!zenity.commandMissing)
         return firstOrNull(std::move(zenity.files));
-    return firstOrNull(
-        runPickerCommand("kdialog --getexistingdirectory . 2>/dev/null", '\n').files);
+    const std::string fallback = "kdialog --getexistingdirectory . " + shellQuote(prompt) + " 2>/dev/null";
+    return firstOrNull(runPickerCommand(fallback.c_str(), '\n').files);
 #endif
 }
 
 std::optional<std::filesystem::path> openSessionFileDialog(void* /*ownerWindow*/) {
-#if defined(__APPLE__)
-    return firstOrNull(
-        runPickerCommand(
-            "osascript -e 'POSIX path of (choose file with prompt \"Open ConsoleLab Session\" "
-            "of type {\"clsession\"})' 2>/dev/null",
-            '\n')
-            .files);
-#else
-    auto zenity = runPickerCommand(
-        "zenity --file-selection --title='Open ConsoleLab Session' "
-        "--file-filter='ConsoleLab Sessions | *.clsession' "
-        "--file-filter='All Files | *' 2>/dev/null",
-        '\n');
-    if (!zenity.commandMissing)
-        return firstOrNull(std::move(zenity.files));
-    return firstOrNull(
-        runPickerCommand(
-            "kdialog --getopenfilename . 'ConsoleLab Sessions (*.clsession)' 2>/dev/null", '\n')
-            .files);
-#endif
+    return openTypedFileDialog("Open ConsoleLab Session", "clsession", "ConsoleLab Sessions", true);
 }
 
 std::optional<std::filesystem::path> saveSessionFileDialog(
-    const std::filesystem::path& /*defaultName*/, void* /*ownerWindow*/) {
-#if defined(__APPLE__)
-    auto res = firstOrNull(
-        runPickerCommand(
-            "osascript -e 'POSIX path of (choose file name with prompt \"Save ConsoleLab Session\" "
-            "default name \"Untitled.clsession\")' 2>/dev/null",
-            '\n')
-            .files);
-#else
-    auto zenity = runPickerCommand(
-        "zenity --file-selection --save --confirm-overwrite "
-        "--title='Save ConsoleLab Session' --filename='Untitled.clsession' "
-        "--file-filter='ConsoleLab Sessions | *.clsession' 2>/dev/null",
-        '\n');
-    std::optional<std::filesystem::path> res =
-        !zenity.commandMissing
-            ? firstOrNull(std::move(zenity.files))
-            : firstOrNull(
-                  runPickerCommand(
-                      "kdialog --getsavefilename Untitled.clsession "
-                      "'ConsoleLab Sessions (*.clsession)' 2>/dev/null",
-                      '\n')
-                      .files);
-#endif
-    if (res && !res->has_extension())
-        res->replace_extension(".clsession");
-    return res;
+    const std::filesystem::path& defaultName, void* /*ownerWindow*/) {
+    return saveTypedFileDialog("Save ConsoleLab Session", "clsession", "ConsoleLab Sessions", defaultName, true);
+}
+
+std::optional<std::filesystem::path> openSessionArchiveDialog(void* /*ownerWindow*/) {
+    return openTypedFileDialog("Import ConsoleLab Session Archive", "zip", "ConsoleLab Session Archives", false);
+}
+
+std::optional<std::filesystem::path> saveSessionArchiveDialog(
+    const std::filesystem::path& defaultName, void* /*ownerWindow*/) {
+    return saveTypedFileDialog("Export ConsoleLab Session Archive", "zip", "ConsoleLab Session Archive",
+                               defaultName, false);
+}
+
+std::vector<std::string> commandLineArguments(int argc, char** argv) {
+    std::vector<std::string> result;
+    if (argc > 0 && argv != nullptr) {
+        result.reserve(static_cast<size_t>(argc));
+        for (int i = 0; i < argc; ++i)
+            result.emplace_back(argv[i] ? argv[i] : "");
+    }
+    return result;
 }
 
 std::filesystem::path executableDirectory(const char* argv0) {

@@ -38,7 +38,9 @@ std::optional<std::filesystem::path> openSingleAudioFileDialog(
     const std::string& suggestedFilename = {}, void* ownerWindow = nullptr);
 
 // Opens the native OS folder picker (e.g., to search for missing audio files).
-std::optional<std::filesystem::path> openFolderDialog(void* ownerWindow = nullptr);
+// An empty title keeps the standard missing-audio search prompt.
+std::optional<std::filesystem::path> openFolderDialog(
+    void* ownerWindow = nullptr, const std::string& title = {});
 
 // Opens the native OS file picker for opening a .clsession file.
 std::optional<std::filesystem::path> openSessionFileDialog(void* ownerWindow = nullptr);
@@ -46,6 +48,15 @@ std::optional<std::filesystem::path> openSessionFileDialog(void* ownerWindow = n
 // Opens the native OS save dialog for saving a .clsession file.
 std::optional<std::filesystem::path> saveSessionFileDialog(
     const std::filesystem::path& defaultName = {}, void* ownerWindow = nullptr);
+
+// Opens/saves a portable session archive (.zip).
+std::optional<std::filesystem::path> openSessionArchiveDialog(void* ownerWindow = nullptr);
+std::optional<std::filesystem::path> saveSessionArchiveDialog(
+    const std::filesystem::path& defaultName = {}, void* ownerWindow = nullptr);
+
+// Converts process arguments to UTF-8. Windows reads the original UTF-16 command line;
+// POSIX copies the arguments supplied by the C runtime.
+std::vector<std::string> commandLineArguments(int argc, char** argv);
 
 // Returns the directory containing the running executable, falling back to argv0.
 std::filesystem::path executableDirectory(const char* argv0);

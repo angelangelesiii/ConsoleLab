@@ -8,6 +8,7 @@ The active build is defined by the root CMake project. The source, original Cycl
 |---|---|---|
 | [Visage](https://github.com/VitalAudio/visage/tree/c4b9f297693f1241c12312f4d3121c1c4b4017c5) | Vital Audio, LLC. Pinned runtime with local sprite sizing, clipping, ordered batch, and drag-drop coordinate support in `tools/sprite.patch`, `tools/order.patch`, and `tools/dragdrop.patch`. | MIT |
 | [JSON for Modern C++](https://github.com/nlohmann/json/tree/v3.12.0) | Niels Lohmann, v3.12.0. Configuration parser. | MIT |
+| [miniz](https://github.com/richgel999/miniz/tree/77d0dce8627735138c51770d1799a1ef48f2117d) | ZIP session archive reader and writer, v3.1.2. Copyright 2010–2014 Rich Geldreich and Tenacious Software LLC, 2013–2014 RAD Game Tools and Valve Software. | [MIT](https://github.com/richgel999/miniz/blob/77d0dce8627735138c51770d1799a1ef48f2117d/LICENSE) |
 | [stb](https://github.com/nothings/stb) | Sean Barrett and contributors, shipped by Visage. Image decoding and atlas utilities. | MIT or public domain |
 | [FreeType](https://freetype.org/) | Font rasterization, 2.14.1. Portions of this software are copyright © The FreeType Project. All rights reserved. | FreeType License |
 | [Permanent Marker](https://github.com/google/fonts/tree/main/apache/permanentmarker) | Copyright 2010 Font Diner, Inc. Unmodified PermanentMarker-Regular.ttf for input labels. [License](docs/PermanentMarker-LICENSE.txt) | Apache-2.0 |

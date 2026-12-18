@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "audio/audio_engine.hpp"
 #include "core/session_file.hpp"
+#include "core/session_package.hpp"
 #include "platform/platform.hpp"
+#if defined(_WIN32)
+#include "platform/windows/window_icon.hpp"
+#elif defined(__APPLE__)
+#include "platform/macos/session_open.hpp"
+#endif
 #include "workspace.hpp"
 #include "stage.hpp"
 #include <chrono>
@@ -12,7 +18,7 @@
 #include <visage_graphics/screenshot.h>
 namespace lab {
 enum class AudioDropdown { None, Driver, Device, Buffer, Rate };
-enum class PendingSessionAction { None, New, Open, OpenRecent, LoadExample, Exit };
+enum class PendingSessionAction { None, New, Open, OpenRecent, OpenFile, ImportArchive, LoadExample, Exit };
 struct LoadedSessionJob {
     SessionDocument doc;
     fs::path file;
@@ -61,6 +67,10 @@ struct Desk : visage::ApplicationWindow {
     Rect missingMediaListRect{};
     bool pendingMediaRelinked = false;
     std::future<LoadedSessionJob> sessionLoadJob;
+    std::future<fs::path> packageJob;
+    ui::Action packageAction = ui::Action::None;
+    uint64_t loadingFingerprint = 0;
+    std::function<std::optional<fs::path>(ui::Action)> archiveDialogFn;
     std::function<std::optional<fs::path>(void*)> openSessionDialogFn;
     std::function<std::optional<fs::path>(const fs::path&, void*)> saveSessionDialogFn;
     std::function<std::optional<fs::path>(const string&, void*)> locateAudioDialogFn;
@@ -200,6 +210,11 @@ struct Desk : visage::ApplicationWindow {
         case A::SaveSessionAs:
             saveSession(true);
             break;
+        case A::SaveBundle:
+        case A::ExportArchive:
+        case A::ImportArchive:
+            choosePackage(hit.action);
+            break;
         case A::Import: {
             void* owner = window() ? window()->nativeHandle() : nullptr;
             tracks.importFromDialog(owner);
@@ -294,7 +309,13 @@ struct Desk : visage::ApplicationWindow {
                 tracks.hide();
         };
         onCloseRequested() += [this]() -> bool {
-            if (forceClosing || !workspace || !isSessionDirty())
+            if (forceClosing || !workspace)
+                return true;
+            if (packageJob.valid()) {
+                flash("Wait for the current file operation to finish");
+                return false;
+            }
+            if (!isSessionDirty())
                 return true;
             requestSessionTransition(PendingSessionAction::Exit);
             return false;
@@ -308,6 +329,7 @@ struct Desk : visage::ApplicationWindow {
         setAudition(audition);
         paint.wordmark = loadWordmark("AM2442.svg");
         paint.fxBrand = loadWordmark("kessler-vogt.svg");
+        paint.appIcon = loadWordmark("consolelab.svg");
         paint.load(kit, true);
         stage.layout.init(board.w);
         stage.sync(shell.session, board);
@@ -759,6 +781,80 @@ struct Desk : visage::ApplicationWindow {
             return false;
         }
     }
+    void choosePackage(ui::Action action) {
+        using A = ui::Action;
+        if (packageJob.valid() || sessionLoadJob.valid() || tracks.job.valid()) {
+            flash("Wait for the current file operation to finish");
+            return;
+        }
+        void* owner = window() ? window()->nativeHandle() : nullptr;
+        const auto stem = currentSessionPath ? currentSessionPath->stem()
+                                             : fs::path(shell.session.demo ? "Night Session" : "Untitled");
+        std::optional<fs::path> chosen;
+        if (action == A::SaveBundle)
+            chosen = browseFolderDialogFn ? browseFolderDialogFn(owner)
+                                          : platform::openFolderDialog(owner, "Choose where to save the bundle");
+        else if (archiveDialogFn)
+            chosen = archiveDialogFn(action);
+        else if (action == A::ExportArchive) {
+            auto suggested = stem;
+            suggested += ".zip";
+            chosen = platform::saveSessionArchiveDialog(suggested, owner);
+        } else
+            chosen = platform::openSessionArchiveDialog(owner);
+        if (!chosen || chosen->empty())
+            return;
+        if (action == A::ImportArchive) {
+            requestSessionTransition(PendingSessionAction::ImportArchive, *chosen);
+            return;
+        }
+        const auto destination = action == A::SaveBundle ? *chosen / stem : *chosen;
+        try {
+            // Snapshot the actual loaded paths. Export never redirects future saves.
+            for (const auto& track : shell.session.tracks)
+                for (const auto& clip : track.clips)
+                    if (clip.offline)
+                        throw std::runtime_error("Relink offline audio on " + track.name + " first");
+            auto doc = captureSessionDocument(kit.spec, controls, paint.names, audition, shell.session,
+                                              stage.registry, stage.bay, stage.layout, stage.live,
+                                              cam, view, {});
+            packageAction = action;
+            packageJob = std::async(std::launch::async, [doc = std::move(doc), destination, action] {
+                if (action == A::SaveBundle)
+                    return saveSessionBundle(doc, {}, destination);
+                exportSessionArchive(doc, {}, destination);
+                return destination;
+            });
+            flash(action == A::SaveBundle ? "Collecting audio…" : "Exporting session archive…", 30);
+        } catch (const std::exception& e) {
+            flash("Cannot collect audio: " + string(e.what()), 5);
+        }
+    }
+    void pollPackage() {
+        if (!packageJob.valid() ||
+            packageJob.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+            return;
+        try {
+            const auto file = packageJob.get();
+            if (packageAction == ui::Action::ImportArchive) {
+                if (loadingFingerprint != currentSessionFingerprint() || tracks.job.valid()) {
+                    recordRecentSession(file);
+                    flash("Session changed during import. Open the imported copy from Recent.", 6);
+                } else {
+                    openSessionFile(file);
+                }
+            } else if (packageAction == ui::Action::SaveBundle) {
+                recordRecentSession(file);
+                flash("Saved bundle in " + pathToUtf8(file.parent_path().filename()), 4);
+            } else {
+                flash("Exported " + pathToUtf8(file.filename()), 4);
+            }
+        } catch (const std::exception& e) {
+            flash("Session " + string(packageAction == ui::Action::ImportArchive ? "import" : "export") +
+                      " failed: " + e.what(), 6);
+        }
+        packageAction = ui::Action::None;
+    }
     void resetWorkspaceToSession(Session nextSession, int nextLive) {
         tracks.cancelImport();
         try {
@@ -812,6 +908,7 @@ struct Desk : visage::ApplicationWindow {
         }
         const unsigned targetRate = shell.audioSampleRate > 0 ? shell.audioSampleRate : 48000u;
         flash("Loading session…", 10);
+        loadingFingerprint = currentSessionFingerprint();
         sessionLoadJob = std::async(
             std::launch::async, [doc = std::move(doc), file = std::move(file),
                                  resolvedMedia = std::move(resolvedMedia), targetRate,
@@ -932,8 +1029,10 @@ struct Desk : visage::ApplicationWindow {
                         cl.offline = true;
                         cl.audio.reset();
                         cl.traces.clear();
-                        cl.sourcePath = utf8ToPath(!cr.absolutePath.empty() ? cr.absolutePath
-                                                                            : cr.relativePath);
+                        if (!cr.absolutePath.empty())
+                            cl.sourcePath = utf8ToPath(cr.absolutePath);
+                        else if (!cr.relativePath.empty())
+                            cl.sourcePath = job.file.parent_path() / utf8ToPath(cr.relativePath);
                         ++offlineClips;
                     }
                     tr.clips.push_back(std::move(cl));
@@ -1038,7 +1137,13 @@ struct Desk : visage::ApplicationWindow {
         if (!sessionLoadJob.valid() ||
             sessionLoadJob.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
             return;
-        commitLoadedSession(sessionLoadJob.get());
+        auto loaded = sessionLoadJob.get();
+        if (loadingFingerprint != currentSessionFingerprint() || tracks.job.valid()) {
+            recordRecentSession(loaded.file);
+            flash("Session changed during loading. Reopen from Recent when ready.", 6);
+            return;
+        }
+        commitLoadedSession(std::move(loaded));
     }
     void openSessionFile(const fs::path& file, bool fromRecent = false) {
         if (sessionLoadJob.valid()) {
@@ -1091,6 +1196,10 @@ struct Desk : visage::ApplicationWindow {
         shell.menu = -1;
         shell.recentSubmenuOpen = false;
         shell.outputPopupOpen = false;
+        if (packageJob.valid() || sessionLoadJob.valid()) {
+            flash("Wait for the current file operation to finish");
+            return;
+        }
         if (isSessionDirty()) {
             unsavedModal = true;
             pendingAction = act;
@@ -1118,6 +1227,19 @@ struct Desk : visage::ApplicationWindow {
         }
         case PendingSessionAction::OpenRecent:
             openSessionFile(recentPath, true);
+            break;
+        case PendingSessionAction::OpenFile:
+            openSessionFile(recentPath);
+            break;
+        case PendingSessionAction::ImportArchive:
+            try {
+                loadingFingerprint = currentSessionFingerprint();
+                packageAction = ui::Action::ImportArchive;
+                packageJob = std::async(std::launch::async, importSessionArchive, recentPath);
+                flash("Importing session archive…", 30);
+            } catch (const std::exception& e) {
+                flash("Cannot import archive: " + string(e.what()), 5);
+            }
             break;
         case PendingSessionAction::LoadExample:
             applyExampleSession();
@@ -1183,6 +1305,7 @@ struct Desk : visage::ApplicationWindow {
         double t = now();
         const double dt = previousTick > 0 ? std::clamp(t - previousTick, 0.0, 0.1) : 0.016;
         if (workspace) {
+            pollPackage();
             pollSessionLoad();
             tracks.poll();
             if (stage.sync(shell.session, board) && (view == 5 || view == 6))
@@ -4256,6 +4379,11 @@ struct Desk : visage::ApplicationWindow {
                           stage.bay.at("ch1.line") == SourceId{vocalTid, 0},
                       "Load Offline keeps tracks, clip placement, and patch cables intact");
                 shot(tracks, "tracks-offline");
+                const auto archive = m1Dir / "portable.zip";
+                archiveDialogFn = [&](A) { return std::optional<fs::path>(archive); };
+                command({{}, A::ExportArchive});
+                check(!packageJob.valid() && !fs::exists(archive) && notice.find("offline") != string::npos,
+                      "Offline stems cannot produce an incomplete session archive");
 
                 openSessionFile(savedFile, false);
                 repaint(*this);
@@ -4277,6 +4405,56 @@ struct Desk : visage::ApplicationWindow {
                           shell.session.tracks[0].clips[0].audio != nullptr && shell.sessionDirty,
                       "Relinked session decodes audio cleanly and marks dirty to save updated paths");
 
+                auto chooseFileAction = [&](A action) {
+                    repaint(*this);
+                    click(shell.panel, A::Menu, 0);
+                    repaint(*this);
+                    click(shell.panel, action);
+                    repaint(*this);
+                };
+                auto finishFiles = [&] {
+                    for (int i = 0; i < 500 && (packageJob.valid() || sessionLoadJob.valid()); ++i) {
+                        pollPackage();
+                        pollSessionLoad();
+                        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                    }
+                    repaint(*this);
+                };
+                browseFolderDialogFn = [&](void*) { return std::optional<fs::path>(m1Dir); };
+                const auto originalPath = currentSessionPath;
+                chooseFileAction(A::SaveBundle);
+                finishFiles();
+                browseFolderDialogFn = nullptr;
+                const auto bundled = m1Dir / "classroom_mix" / "classroom_mix.clsession";
+                check(fs::is_regular_file(bundled) && currentSessionPath == originalPath &&
+                          isSessionDirty() && resolveSessionMedia(readSessionFile(bundled), bundled).missing.empty(),
+                      "Collect Audio saves a separate bundle and leaves the working edits unsaved");
+                chooseFileAction(A::ExportArchive);
+                finishFiles();
+                check(fs::is_regular_file(archive) && currentSessionPath == originalPath && isSessionDirty(),
+                      "Export Archive keeps the working document and dirty indicator");
+                fs::copy_file(archive, path / "ConsoleLab-roundtrip.zip", fs::copy_options::skip_existing);
+                fs::remove(movedWav);
+                chooseFileAction(A::ImportArchive);
+                check(unsavedModal && pendingAction == PendingSessionAction::ImportArchive,
+                      "Import Archive protects unsaved edits before extraction");
+                choose("unsaved:cancel");
+                check(!packageJob.valid() && !fs::exists(m1Dir / "portable") && isSessionDirty(),
+                      "Cancelling Import Archive leaves the disk and desk unchanged");
+                chooseFileAction(A::ImportArchive);
+                choose("unsaved:dontsave");
+                finishFiles();
+                const auto imported = m1Dir / "portable" / "portable.clsession";
+                check(currentSessionPath == imported && !isSessionDirty() && !missingMediaModal &&
+                          !recentSessions.entries.empty() && fs::equivalent(recentSessions.entries.front().path, imported) &&
+                          shell.session.tracks.size() == 1 && shell.session.tracks[0].clips.size() == 1 &&
+                          shell.session.tracks[0].clips[0].audio &&
+                          fs::equivalent(shell.session.tracks[0].clips[0].sourcePath,
+                                         imported.parent_path() / "Audio" / "lead_vocal.wav") &&
+                          stage.bay.at("ch1.line") == SourceId{vocalTid, 0} && paint.names.at("ch1") == "Lead\nVox",
+                      "Import Archive extracts, opens, decodes and remembers the portable lesson without originals");
+                shot(*this, "archive-opened");
+                archiveDialogFn = nullptr;
                 recentConfigPath.clear();
                 recentSessions.clear();
                 syncRecentMenu();
@@ -4714,33 +4892,45 @@ int main(int argc, char** argv) {
     platform::ComStaGuard comGuard;
     auto bin = platform::executableDirectory(argc > 0 ? argv[0] : nullptr);
     try {
-        auto data = bin / "studio";
+        const auto args = platform::commandLineArguments(argc, argv);
+        const string mode = args.size() > 1 ? args[1] : "";
+        auto resources = bin;
+#if defined(__APPLE__)
+        if (fs::exists(bin.parent_path() / "Resources" / "studio"))
+            resources = bin.parent_path() / "Resources";
+#endif
+        auto data = resources / "studio";
         if (!fs::exists(data))
             data = bin.parent_path() / "studio";
-        Desk app(bin, data);
-        app.workspace =
-            argc < 2 || (!string(argv[1]).starts_with("--capture") && string(argv[1]) != "--verify");
-        if (argc == 3 && string(argv[1]) == "--workspace-4k")
-            app.review(argv[2], true);
-        else if (argc == 3 && string(argv[1]) == "--workspace-shots")
-            app.review(argv[2]);
-        else if (argc == 3 && string(argv[1]) == "--verify")
-            app.verify(argv[2]);
-        else if (argc == 3 && string(argv[1]) == "--capture")
-            app.capture(argv[2]);
-        else if (argc == 3 && string(argv[1]) == "--capture-4k")
-            app.capture(argv[2], true);
+        Desk app(resources, data);
+        app.workspace = !mode.starts_with("--capture") && mode != "--verify";
+        if (args.size() == 3 && (mode == "--workspace-4k" || mode == "--workspace-shots"))
+            app.review(utf8ToPath(args[2]), mode == "--workspace-4k");
+        else if (args.size() == 3 && mode == "--verify")
+            app.verify(utf8ToPath(args[2]));
+        else if (args.size() == 3 && (mode == "--capture" || mode == "--capture-4k"))
+            app.capture(utf8ToPath(args[2]), mode == "--capture-4k");
         else {
             app.begin();
             app.showMaximized();
+#if defined(_WIN32)
+            if (app.window())
+                platform::setWindowIcon(app.window()->nativeHandle());
+#elif defined(__APPLE__)
+            platform::setSessionOpenHandler([&app](fs::path file) {
+                if (!app.unsavedModal && !app.missingMediaModal)
+                    app.requestSessionTransition(PendingSessionAction::OpenFile, std::move(file));
+            });
+#endif
             app.requestKeyboardFocus();
-            if (argc == 2 && string(argv[1]) == "--preview")
+            if (args.size() == 2 && mode == "--preview")
                 app.tracks.open();
-            else if (argc == 2 && !string(argv[1]).starts_with("--")) {
-                fs::path launchSession = utf8ToPath(argv[1]);
-                app.openSessionFile(launchSession, false);
-            }
+            else if (args.size() == 2 && !mode.starts_with("--"))
+                app.openSessionFile(utf8ToPath(mode));
             app.runEventLoop();
+#if defined(__APPLE__)
+            platform::setSessionOpenHandler({});
+#endif
         }
     } catch (const std::exception& e) {
         std::ofstream errFile(bin / "error.txt");

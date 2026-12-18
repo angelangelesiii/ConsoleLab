@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "workspace.hpp"
 #include "platform/platform.hpp"
+#if defined(_WIN32)
+#include "platform/windows/window_icon.hpp"
+#endif
 #include "track_colors.hpp"
 #include <cstdlib>
 #include <cstdio>
@@ -69,9 +72,8 @@ struct Draw {
         gradient({0, 0, w, 34}, 0xff303031, 0xff1b1b1c);
         fill({0, 33, w, 1}, 0xff111111);
         if (desk) {
-            for (int i = 0; i < 3; ++i)
-                line(leftPad + 14 + 5.f * i, 23, leftPad + 18 + 5.f * i, 10, white, 2.6f);
-            line(leftPad + 13, 16, leftPad + 29, 16, white, 1.4f);
+            p.appIcon.setDimensions(24, 24, 1.f);
+            c.svg(p.appIcon, leftPad + 10, 5);
         } else {
             for (int i = -3; i <= 3; ++i) {
                 float r = float(2 + ((i + 4) * 5) % 8);
@@ -621,7 +623,10 @@ const std::array<std::vector<Command>, 5> menus{
       {"Open session…", "Ctrl+O", A::OpenSession},
       {"Open recent", "", A::OpenRecent, -1, false, true},
       {"Save", "Ctrl+S", A::SaveSession},
-      {"Save as…", "Ctrl+Shift+S", A::SaveSessionAs, -1, true, false},
+      {"Save as…", "Ctrl+Shift+S", A::SaveSessionAs},
+      {"Save bundle / Collect audio…", "", A::SaveBundle},
+      {"Export session archive…", "", A::ExportArchive, -1, true, false},
+      {"Import session archive…", "", A::ImportArchive},
       {"Import audio files…", "Ctrl+I", A::Import},
       {"Load example", "", A::Demo, -1, true, false},
       {"Exit", "", A::Exit}},
@@ -946,12 +951,13 @@ void Shell::draw(Canvas& c, Paint& paint, float w, float h, bool showTracks, boo
             c.setColor(white);
             c.circle(r.x + 7, top + 13, 5);
         }
-        d.label(item.text, {r.x + 19, top, popW - 108, 31}, 15, white, true);
+        const bool hasHint = item.hint && *item.hint;
+        d.label(item.text, {r.x + 19, top, popW - (hasHint ? 108.f : 46.f), 31}, 15, white, true);
         if (item.submenu) {
             float ax = r.x + r.w - 13.f, ay = top + 15.5f;
             c.setColor(0xffcacaca);
             c.triangle(ax - 3.f, ay - 4.5f, ax - 3.f, ay + 4.5f, ax + 3.5f, ay);
-        } else if (item.hint && *item.hint) {
+        } else if (hasHint) {
             d.label(item.hint, {r.x + r.w - 86.f, top, 80.f, 31}, 12.5f, 0xffcacaca);
         }
         top += 31;
@@ -1019,6 +1025,10 @@ void Tracks::open() {
     if (!isShowing()) {
         show(visage::Dimension::widthPercent(6), visage::Dimension::heightPercent(16),
              visage::Dimension::widthPercent(64), visage::Dimension::heightPercent(60));
+#if defined(_WIN32)
+        if (window())
+            platform::setWindowIcon(window()->nativeHandle());
+#endif
     }
     setCursorStyle(visage::MouseCursor::Arrow);
     requestKeyboardFocus();

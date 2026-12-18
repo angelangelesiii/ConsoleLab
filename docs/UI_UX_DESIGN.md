@@ -88,6 +88,8 @@ The MONITOR column sits alongside the send masters. Use a stack where it fits an
 
 ## Workspace surfaces
 
+The [title bar and File menu](reference/file-menu.png) use the four orange rails beside the desk wordmark to identify the app. The same mark appears on the executable and session documents. Keep the rail colors, gaps and shear from `studio/AM2442.svg`. The separate Tracks title retains its waveform. Earlier workspace references show the previous white app symbol.
+
 Keep the application controls independent of the millimeter hardware and its Cycles assets. The shell draws its materials in the native UI wrapper. Use the same key shapes and seven-segment time displays in both windows. Review the [full desk](reference/workspace.png), [active loop](reference/tracks-loop.png) and [dark alternative](reference/tracks-dark.png) with the native workspace capture command.
 
 - The canvas fades from #232324 to #0d0d0e. Space the subtle dots 32 units apart in screen space. The desk and title bar remain the same when switching themes.

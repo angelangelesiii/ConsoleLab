@@ -16,6 +16,12 @@ The workspace layout stores the desk origin and cloud bounds in world millimeter
 
 Transport view state only animates the player size. Both windows read the same clock, with millisecond formatting and a one-second playback lamp cycle.
 
+## Portable sessions
+
+The UI captures a version 1 `.clsession` snapshot. A background job resolves its source files, maps each distinct stem to one portable name under `Audio/`, and writes a separate folder or ZIP. Both outputs use relative paths only. No samples, filesystem operations or compression enter the audio callback. Collect and export leave the open document and its saved fingerprint alone.
+
+Archive import uses miniz to read one root session and its referenced stems into a fresh sibling folder. Only regular files with portable paths are accepted. A failed job removes its own incomplete output. A successful import goes through the normal session loader, decoder and Recent Sessions list. The ZIP remains an independent handoff copy.
+
 ## Follow one control from definition to pixels
 
 1. [console.cpp](../src/core/console.cpp) reads the three [studio files](CONSOLES.md), validates them and defines control calibration. Keep a stable ID for each physical parameter across reloads. A channel number printed on a strip is presentation.

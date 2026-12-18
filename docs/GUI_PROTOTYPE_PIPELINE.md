@@ -58,6 +58,8 @@ Use `finish()` and Principled BSDF. It converts each input component with `(byte
 
 ## Export and registration table
 
+The app and session icons are shell artwork. Run `python tools/icons/generate.py` with Python 3.9+ to extract the four original vector rails from `studio/AM2442.svg`. This regenerates `studio/consolelab.svg` for the title bar and Linux desktop, plus the multi-size Windows ICO and macOS ICNS in `tools/icons/`. Verify with `cmake -P tests/artwork.cmake` and inspect the [native File menu](reference/file-menu.png).
+
 A field is the square millimeter extent of **one frame**, including the transparent margins. The manifest stores `file`, `frames`, `width`, `x` and `y`. Offsets below are in millimeters. All final PNGs are 8-bit RGBA. Single parts use one frame. Only the first row uses 64. Use exact selector spelling.
 
 | Selectors | Final PNG side in pixels | Field | Offset (x, y) |

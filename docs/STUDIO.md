@@ -30,6 +30,26 @@ You can open `build/ConsoleLab.exe` directly. Keep `Lato-Regular.ttf` beside it 
 - **Recent Sessions & Unsaved Changes:** **File → Open recent ▸** remembers up to 10 recently opened or saved `.clsession` files in the standard OS user config folder (`%APPDATA%/ConsoleLab/recent_sessions.json` on Windows, `~/Library/Application Support/ConsoleLab/` on macOS, `~/.config/ConsoleLab/` on Linux). Edits mark the title bar with `*` and prompt **Save / Don't Save / Cancel** before `New`, `Open`, `Open recent`, `Load example`, or closing the window. Launching `ConsoleLab.exe <path.clsession>` opens the session directly.
 - **Missing Audio Files:** If referenced WAV/FLAC/MP3 files moved or were deleted, opening the `.clsession` presents the **Missing Audio Files** modal with per-file **Locate…**, recursive **Search Folder…** auto-matching, **Load Offline** (preserving tracks, clip placement/trims, Source Cloud properties, and patch cables while marking missing clips visually offline), or **Cancel**.
 
+### Portable sessions and file associations
+
+The [File menu](reference/file-menu.png) offers three ways to share a lesson.
+
+| Command | Result |
+|---|---|
+| **Save bundle / Collect audio…** | Choose a parent folder. ConsoleLab creates a new project folder named after the session, adds its `.clsession` file to **Open recent**, and copies the referenced stems into `Audio/`. Move the entire folder together. |
+| **Export session archive…** | Pick a ZIP filename. The archive contains a root `.clsession` and the referenced audio, ready to send as one file. |
+| **Import session archive…** | Choose the ZIP in a writable location. After any unsaved-changes prompt, ConsoleLab extracts a fresh folder beside it, opens the session and remembers the extracted file. Future saves update that copy. |
+
+Collect and export include the edits visible when the command starts. Both preserve the current working file and its unsaved indicator. They copy each distinct source once, including the full original recording behind a trimmed or muted clip. Check the material before sharing. Track names, trims, routing and cues travel with the session. Local device settings and absolute media paths stay out of the package.
+
+Relink missing or offline media before packaging. Same-named sources receive distinct filenames. Existing project folders stay intact, with subsequent copies numbered `(2)`, `(3)` and so on. The ZIP limits are 4,096 stems, 16 GiB of uncompressed audio and 16 MiB of session JSON. The normal playback memory budget still applies when loading. Use **Import session archive…** for ConsoleLab exports. Encrypted ZIPs, external file references and unrelated archive contents are rejected.
+
+The orange mark identifies the app and `.clsession` documents. Ordinary ZIP files keep their existing handler.
+
+- On Windows, run `.\tools\register-session.ps1` from the repository after building. Use `-ExecutablePath` to point at another build. Registration is per user and preserves an existing default. If you move the executable, run the command again.
+- On macOS, open `build/ConsoleLab.app` or copy it to Applications. The app advertises the session type to Finder.
+- On Linux, run `python3 tools/register-session-linux.py` from the repository in your desktop session. It uses `update-mime-database`, `update-desktop-database` and `xdg-mime`. An optional executable path selects a different build.
+
 ## Source Cloud
 
 There is one movable output per audio channel. Each colored playback tag carries a play triangle, track number and name. A stereo track creates separate L and R sources. A live tag has a white dot and a red background. New sessions start empty (0 playback tracks, 0 simulated live inputs); add live inputs in `F2` or load the Night Session example (`File → Load example`) for 5 demo tracks and 10 simulated live inputs. No audio input device is opened.
@@ -125,7 +145,7 @@ Use the [isolated draft and final export commands](GUI_PROTOTYPE_PIPELINE.md) fr
 
 ## Verification
 
-The `desk` test covers model behavior and generated layout. The `artwork` test checks the manifest and PNG headers. Run it independently with `cmake -P tests/artwork.cmake`. A native capture is still required to review decoded pixels and optical alignment.
+The `desk` test covers model behavior and generated layout. The `session_package` test checks moved bundles, ZIP round trips without the source files, collisions, missing media and invalid archives. The `artwork` test checks the manifest, PNG headers and app icon resources. Run it independently with `cmake -P tests/artwork.cmake`. A native capture is still required to review decoded pixels and optical alignment.
 
 For headless tests with no GPU, window or audio device, use a C++20 toolchain and run
 
