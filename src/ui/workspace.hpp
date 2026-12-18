@@ -119,8 +119,7 @@ struct Shell {
     double phase = 0;
     Panel panel;
     Session session = Session::empty();
-    string boardId = kDefaultBoardId;
-    string boardName = kDefaultBoardName;
+    DeviceIdentity console = nextDeviceIdentity("mixing-console", "Mixing Console", {});
     string sessionTitle = "Untitled";
     bool sessionDirty = false;
     std::vector<RecentEntry> recentSessions;

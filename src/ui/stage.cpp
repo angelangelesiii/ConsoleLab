@@ -318,17 +318,19 @@ void drawSourcePropertiesPopup(Canvas& c, Paint& paint, const SourceRegistry& re
         label("Controls input level and +48V gating", 183, footerStart + 10.f, 312, 12, muted);
     }
 }
-bool Stage::sync(const Session& s, const Layout& board) {
+bool Stage::sync(const Session& s, const Layout& board, float wood) {
+    collisionWood = wood;
     if (!registry.sync(s, live))
         return false;
     layout.sync(registry);
     std::erase_if(brightness, [&](const auto& pair) { return !registry.sources.contains(pair.first); });
-    bay.reconcile(registry, board);
     std::erase_if(selection, [&](SourceId id) {
         auto it = registry.sources.find(id);
         return it == registry.sources.end() || it->second.hidden;
     });
     std::erase_if(propertyTargets, [&](SourceId id) { return !registry.sources.contains(id); });
+    bay.reconcile(registry, board);
+    layout.enforceClearance(board, wood, bay);
     if (held)
         finish(false, board);
     if (drag == Drag::Source || drag == Drag::Marquee)
@@ -339,6 +341,7 @@ bool Stage::sync(const Session& s, const Layout& board) {
     return true;
 }
 bool Stage::down(const visage::MouseEvent& e, Location p, const Layout& board, float wood) {
+    collisionWood = wood;
     renameBoardCommand = false;
     mouse = e.position;
     cursor = p;
@@ -387,6 +390,7 @@ bool Stage::down(const visage::MouseEvent& e, Location p, const Layout& board, f
             }
             if (control.field == Field::Order) {
                 layout.arrange(registry, Arrangement(v));
+                layout.enforceClearance(board, wood, bay);
                 dismiss();
                 return true;
             }
@@ -402,6 +406,7 @@ bool Stage::down(const visage::MouseEvent& e, Location p, const Layout& board, f
                         feedback = "Restored " + it->second.name;
                     }
                     layout.sync(registry);
+                    layout.enforceClearance(board, wood, bay);
                     hiddenChanged = true;
                     if (registry.hiddenCount() == 0)
                         dismiss();
@@ -412,6 +417,7 @@ bool Stage::down(const visage::MouseEvent& e, Location p, const Layout& board, f
                 for (auto& [_, src] : registry.sources)
                     src.hidden = false;
                 layout.sync(registry);
+                layout.enforceClearance(board, wood, bay);
                 hiddenChanged = true;
                 feedback = "Restored all hidden sources";
                 dismiss();
@@ -450,6 +456,7 @@ bool Stage::down(const visage::MouseEvent& e, Location p, const Layout& board, f
                 }
                 bay.reconcile(registry, board);
                 layout.sync(registry);
+                layout.enforceClearance(board, wood, bay);
                 hiddenChanged = true;
                 if (countHidden > 0)
                     feedback = countHidden == 1
@@ -458,7 +465,7 @@ bool Stage::down(const visage::MouseEvent& e, Location p, const Layout& board, f
                 dismiss();
             } else if (control.field == Field::Level) {
                 drag = Drag::Level;
-                move(p, mouse.x);
+                move(p, mouse.x, board, wood);
             } else {
                 applySourceProperty(registry, propertyTargets, control.field, v);
             }
@@ -582,26 +589,33 @@ bool Stage::down(const visage::MouseEvent& e, Location p, const Layout& board, f
 void Stage::release(Location p, const Layout& board) {
     if (drag == Drag::Source && !moved && connectorClick && socket(p) == active)
         patch(active, {}, board);
+    if (drag == Drag::Cloud || drag == Drag::Desk || drag == Drag::Resize)
+        layout.enforceClearance(board, collisionWood, bay);
     drag = Drag::None;
 }
-bool Stage::move(Location p, float sx, float zoom) {
+bool Stage::move(Location p, float sx, const Layout& board, float wood, float zoom) {
     cursor = p;
     switch (drag) {
-    case Drag::Desk:
-        layout.desk = {p.x - grip.x, p.y - grip.y};
+    case Drag::Desk: {
+        const Location target{p.x - grip.x, p.y - grip.y};
+        layout.moveDesk({target.x - layout.desk.x, target.y - layout.desk.y}, board, wood, bay);
         break;
-    case Drag::Cloud:
-        layout.cloud.x = p.x - grip.x;
-        layout.cloud.y = p.y - grip.y;
+    }
+    case Drag::Cloud: {
+        const Location target{p.x - grip.x, p.y - grip.y};
+        layout.moveCloud({target.x - layout.cloud.x, target.y - layout.cloud.y}, board, wood, bay);
         break;
+    }
     case Drag::Source:
         moved = moved || std::hypot(p.x - anchor.x, p.y - anchor.y) * zoom >= 4;
-        if (moved)
+        if (moved) {
             layout.moveGroup(origins, {p.x - anchor.x, p.y - anchor.y});
+            layout.enforceClearance(board, wood, bay);
+        }
         break;
     case Drag::Resize:
         layout.resize(registry, resizeX ? p.x - layout.cloud.x - grip.x : layout.cloud.w,
-                      resizeY ? p.y - layout.cloud.y - grip.y : layout.cloud.h);
+                      resizeY ? p.y - layout.cloud.y - grip.y : layout.cloud.h, board, wood, bay);
         break;
     case Drag::Marquee: {
         auto r = layout.cloud;

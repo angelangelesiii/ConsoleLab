@@ -607,7 +607,7 @@ void checkTimeline(const Spec& spec, const Layout& board) {
     }
     check(rejected, "Truncated input rejected");
 }
-void checkStage() {
+void checkStage(const Layout& board, float wood) {
     check(milliseconds(59.9999) == 59999 && milliseconds(60) == 60000 &&
               milliseconds(3600.123) == 3600123,
           "Clock precision");
@@ -676,6 +676,81 @@ void checkStage() {
     registry.sync(s, 0);
     stage.sync(registry);
     check(pos.size() == 10 && !registry.sync(s, 0), "Live inputs removed and unchanged sync skipped");
+
+    {
+        WorkspaceLayout workspace;
+        workspace.init(board.w);
+        workspace.desk = {};
+        workspace.sync(registry);
+        PatchBay emptyBay;
+        check(workspace.clearOf(board, wood, emptyBay), "Default Source Cloud clears desk tabs and grips");
+
+        const auto slid = workspace.moveCloud({32.f, 1000.f}, board, wood, emptyBay);
+        check(slid.x > 31.f && slid.y < 1000.f && workspace.clearOf(board, wood, emptyBay),
+              "Cloud stops at the desk edge and slides along the blocked edge");
+
+        WorkspaceLayout side = workspace;
+        side.cloud.x = side.desk.x - side.cloud.w - 40.f;
+        side.cloud.y = side.desk.y + 40.f;
+        check(side.clearOf(board, wood, emptyBay), "Cloud can sit beside the desk");
+        const auto sideMove = side.moveCloud({4000.f, 0.f}, board, wood, emptyBay);
+        check(sideMove.x < 4000.f && sideMove.x > 0.f && side.clearOf(board, wood, emptyBay),
+              "Side-to-side cloud move cannot pass through the console");
+
+        WorkspaceLayout fromBelow = workspace;
+        fromBelow.cloud.x = fromBelow.desk.x;
+        fromBelow.cloud.y = fromBelow.desk.y + board.h + 80.f;
+        check(fromBelow.clearOf(board, wood, emptyBay), "Cloud can start below the desk");
+        const auto upward = fromBelow.moveCloud({0.f, -4000.f}, board, wood, emptyBay);
+        check(upward.y > -4000.f && upward.y < 0.f &&
+                  fromBelow.clearOf(board, wood, emptyBay),
+              "Cloud cannot pass through the console when moving upward");
+
+        WorkspaceLayout deskMove = workspace;
+        // The earlier sliding test ended at the clearance boundary. Leave a
+        // known amount of travel for the reverse motion test.
+        deskMove.cloud.y -= 40.f;
+        const auto deskDelta = deskMove.moveDesk({0.f, -4000.f}, board, wood, emptyBay);
+        check(std::abs(deskDelta.y + 40.f) < .01f &&
+                  deskMove.clearOf(board, wood, emptyBay),
+              "Desk stops before its tabs or grip reach the cloud");
+
+        WorkspaceLayout resized = workspace;
+        resized.resize(registry, resized.cloud.w, resized.cloud.h + 4000.f, board, wood, emptyBay);
+        check(resized.clearOf(board, wood, emptyBay) && resized.cloud.h < 4000.f,
+              "Cloud sizing stops at the console clearance boundary");
+
+        WorkspaceLayout restored = workspace;
+        restored.cloud.y = restored.desk.y + 25.f;
+        check(restored.enforceClearance(board, wood, emptyBay) &&
+                  restored.clearOf(board, wood, emptyBay),
+              "Older overlapping workspace layouts are repaired on restore");
+
+        PatchBay wiredBay;
+        const SourceId wiredSource{s.tracks.front().id, 0};
+        check(wiredBay.connect({wiredSource, "ch1.xlr"}, registry, board, true),
+              "Connect cable for Source Cloud clearance test");
+        WorkspaceLayout wired = workspace;
+        wired.cloud.y = wired.desk.y - 40.f - wired.cloud.h;
+        check(wired.enforceClearance(board, wood, wiredBay) &&
+                  wired.clearOf(board, wood, wiredBay),
+              "Cloud restores clear of the sampled cable back-run geometry");
+
+        auto input = std::find_if(board.items.begin(), board.items.end(), [](const Item& item) {
+            return item.id == "ch1.xlr";
+        });
+        const float lane = std::fmod(std::abs(input->box.x + input->box.w * .5f + wood) * .179f,
+                                     13.f);
+        const float cableTop = wired.desk.y - 50.f - lane - (6.6f * .5f + 1.6f);
+        check(cableTop - (wired.cloud.y + wired.cloud.h) >= WorkspaceLayout::clearance - .01f,
+              "Cable clearance includes the rendered jacket shadow and world-mm gap");
+
+        const auto beforeArrange = wired.cloud;
+        wired.arrange(registry, Arrangement::Name);
+        wired.enforceClearance(board, wood, wiredBay);
+        check(wired.clearOf(board, wood, wiredBay) && wired.cloud.y <= beforeArrange.y,
+              "Arrange keeps the cloud outside the cable and desk keepouts");
+    }
 }
 void checkAudioCoreContracts(const Spec& spec, const Layout& board) {
     std::vector<string> expectedSockets{"main.l", "main.r", "room.l", "room.r", "fx.out", "phones.jack"};
@@ -842,7 +917,7 @@ int main(int argc, char** argv) {
         auto spec = k.spec;
         checkPhysicalLayout(spec, k.theme);
         checkTimeline(spec, compose(spec, k.theme));
-        checkStage();
+        checkStage(compose(spec, k.theme), k.theme.wood);
         checkInputAndMonitoring(spec, compose(spec, k.theme));
         checkAudioCoreContracts(spec, compose(spec, k.theme));
         check(sendGain(0) == 0 && sendGain(sendUnity) == 1 && sendUnity > .7f &&
@@ -851,6 +926,19 @@ int main(int argc, char** argv) {
         for (int i = 1; i <= 1000; ++i)
             check(sendGain(i * .001f) > sendGain((i - 1) * .001f), "Monotonic send taper");
         TapTempo tempo;
+        {
+            std::vector<DeviceIdentity> devices;
+            devices.push_back(nextDeviceIdentity("mixing-console", "Mixing Console", devices));
+            check(devices[0].id == kDefaultBoardId && devices[0].displayName == kDefaultBoardName,
+                  "Stable ID and numbered default for the first console");
+            check(renameDevice(devices[0], "  Reverb 1 ", devices) && devices[0].id == kDefaultBoardId,
+                  "Rename preserves hidden device identity");
+            devices.push_back(nextDeviceIdentity("mixing-console", "Mixing Console", devices));
+            devices.push_back(nextDeviceIdentity("reverb", "Reverb", devices));
+            check(devices[1].displayName == "Mixing Console 2" && devices[2].displayName == "Reverb 2" &&
+                      devices[1].id != devices[0].id && !renameDevice(devices[2], "reverb 1", devices),
+                  "Spawn and rename avoid occupied IDs and names across device families");
+        }
         check(!tempo.lit(0), "Idle tempo");
         tempo.tap(0);
         check(tempo.lit(0) && !tempo.lit(.1) && !tempo.lit(.5), "First tap flashes once");

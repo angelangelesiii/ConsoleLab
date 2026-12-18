@@ -22,9 +22,17 @@ Each distinct source shares one conversion at the active rate across all clips. 
 
 ## Source identity and coordinates
 
+Each spawned device has a session-scoped ID and an independent display name. Use `nextDeviceIdentity` with the occupied device list. It tests both the type-based ID and the numbered name against existing devices, including custom names. Use `renameDevice` to change only the display name. The AM2442 is currently the only spawnable hardware family. Its existing `boardId` and `boardName` fields survive a session, bundle or archive round trip. Source Cloud channels retain their separate source identifiers.
+
+The camera eases screen translation and zoom together. WASD advances at 620 logical pixels per second and Q/E at 1.25 octaves per second. These rates are time based. View → Smooth navigation switches between easing and direct movement. This presentation setting stays outside the session.
+
+The FX graph maps the momentary TAP switch to the independent `fx.time` timing parameter. The knob maps to feedback on the four tap-capable delays. Timing changes crossfade two fixed delay reads over 20 ms. Feedback changes use per-sample smoothing. An older session with a selected tap delay and no timing field recovers its original delay time from the saved knob position. The knob stays in place, so the number of repeats can change.
+
 The session assigns a monotonically increasing track ID on import, independent of row number. The source registry uses the ID and zero-based channel to identify each output. Track ID zero is reserved for simulated live channels. The reader retains channel count independently of the waveform trace count. Update the session revision on import, rename, color change and removal. A registry refresh preserves electrical settings for matching IDs. Loading the example resets the registry.
 
 The workspace layout stores the desk origin and cloud bounds in world millimeters. Each source has a position relative to the cloud. Apply the same inverse camera and origin offsets to drawing and hit tests. Header, context menus and player stay in screen coordinates. Each patch resolves source and strip identities at simulation time. Moving a connector cannot change the signal.
+
+Keep the cloud at least 2 mm from the painted console, its grip and lower tabs, and the cable gutter at the rear rail. The collision envelope follows the workspace's millimeter geometry, including the tab extensions drawn by `paint.cpp`. For patched inputs, derive the gutter lane from the same socket center and `0.179` lane scale used in `ui/patch.cpp`; the routed curve reaches `back - 14`, where `back = desk.y - 36 - lane`. Add the cable's outer 6.6 mm stroke radius and 1.6 mm shadow offset to that boundary. Reserve the outer cheek turn on both sides so moving a source across the desk cannot change the keepout underneath it. Use swept rectangle motion for both desk and cloud drags: stop at first contact, then allow movement along the edge. Bound cloud resizing against the same obstacles. Re-run the clearance check after layout growth, arrangement, source movement, patch changes and session restore so old saved coordinates are repaired before display.
 
 Transport view state only animates the player size. Both windows read the same clock, with millisecond formatting and a one-second playback lamp cycle.
 

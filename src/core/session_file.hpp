@@ -14,6 +14,13 @@ inline constexpr char kSessionExtension[] = ".clsession";
 inline constexpr char kDefaultBoardId[] = "mixing-console-1";
 inline constexpr char kDefaultBoardName[] = "Mixing Console 1";
 
+struct DeviceIdentity {
+    string id, displayName;
+};
+DeviceIdentity nextDeviceIdentity(const string& typeId, const string& typeName,
+                                  const std::vector<DeviceIdentity>& devices);
+bool renameDevice(DeviceIdentity& device, string name, const std::vector<DeviceIdentity>& devices);
+
 struct ClipRef {
     double start = 0.0;
     double length = 0.0;

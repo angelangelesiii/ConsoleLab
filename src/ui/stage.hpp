@@ -51,6 +51,7 @@ struct Stage {
     bool renameBoardCommand = false;
     std::optional<std::pair<std::vector<SourceId>, unsigned>> colorCommand;
     bool hiddenChanged = false;
+    float collisionWood = 10.f;
     string auditionSocket;
     AuditionTarget auditionCurrent{};
     std::optional<AuditionTarget> auditionCommand;
@@ -64,7 +65,7 @@ struct Stage {
     bool resizeX = false, resizeY = false, moved = false, connectorClick = false;
     std::optional<Cable> held, original, proposal;
     string warning, feedback, trace;
-    bool sync(const Session&, const Layout&);
+    bool sync(const Session&, const Layout&, float wood);
     void release(Location p, const Layout&);
     void finish(bool connect, const Layout&);
     void patch(SourceId source, string input, const Layout&);
@@ -89,7 +90,7 @@ struct Stage {
         hiddenScroll = 0;
     }
     bool down(const visage::MouseEvent&, Location world, const Layout&, float wood);
-    bool move(Location world, float screenX, float zoom = 1);
+    bool move(Location world, float screenX, const Layout&, float wood, float zoom = 1);
     void draw(Canvas&, Paint&, const Camera&, float width, float height);
     void drawMenu(Canvas&, Paint&, float width, float height);
 };

@@ -494,6 +494,217 @@ string resolveStripInheritedName(const Strip& strip, const PatchBay& bay, const 
     auto [_, micFallback] = nameForSocket(strip.id + ".xlr");
     return micFallback.empty() ? string{} : formatScribbleStripName(micFallback);
 }
+namespace {
+constexpr float cableShadowReach = 6.6f * .5f + 1.6f;
+
+Rect translate(Rect r, Location offset) {
+    r.x += offset.x;
+    r.y += offset.y;
+    return r;
+}
+
+Rect expand(Rect r, float amount) {
+    return {r.x - amount, r.y - amount, r.w + 2 * amount, r.h + 2 * amount};
+}
+
+bool overlaps(Rect a, Rect b) {
+    return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+}
+
+Location sweep(Rect moving, Location delta, const std::vector<Rect>& obstacles) {
+    Location applied{};
+    for (int iteration = 0; iteration < 4 && (std::abs(delta.x) > .0001f ||
+                                              std::abs(delta.y) > .0001f);
+         ++iteration) {
+        float first = 1.f;
+        bool hit = false, hitX = false;
+        for (Rect obstacle : obstacles) {
+            obstacle = expand(obstacle, WorkspaceLayout::clearance);
+            float xEntry, xExit, yEntry, yExit;
+            if (delta.x > 0.f) {
+                xEntry = (obstacle.x - (moving.x + moving.w)) / delta.x;
+                xExit = (obstacle.x + obstacle.w - moving.x) / delta.x;
+            } else if (delta.x < 0.f) {
+                xEntry = (obstacle.x + obstacle.w - moving.x) / delta.x;
+                xExit = (obstacle.x - (moving.x + moving.w)) / delta.x;
+            } else {
+                if (moving.x + moving.w <= obstacle.x || moving.x >= obstacle.x + obstacle.w)
+                    continue;
+                xEntry = -std::numeric_limits<float>::infinity();
+                xExit = std::numeric_limits<float>::infinity();
+            }
+            if (delta.y > 0.f) {
+                yEntry = (obstacle.y - (moving.y + moving.h)) / delta.y;
+                yExit = (obstacle.y + obstacle.h - moving.y) / delta.y;
+            } else if (delta.y < 0.f) {
+                yEntry = (obstacle.y + obstacle.h - moving.y) / delta.y;
+                yExit = (obstacle.y - (moving.y + moving.h)) / delta.y;
+            } else {
+                if (moving.y + moving.h <= obstacle.y || moving.y >= obstacle.y + obstacle.h)
+                    continue;
+                yEntry = -std::numeric_limits<float>::infinity();
+                yExit = std::numeric_limits<float>::infinity();
+            }
+            const float entry = std::max(xEntry, yEntry);
+            const float exit = std::min(xExit, yExit);
+            if (entry > exit || entry < 0.f || entry > first || exit < 0.f)
+                continue;
+            first = entry;
+            hit = true;
+            hitX = xEntry > yEntry;
+        }
+        if (!hit) {
+            moving.x += delta.x;
+            moving.y += delta.y;
+            applied.x += delta.x;
+            applied.y += delta.y;
+            break;
+        }
+        const float distance = std::max(std::abs(delta.x), std::abs(delta.y));
+        const float safeTime = std::max(0.f, first - .001f / std::max(1.f, distance));
+        const Location step{delta.x * safeTime, delta.y * safeTime};
+        moving.x += step.x;
+        moving.y += step.y;
+        applied.x += step.x;
+        applied.y += step.y;
+        delta.x *= 1.f - safeTime;
+        delta.y *= 1.f - safeTime;
+        if (hitX)
+            delta.x = 0.f;
+        else
+            delta.y = 0.f;
+    }
+    return applied;
+}
+} // namespace
+
+std::vector<Rect> WorkspaceLayout::clearanceObstacles(const Layout& board, float wood,
+                                                       const PatchBay& bay) const {
+    const Location origin{desk.x, desk.y};
+    std::vector<Rect> obstacles;
+    obstacles.reserve(5);
+
+    // Include the rendered panel/rail footprint, the protruding tab glass, and the
+    // Source Cloud's 1.2 mm outline. The positive clearance is measured from these bounds.
+    obstacles.push_back(translate({-wood - 2.f, -10.f, board.w + 2.f * wood + 4.f,
+                                   board.h + 21.f}, origin));
+    auto grip = grabTab(board.w);
+    grip.h += 8.f;
+    obstacles.push_back(translate(grip, origin));
+    auto options = optionsTab(board.w, board.h);
+    options.y -= 8.f;
+    options.h += 8.f;
+    obstacles.push_back(translate(options, origin));
+    obstacles.push_back(translate(boardNameTab(board.h), origin));
+
+    float maxLane = 0.f;
+    bool hasBackRun = false;
+    for (const auto& [_, input] : bay.cables) {
+        const auto socket = std::find_if(board.items.begin(), board.items.end(), [&](const Item& item) {
+            return item.type == Part::Socket && item.id == input;
+        });
+        if (socket == board.items.end())
+            continue;
+        const float jackX = desk.x + socket->box.x + socket->box.w * .5f;
+        const float lane = std::fmod(std::abs(jackX - (desk.x - wood)) * .179f, 13.f);
+        maxLane = std::max(maxLane, lane);
+        hasBackRun = true;
+    }
+    if (hasBackRun) {
+        // route() in ui/patch.cpp uses `back = desk.y - 36 - lane`; its
+        // highest back-run control is `back - 14`. Enclose every lane used by
+        // this patch set and both around-the-cheek exits so the keepout remains
+        // stable as sources move from one side to the other.
+        const float xReach = 24.f + maxLane + cableShadowReach;
+        const float yTop = desk.y - 50.f - maxLane - cableShadowReach;
+        const float yBottom = desk.y + 3.f + cableShadowReach;
+        obstacles.push_back({desk.x - wood - xReach, yTop,
+                             board.w + 2.f * wood + 2.f * xReach, yBottom - yTop});
+    }
+    return obstacles;
+}
+
+bool WorkspaceLayout::clearOf(const Layout& board, float wood, const PatchBay& bay) const {
+    const Rect cloudRect = cloud;
+    for (const Rect obstacle : clearanceObstacles(board, wood, bay))
+        if (overlaps(cloudRect, expand(obstacle, clearance)))
+            return false;
+    return true;
+}
+
+bool WorkspaceLayout::enforceClearance(const Layout& board, float wood, const PatchBay& bay) {
+    auto obstacles = clearanceObstacles(board, wood, bay);
+    for (auto& r : obstacles)
+        r = expand(r, clearance);
+    auto blocked = [&](Rect candidate) {
+        return std::any_of(obstacles.begin(), obstacles.end(),
+                           [&](Rect r) { return overlaps(candidate, r); });
+    };
+    if (!blocked(cloud))
+        return false;
+
+    // A nearest free position lies on at least one obstacle edge. Include
+    // intersections too, so a tab can push a cloud sideways as well as up.
+    std::vector<float> xs{cloud.x}, ys{cloud.y};
+    constexpr float marginMm = .001f;
+    for (const Rect r : obstacles) {
+        xs.push_back(r.x - cloud.w - marginMm);
+        xs.push_back(r.x + r.w + marginMm);
+        ys.push_back(r.y - cloud.h - marginMm);
+        ys.push_back(r.y + r.h + marginMm);
+    }
+    float bestDistance = std::numeric_limits<float>::infinity();
+    Location best{cloud.x, cloud.y};
+    for (float x : xs)
+        for (float y : ys) {
+            const float dx = x - cloud.x, dy = y - cloud.y;
+            const float distance = dx * dx + dy * dy;
+            if (distance < bestDistance && !blocked({x, y, cloud.w, cloud.h})) {
+                bestDistance = distance;
+                best = {x, y};
+            }
+        }
+    cloud.x = best.x;
+    cloud.y = best.y;
+    return std::isfinite(bestDistance);
+}
+
+Location WorkspaceLayout::moveCloud(Location delta, const Layout& board, float wood,
+                                    const PatchBay& bay) {
+    const Location applied = sweep(cloud, delta, clearanceObstacles(board, wood, bay));
+    cloud.x += applied.x;
+    cloud.y += applied.y;
+    return applied;
+}
+
+Location WorkspaceLayout::moveDesk(Location delta, const Layout& board, float wood,
+                                   const PatchBay& bay) {
+    const Location relative = sweep(cloud, {-delta.x, -delta.y},
+                                    clearanceObstacles(board, wood, bay));
+    const Location applied{-relative.x, -relative.y};
+    desk.x += applied.x;
+    desk.y += applied.y;
+    return applied;
+}
+
+void WorkspaceLayout::resize(const SourceRegistry& registry, float width, float height,
+                             const Layout& board, float wood, const PatchBay& bay) {
+    float safeWidth = width, safeHeight = height;
+    const auto obstacles = clearanceObstacles(board, wood, bay);
+    for (int pass = 0; pass < 2; ++pass)
+        for (Rect obstacle : obstacles) {
+            obstacle = expand(obstacle, clearance);
+            if (obstacle.x > cloud.x && cloud.x + safeWidth > obstacle.x &&
+                cloud.y < obstacle.y + obstacle.h && cloud.y + safeHeight > obstacle.y)
+                safeWidth = std::min(safeWidth, obstacle.x - cloud.x);
+            if (obstacle.y > cloud.y && cloud.y + safeHeight > obstacle.y &&
+                cloud.x < obstacle.x + obstacle.w && cloud.x + safeWidth > obstacle.x)
+                safeHeight = std::min(safeHeight, obstacle.y - cloud.y);
+        }
+    resize(registry, safeWidth, safeHeight);
+    enforceClearance(board, wood, bay);
+}
+
 void WorkspaceLayout::init(float deskWidth) {
     columns = std::max(2, int(std::round(deskWidth / cellWidth)));
     float width = columns * cellWidth + 2 * margin;
@@ -563,7 +774,7 @@ void WorkspaceLayout::arrange(const SourceRegistry& registry, Arrangement order)
     grow(cell(n ? n - 1 : 0).y + cellHeight + margin);
 }
 void WorkspaceLayout::resize(const SourceRegistry& registry, float width, float height) {
-    auto top = cloud.y;
+    const float bottom = cloud.y + std::max(header + cellHeight + margin, height);
     cloud.w = std::max(3 * cellWidth + 2 * margin, width);
     cloud.h = std::max(header + cellHeight + margin, height);
     if (!automatic) {
@@ -573,9 +784,10 @@ void WorkspaceLayout::resize(const SourceRegistry& registry, float width, float 
         }
     }
     columns = int((cloud.w - 2 * margin) / cellWidth);
-    if (automatic)
+    if (automatic) {
         arrange(registry, *automatic);
-    cloud.y = top;
+        cloud.y = bottom - cloud.h;
+    }
 }
 void WorkspaceLayout::moveGroup(const std::map<SourceId, Location>& start, Location d) {
     for (auto& [_, p] : start) {

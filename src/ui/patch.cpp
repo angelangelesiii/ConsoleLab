@@ -135,6 +135,7 @@ void Stage::finish(bool connect, const Layout& l) {
             bay.connect(*original, registry, l, true);
         feedback = original ? "Original patch restored" : "Patch cancelled";
     }
+    layout.enforceClearance(l, collisionWood, bay);
     resetPatch();
 }
 void Stage::patch(SourceId id, string input, const Layout& l) {

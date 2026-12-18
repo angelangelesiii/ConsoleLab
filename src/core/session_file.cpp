@@ -11,6 +11,38 @@
 
 namespace lab {
 namespace {
+bool sameDisplayName(const string& a, const string& b) {
+    return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](unsigned char x, unsigned char y) {
+        return std::tolower(x) == std::tolower(y);
+    });
+}
+} // namespace
+
+DeviceIdentity nextDeviceIdentity(const string& typeId, const string& typeName,
+                                  const std::vector<DeviceIdentity>& devices) {
+    for (size_t n = 1; ; ++n) {
+        const auto number = std::to_string(n);
+        DeviceIdentity result{typeId + "-" + number, typeName + " " + number};
+        if (std::none_of(devices.begin(), devices.end(), [&](const DeviceIdentity& item) {
+                return item.id == result.id || sameDisplayName(item.displayName, result.displayName);
+            }))
+            return result;
+    }
+}
+
+bool renameDevice(DeviceIdentity& device, string name, const std::vector<DeviceIdentity>& devices) {
+    const auto first = name.find_first_not_of(" \r\n\t");
+    if (first == string::npos)
+        return false;
+    name = name.substr(first, name.find_last_not_of(" \r\n\t") - first + 1);
+    for (const auto& item : devices)
+        if (item.id != device.id && sameDisplayName(item.displayName, name))
+            return false;
+    device.displayName = std::move(name);
+    return true;
+}
+
+namespace {
 
 void requireSession(bool ok, const string& reason) {
     if (!ok)

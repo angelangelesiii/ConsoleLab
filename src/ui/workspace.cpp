@@ -20,28 +20,49 @@ constexpr unsigned white = 0xffffffff, graphite = 0xff242424;
 constexpr float header = 304, loopTop = 98, rulerY = loopTop + 21, lanes = rulerY + 31;
 constexpr float kOutUnityPos = 0.75f;
 constexpr float kOutCurveExp = 2.2f;
-// Keep clock fields and keys at their original sizes. Take the space saved by
-// the two level bars off the left edge of the right-anchored transport.
 struct TransportLayout {
     float width, pitch, tracksWidth, clockWidth;
 };
-TransportLayout transportSize(float width, bool mini) {
-    const float pitch = mini ? 28.f : std::clamp(std::floor((width - 540.f) / 6.f), 29.f, 35.f);
-    const float tracks = mini ? 30.f : (width >= 760.f ? 78.f : 36.f);
+float expandedClockWidth(float glass) {
+    const float timeSpace = glass - std::clamp(glass * .35f, 186.f, 212.f) - 4.f;
+    return timeSpace >= 402.f ? 401.f : timeSpace >= 286.f ? 289.f : 151.f;
+}
+TransportLayout transportSize(float width, bool mini, bool compact = false, float targetLevel = -1.f,
+                              float referenceClock = -1.f) {
+    const float pitch = mini ? 28.f : compact ? 22.f :
+                        std::clamp(std::floor((width - 540.f) / 6.f), 29.f, 35.f);
+    const float tracks = mini ? 30.f : compact ? 24.f : (width >= 760.f ? 78.f : 36.f);
     const float playback = 6 * pitch + (mini ? 14.f : 18.f);
     const float buttons = tracks + (mini ? 71.f : 89.f);
     const float glass = width - playback - buttons;
-    const float timeSpace = glass - std::clamp(glass * .35f, 186.f, 212.f) - 4.f;
-    const float clock = mini ? 112.f : timeSpace >= 402.f ? 401.f : timeSpace >= 286.f ? 289.f : 151.f;
-    // Exclude dividers, L/R labels and CLIP/LIM from the 20% reduction.
-    const float levelWidth = glass - clock - (mini ? 30.f : 63.f);
-    return {width - std::round(levelWidth * .2f), pitch, tracks, clock};
+    const float preferredClock = mini ? 112.f : referenceClock >= 0.f ? referenceClock : expandedClockWidth(glass);
+    // Put IN, OUT and TOTAL on three rows inside the former 401-unit time field.
+    const float clock = mini ? 112.f : preferredClock >= 401.f ? 289.f : preferredClock;
+    const float baseLevel = mini ? glass - 112.f - 30.f : glass - preferredClock - 63.f;
+    const float desiredLevel = targetLevel >= 0.f
+                                   ? targetLevel
+                                   : std::max(mini ? 24.f : 44.f, baseLevel * .64f);
+    const float currentLevel = glass - clock - (mini ? 30.f : 63.f);
+    const float savedWidth = std::max(0.f, currentLevel - desiredLevel);
+    return {width - std::round(savedWidth), pitch, tracks, clock};
 }
 TransportLayout transportLayout(float windowWidth, float collapse) {
-    const auto full = transportSize(std::clamp(windowWidth - 36.f, 560.f, 1020.f), false);
+    const float designWidth = std::clamp(windowWidth - 36.f, 560.f, 1020.f);
+    const auto full = transportSize(designWidth, false);
+    auto fullLayout = full;
+    if (windowWidth <= 1100.f && full.width > windowWidth - 188.f) {
+        const float pitch = std::clamp(std::floor((designWidth - 540.f) / 6.f), 29.f, 35.f);
+        const float tracks = designWidth >= 760.f ? 78.f : 36.f;
+        const float glass = designWidth - (6.f * pitch + 18.f) - (tracks + 89.f);
+        const float referenceClock = expandedClockWidth(glass);
+        const float targetLevel = std::max(44.f, (glass - referenceClock - 63.f) * .64f);
+        auto compact = transportSize(designWidth, false, true, targetLevel, referenceClock);
+        // Keep the meter at its target width; the host can use a fallback below this size.
+        fullLayout = compact;
+    }
     const auto mini = transportSize(486.f, true);
-    auto layout = collapse > .08f ? mini : full;
-    layout.width = std::lerp(full.width, mini.width, collapse);
+    auto layout = collapse > .08f ? mini : fullLayout;
+    layout.width = std::lerp(fullLayout.width, mini.width, collapse);
     return layout;
 }
 #ifdef __APPLE__
@@ -58,7 +79,7 @@ string clockText(double t) {
 struct Theme {
     unsigned base, face, key, line, text, soft, hot, track, light, shade, cap, rim, foot;
 };
-constexpr unsigned green = 0xff70ef97, red = 0xffff7063;
+constexpr unsigned green = 0xff70ef97, red = 0xffff7063, displayBlue = 0xff68ccff;
 Theme chromeColors(bool dark) {
     if (dark)
         return {0xff171819, 0xff262729, 0xff353739, 0xff45474a, 0xfff2f3f4, 0xffc1c3c5, 0xff45474a,
@@ -71,6 +92,7 @@ struct Draw {
     Paint& p;
     Panel& panel;
     Theme t;
+    bool dark = false;
     bool hover(Rect r) const { return r.contains(panel.mouse.x, panel.mouse.y); }
     void fill(Rect r, unsigned color, float rad = 0) {
         if (r.w <= 0 || r.h <= 0)
@@ -138,7 +160,8 @@ struct Draw {
     }
     void plate(Rect r, float radius = 0) {
         gradient(r, t.light, t.shade, radius);
-        grain({r.x + 2, r.y + 1, r.w - 4, r.h - 2});
+        if (!dark)
+            grain({r.x + 2, r.y + 1, r.w - 4, r.h - 2});
         fill({r.x + radius, r.y, r.w - radius * 2, 1}, 0x66ffffff);
         fill({r.x + radius, r.y + r.h - 1, r.w - radius * 2, 1}, 0x90000000);
     }
@@ -160,7 +183,8 @@ struct Draw {
             gradient(face, t.foot, t.shade, 2.5f);
         else
             gradient(face, t.cap, t.key, 2.5f);
-        grain(face);
+        if (!dark)
+            grain(face);
         gradient({face.x, face.y + face.h * .57f, face.w, face.h * .43f}, 0x00ffffff,
                  down ? 0x15ffffff : 0x43ffffff, 2);
         if (hover(r))
@@ -219,7 +243,7 @@ struct Draw {
         float x = r.x + r.w * .5f - size * 5.97f, y = r.y + r.h * .5f;
         for (int digit : digits) {
             if (digit == -2) {
-                c.setColor(0xff76d8ff);
+                c.setColor(displayBlue);
                 c.circle(x, y + size - 2, 2.3f);
                 x += size * .53f;
                 y += size * .28f;
@@ -231,7 +255,7 @@ struct Draw {
                     float cy = y + k * size;
                     c.setColor(0x41047eff);
                     c.circle(x - 1, cy - 2.5f, 5);
-                    c.setColor(0xff76d8ff);
+                    c.setColor(displayBlue);
                     c.circle(x + .3f, cy - 1.2f, 2.4f);
                 }
                 x += .58f * size;
@@ -244,7 +268,7 @@ struct Draw {
                 if (mask[digit] & (1u << i)) {
                     stroke(0x240066ff, .62f);
                     stroke(0x6c008aff, .34f);
-                    stroke(0xff68ccff, .18f);
+                    stroke(displayBlue, .18f);
                 } else
                     stroke(0xff10273c, .15f);
             };
@@ -391,8 +415,9 @@ struct Draw {
         }
 
         if (infoLine && !infoLine->empty()) {
-            label(*infoLine, {r.x + 3.f, r.y + 27.f, std::max(40.f, clipRect.x - r.x - 7.f), 18.f},
-                  10.f, 0xff7ca9c8, true);
+            Rect infoRect{r.x + 3.f, r.y + 27.f, std::max(40.f, clipRect.x - r.x - 7.f), 18.f};
+            label(*infoLine, infoRect, 10.45f, 0x4a008aff, true);
+            label(*infoLine, infoRect, 10.f, displayBlue, true);
         }
     }
     // A single smoked face for both windows. In the desk transport bar, the right section
@@ -406,11 +431,16 @@ struct Draw {
         Rect glass{r.x + 2, r.y + 2, r.w - 4, r.h - 4};
         gradient(glass, 0xff020912, 0xff0a1a28, 3);
         gradient({glass.x + 1, glass.y + 1, glass.w - 2, glass.h * .43f}, 0x1dc0d6ff, 0x05e3f4ff, 2);
-        constexpr unsigned blue = 0xff83d6ff, dim = 0xff6796b1;
+        constexpr unsigned blue = displayBlue;
+        constexpr unsigned blueGlow = 0x4a008aff;
         float x = r.x, y = r.y + r.h / 2;
         auto divider = [&](float dx) { fill({x + dx, y - 19, 1, 38}, 0xff284054); };
+        auto digitalLabel = [&](const string& text, Rect box, float size) {
+            label(text, box, size + .45f, blueGlow);
+            label(text, box, size, blue);
+        };
         if (r.h < 38) {
-            if (clockWidth > 0 && r.w >= 186.f) {
+            if (clockWidth > 0 && r.w >= clockWidth + 54.f) {
                 const float clockW = clockWidth;
                 counter({x + 2.f, r.y, clockW, r.h}, s.cursor, 8.2f);
                 fill({x + clockW + 4.f, r.y + 5.f, 1.f, r.h - 10.f}, 0xff284054);
@@ -426,18 +456,30 @@ struct Draw {
         // The mode lamps and time digits share the same piece of glass.
         float cx = x + 52, cy = y - 15;
         if (s.playing) {
-            unsigned alpha = unsigned(160 + 94 * std::cos(phase * 6.283185307));
-            c.setColor((alpha << 24) | 0x65cdff);
-            c.triangle(cx - 4, cy - 5, cx - 4, cy + 5, cx + 5, cy);
+            if (std::fmod(std::max(0.0, phase), 1.0) < .5) {
+                c.setColor(blueGlow);
+                c.triangle(cx - 5, cy - 6, cx - 5, cy + 6, cx + 6, cy);
+                c.setColor(blue);
+                c.triangle(cx - 4, cy - 5, cx - 4, cy + 5, cx + 5, cy);
+            }
         } else if (s.paused) {
+            fill({cx - 5, cy - 6, 5, 12}, blueGlow);
+            fill({cx + 1, cy - 6, 5, 12}, blueGlow);
             fill({cx - 4, cy - 5, 3, 10}, blue);
             fill({cx + 1, cy - 5, 3, 10}, blue);
-        } else
+        } else {
+            fill({cx - 5, cy - 5, 10, 10}, blueGlow, 1);
             fill({cx - 4, cy - 4, 8, 8}, blue, 1);
+        }
         cx = x + 98;
+        c.setColor(s.cycling ? blueGlow : 0x2031526a);
+        c.roundedRectangleBorder(cx - 9, cy - 5, 18, 10, 5, 3.f);
         c.setColor(s.cycling ? blue : 0xff31526a);
         c.roundedRectangleBorder(cx - 8, cy - 4, 16, 8, 4, 1.5f);
+        c.setColor(s.cycling ? blueGlow : 0x2031526a);
+        c.triangle(cx - 1, cy - 8, cx - 1, cy, cx + 6, cy - 4);
         c.triangle(cx, cy - 7, cx, cy - 1, cx + 5, cy - 4);
+        c.triangle(cx + 1, cy + 8, cx + 1, cy, cx - 6, cy + 4);
         c.triangle(cx, cy + 7, cx, cy + 1, cx - 5, cy + 4);
         counter({x, y - 6, 151, 27}, s.cursor, 10.8f);
 
@@ -445,18 +487,14 @@ struct Draw {
             float next = 151.f;
             if (clockWidth >= 289.f) {
                 divider(next);
-                for (int i = 0; i < 2; ++i) {
-                    float top = y - 22 + 22 * i;
-                    label(i ? "OUT" : "IN", {x + 154, top, 31, 22}, 12, blue);
-                    counter({x + 185, top, 99, 22}, i ? s.loopOut : s.loopIn, 7.5f);
+                const double values[]{s.loopIn, s.loopOut, s.duration()};
+                const char* names[]{"IN", "OUT", "TOTAL"};
+                for (int i = 0; i < 3; ++i) {
+                    const float top = y - 24.f + 16.f * i;
+                    digitalLabel(names[i], {x + 154, top, 31, 16}, 11.4f);
+                    counter({x + 185, top, 99, 16}, values[i], 6.65f);
                 }
                 next = 289.f;
-            }
-            if (clockWidth >= 401.f) {
-                divider(next);
-                label("TOTAL", {x + next, y - 22, 112, 18}, 12, dim);
-                counter({x + next, y - 4, 112, 24}, s.duration(), 7.4f);
-                next += 112.f;
             }
             divider(next);
             Rect meterArea{x + next + 4.f, glass.y + 1.f, r.w - next - 7.f, glass.h - 2.f};
@@ -471,13 +509,13 @@ struct Draw {
         divider(151);
         for (int i = 0; i < 2; ++i) {
             float top = y - 22 + 22 * i;
-            label(i ? "OUT" : "IN", {x + 154, top, 31, 22}, 12, blue);
+            digitalLabel(i ? "OUT" : "IN", {x + 154, top, 31, 22}, 12);
             counter({x + 185, top, 99, 22}, i ? s.loopOut : s.loopIn, 7.5f);
         }
         float next = 289;
         if ((!status && r.w >= 400) || r.w >= 580) {
             divider(next);
-            label("TOTAL", {x + next, y - 22, 110, 18}, 12, dim);
+            digitalLabel("TOTAL", {x + next, y - 22, 110, 18}, 12);
             counter({x + next, y - 4, 110, 24}, s.duration(), 7.4f);
             next += 110;
         }
@@ -488,9 +526,9 @@ struct Draw {
             panel.add(box, action);
             if (hover(box))
                 fill(box, 0x282991de, 2);
-            label(text, {box.x, box.y, box.w - 11, box.h}, 14, blue);
+            digitalLabel(text, {box.x, box.y, box.w - 11, box.h}, 14);
             float px = box.x + box.w - 10, py = box.y + box.h / 2;
-            c.setColor(dim);
+            c.setColor(blue);
             c.triangle(px - 3, py - 1, px + 3, py - 1, px, py + 2);
         };
         field({x + next, y - 22, 76, 22}, A::Tempo, std::to_string(s.bpm) + " BPM");
@@ -499,10 +537,10 @@ struct Draw {
         divider(next);
         float space = r.w - next - 5;
         field({x + next + 2, y - 22, space, 22}, A::Ruler, s.bars ? "Bars & Beats" : "Seconds");
-        label(status->empty()
-                  ? std::to_string(s.tracks.size()) + (s.tracks.size() == 1 ? " track" : " tracks")
-                  : *status,
-              {x + next + 4, y, space - 4, 22}, 12, dim);
+        const string statusText =
+            status->empty() ? std::to_string(s.tracks.size()) + (s.tracks.size() == 1 ? " track" : " tracks")
+                            : *status;
+        digitalLabel(statusText, {x + next + 4, y, space - 4, 22}, 12);
     }
     void speakerButton(Rect r, bool popupOpen, float outGainDb) {
         panel.add(r, A::OutputPopup);
@@ -818,7 +856,9 @@ void Shell::move(Point pt) {
                 recentSubmenuOpen = true;
             else if (recentSubmenuOpen && recentMenuRect.w > 0 && recentMenuRect.contains(pt.x, pt.y))
                 recentSubmenuOpen = true;
-            else if (fileMenuRect.w > 0 && fileMenuRect.contains(pt.x, pt.y))
+            else if (recentSubmenuOpen && fileMenuRect.w > 0 && fileMenuRect.contains(pt.x, pt.y)) {
+                // Keep the flyout open while the pointer crosses the parent menu diagonally.
+            } else
                 recentSubmenuOpen = false;
         } else {
             recentSubmenuOpen = false;
@@ -876,7 +916,7 @@ Hit Shell::click(Point pt) {
 }
 void Shell::draw(Canvas& c, Paint& paint, float w, float h, bool showTracks, bool values) {
     panel.zones.clear();
-    Draw d{c, paint, panel, chromeColors(dark)};
+    Draw d{c, paint, panel, chromeColors(dark), dark};
     d.title("ConsoleLab", true, w);
     d.fill({leftPad + 137, 8, 1, 18}, 0xff5c5c5c);
     panel.add({0, 0, w, 34}, A::Surface);
@@ -922,11 +962,13 @@ void Shell::draw(Canvas& c, Paint& paint, float w, float h, bool showTracks, boo
               outPeakL, outPeakR, clipped, &info, &meterRect);
     d.speakerButton(outButtonRect, outputPopupOpen, outGainDb);
     panel.add(open, A::Tracks);
-    auto ink = d.key(open, showTracks);
-    float dy = cy + (showTracks ? 1 : -1);
+    const bool tracksPressed = panel.held.action == A::Tracks;
+    auto ink = d.key(open, tracksPressed);
+    float dy = cy + (tracksPressed ? 1 : -1);
+    const float iconX = open.x + (openW > 50.f ? 10.f : (openW - 15.f) * .5f);
     for (int i = 0; i < 3; ++i) {
-        d.fill({open.x + (small ? 7.f : 10.f), dy - 6 + i * 5.f, 3, 3}, ink);
-        d.fill({open.x + (small ? 11.f : 14.f), dy - 6 + i * 5.f, 11 - i * 2.f, 3}, ink);
+        d.fill({iconX, dy - 6 + i * 5.f, 3, 3}, ink);
+        d.fill({iconX + 4, dy - 6 + i * 5.f, 11 - i * 2.f, 3}, ink);
     }
     if (openW > 50.f)
         d.label("Tracks", {open.x + 26, dy - 18, 49, 36}, 15, ink);
@@ -996,14 +1038,27 @@ void Shell::draw(Canvas& c, Paint& paint, float w, float h, bool showTracks, boo
         }
     }
     if (menu == 0 && recentSubmenuOpen && recentTriggerRect.w > 0) {
-        const float subW = 300.f;
+        float subW = 300.f;
         const size_t nRecent = recentSessions.size();
         const float rowH = 31.f;
         const float subH =
             10.f + (nRecent == 0 ? rowH : float(nRecent) * rowH + 9.f + rowH);
-        float sx = pop.x + pop.w + 2.f;
-        if (sx + subW > w - 8.f)
-            sx = std::max(8.f, pop.x - subW - 2.f);
+        const float rightX = pop.x + pop.w - 5.f;
+        const float leftX = 8.f;
+        const float rightSpace = w - 8.f - rightX;
+        const float leftSpace = pop.x + 5.f - leftX;
+        float sx = rightX;
+        if (rightSpace >= subW) {
+            sx = rightX;
+        } else if (leftSpace >= subW) {
+            sx = pop.x - subW + 5.f;
+        } else if (rightSpace >= leftSpace && rightSpace > 0.f) {
+            sx = rightX;
+            subW = rightSpace;
+        } else {
+            sx = leftX;
+            subW = std::max(120.f, leftSpace);
+        }
         float sy = std::clamp(recentTriggerRect.y - 5.f, 33.f, std::max(33.f, h - subH - 8.f));
         Rect sub{sx, sy, subW, subH};
         recentMenuRect = sub;
@@ -1058,7 +1113,8 @@ void Tracks::open() {
         if (window())
             platform::setWindowIcon(window()->nativeHandle());
 #endif
-    }
+    } else if (window())
+        window()->show();
     setCursorStyle(visage::MouseCursor::Arrow);
     requestKeyboardFocus();
     redraw();
@@ -1219,7 +1275,7 @@ int Tracks::laneAtY(float y) const {
 }
 void Tracks::draw(Canvas& c) {
     auto& s = shell.session;
-    Draw d{c, paint, panel, chromeColors(shell.dark)};
+    Draw d{c, paint, panel, chromeColors(shell.dark), shell.dark};
     auto t = d.t;
     float w = float(width()), h = float(height());
     panel.zones.clear();
@@ -1238,7 +1294,8 @@ void Tracks::draw(Canvas& c) {
     d.display({displayX, 40, displayWidth, 52}, s, &status, shell.phase, shell.limiterEnabled,
               shell.isLimitingActive());
     d.gradient({0, loopTop, w, lanes - loopTop}, t.face, t.shade);
-    d.grain({0, loopTop, w, lanes - loopTop});
+    if (!shell.dark)
+        d.grain({0, loopTop, w, lanes - loopTop});
     d.fill({0, loopTop, w, 1}, t.line);
     d.button({6, loopTop + 12, 24, 27}, A::Zoom, "−", -1);
     d.button({32, loopTop + 12, 24, 27}, A::Zoom, "+", 1);

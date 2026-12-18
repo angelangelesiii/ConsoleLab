@@ -363,7 +363,7 @@ struct Desk : visage::ApplicationWindow {
         paint.appIcon = loadWordmark("consolelab.svg");
         paint.load(kit, true);
         stage.layout.init(board.w);
-        stage.sync(shell.session, board);
+        stage.sync(shell.session, board, kit.theme.wood);
         shell.outGainDb = audioSettings.outputGainDb;
         shell.limiterEnabled = audioSettings.limiterEnabled;
         cachedAudioDrivers = audioEngine.availableDrivers();
@@ -373,7 +373,7 @@ struct Desk : visage::ApplicationWindow {
             shell.audioDriverName = cachedAudioDrivers.empty() ? "WASAPI" : cachedAudioDrivers.front();
         audioSettings.driver = shell.audioDriverName;
         shell.onSessionChanged = [this] {
-            stage.sync(shell.session, board);
+            stage.sync(shell.session, board, kit.theme.wood);
             syncAudioSessionAndPatch();
             updateSessionTitle();
         };
@@ -463,6 +463,7 @@ struct Desk : visage::ApplicationWindow {
             cam = target;
     }
     void navigate(float dt) {
+        const auto before = cam;
         if (receivesTextInput() || setup || confirm || help || replaceExample || showAudioSettings ||
             unsavedModal || missingMediaModal || stage.popup != ui::Stage::Popup::None ||
             shell.menu >= 0 || shell.outputPopupOpen || dragged >= 0 || stage.held ||
@@ -486,6 +487,9 @@ struct Desk : visage::ApplicationWindow {
         if (std::abs(cam.z - target.z) < .0001f && std::abs(cam.x - target.x) < .001f &&
             std::abs(cam.y - target.y) < .001f)
             cam = target;
+        if (workspace && (cam.x != before.x || cam.y != before.y || cam.z != before.z) &&
+            !setup && !confirm && !showAudioSettings && !unsavedModal && !missingMediaModal)
+            updateCursor();
     }
     using Mouse = visage::MouseEvent;
     using Point = visage::Point;
@@ -668,7 +672,8 @@ struct Desk : visage::ApplicationWindow {
         shell.outputPopupOpen = false;
         audioOutScroll = audioInScroll = 0;
         buttons.clear();
-        dragged = -1;
+        linked = dragged = -1;
+        linkCursor = false;
         tipUntil = 0;
         if (window())
             audioEngine.setOwnerWindow(window()->nativeHandle());
@@ -778,7 +783,7 @@ struct Desk : visage::ApplicationWindow {
         stage.dismiss();
         shell.menu = -1;
         shell.outputPopupOpen = false;
-        boardNameDraft = shell.boardName;
+        boardNameDraft = shell.console.displayName;
         boardNameEditing = true;
         selectBoardName = true;
         tipUntil = 0;
@@ -796,11 +801,12 @@ struct Desk : visage::ApplicationWindow {
                 name.pop_back();
             if (name.empty())
                 name = kDefaultBoardName;
-            const bool changed = name != shell.boardName;
-            shell.boardName = std::move(name);
-            if (changed) {
+            const string previousName = shell.console.displayName;
+            if (!renameDevice(shell.console, std::move(name), {}))
+                flash("That device name is already in use");
+            else if (previousName != shell.console.displayName) {
                 updateSessionTitle();
-                flash("Console renamed to " + shell.boardName);
+                flash("Console renamed to " + shell.console.displayName);
             }
         }
         boardNameEditing = false;
@@ -810,8 +816,8 @@ struct Desk : visage::ApplicationWindow {
     uint64_t currentSessionFingerprint() const {
         return computeSessionStateFingerprint(kit.spec, controls, paint.names, audition,
                                               shell.session, stage.registry, stage.bay,
-                                              stage.layout, stage.live, shell.boardName,
-                                              shell.boardId);
+                                              stage.layout, stage.live, shell.console.displayName,
+                                              shell.console.id);
     }
     bool isSessionDirty() const { return currentSessionFingerprint() != savedSessionFingerprint; }
     void updateSessionTitle() {
@@ -887,8 +893,8 @@ struct Desk : visage::ApplicationWindow {
         try {
             const SessionDocument doc = captureSessionDocument(
                 kit.spec, controls, paint.names, audition, shell.session, stage.registry,
-                stage.bay, stage.layout, stage.live, cam, view, dest, shell.boardName,
-                shell.boardId);
+                stage.bay, stage.layout, stage.live, cam, view, dest, shell.console.displayName,
+                shell.console.id);
             writeSessionFile(dest, doc);
             currentSessionPath = dest;
             recordRecentSession(dest);
@@ -936,7 +942,7 @@ struct Desk : visage::ApplicationWindow {
                         throw std::runtime_error("Relink offline audio on " + track.name + " first");
             auto doc = captureSessionDocument(kit.spec, controls, paint.names, audition, shell.session,
                                               stage.registry, stage.bay, stage.layout, stage.live,
-                                              cam, view, {}, shell.boardName, shell.boardId);
+                                              cam, view, {}, shell.console.displayName, shell.console.id);
             packageAction = action;
             packageJob = std::async(std::launch::async, [doc = std::move(doc), destination, action] {
                 if (action == A::SaveBundle)
@@ -976,8 +982,7 @@ struct Desk : visage::ApplicationWindow {
     }
     void resetWorkspaceToSession(Session nextSession, int nextLive) {
         tracks.cancelImport();
-        shell.boardId = kDefaultBoardId;
-        shell.boardName = kDefaultBoardName;
+        shell.console = nextDeviceIdentity("mixing-console", "Mixing Console", {});
         try {
             Kit fresh = readKit(root);
             if (fresh.spec.inputs != kit.spec.inputs || fresh.spec.counts != kit.spec.counts ||
@@ -999,7 +1004,7 @@ struct Desk : visage::ApplicationWindow {
         stage.registry = {};
         stage.layout = {};
         stage.layout.init(board.w);
-        stage.sync(shell.session, board);
+        stage.sync(shell.session, board, kit.theme.wood);
         setAudition({AuditionBus::Main, AuditionLegs::Stereo});
         preset(5, true);
         tracks.resetView();
@@ -1089,8 +1094,8 @@ struct Desk : visage::ApplicationWindow {
         freshVals["fx.tap"] = 0.f;
         controls = std::move(freshVals);
 
-        shell.boardId = doc.boardId.empty() ? kDefaultBoardId : doc.boardId;
-        shell.boardName = doc.boardName.empty() ? kDefaultBoardName : doc.boardName;
+        shell.console.id = doc.boardId.empty() ? kDefaultBoardId : doc.boardId;
+        shell.console.displayName = doc.boardName.empty() ? kDefaultBoardName : doc.boardName;
         paint.names = doc.scribbleNames;
         setAudition(doc.audition);
 
@@ -1219,6 +1224,7 @@ struct Desk : visage::ApplicationWindow {
         for (const auto& cable : doc.cables)
             stage.bay.connect(cable, stage.registry, board, true);
         stage.bay.reconcile(stage.registry, board);
+        stage.layout.enforceClearance(board, kit.theme.wood, stage.bay);
 
         // Restore camera.
         view = doc.cameraView;
@@ -1401,9 +1407,11 @@ struct Desk : visage::ApplicationWindow {
         board = std::move(layout);
         paint.meterHold = {};
         stage.bay.reconcile(stage.registry, board);
+        stage.layout.enforceClearance(board, kit.theme.wood, stage.bay);
         controls = std::move(values);
         selected = std::min(selected, int(board.strips.size()) - 1);
-        dragged = -1;
+        linked = dragged = -1;
+        linkCursor = false;
         panning = false;
         tipUntil = 0;
         if (audioStarted)
@@ -1441,7 +1449,7 @@ struct Desk : visage::ApplicationWindow {
             pollPackage();
             pollSessionLoad();
             tracks.poll();
-            if (stage.sync(shell.session, board) && (view == 5 || view == 6))
+            if (stage.sync(shell.session, board, kit.theme.wood) && (view == 5 || view == 6))
                 preset(view);
             if (shell.sessionDirty != isSessionDirty())
                 updateSessionTitle();
@@ -1764,7 +1772,7 @@ struct Desk : visage::ApplicationWindow {
                             changed = true;
                     }
                     if (changed) {
-                        stage.sync(shell.session, board);
+                        stage.sync(shell.session, board, kit.theme.wood);
                         if (tracks.isShowing())
                             tracks.redraw();
                     }
@@ -1952,7 +1960,7 @@ struct Desk : visage::ApplicationWindow {
         auto p = e.position;
         if (workspace)
             stage.mouse = p;
-        if (workspace && stage.move(world(p), p.x, cam.z)) {
+        if (workspace && stage.move(world(p), p.x, board, kit.theme.wood, cam.z)) {
             if (stage.drag == ui::Stage::Drag::Resize || stage.drag == ui::Stage::Drag::Cloud ||
                 stage.drag == ui::Stage::Drag::Desk)
                 view = 0;
@@ -2294,7 +2302,8 @@ struct Desk : visage::ApplicationWindow {
             pendingLive = stage.live;
             setup = !setup;
             buttons.clear();
-            dragged = -1;
+            linked = dragged = -1;
+            linkCursor = false;
             tipUntil = 0;
             return true;
         }
@@ -2331,7 +2340,8 @@ struct Desk : visage::ApplicationWindow {
             reload(true);
         else if (k == Key::R) {
             confirm = true;
-            dragged = -1;
+            linked = dragged = -1;
+            linkCursor = false;
             buttons.clear();
             tipUntil = 0;
         } else if (k == Key::T) {
@@ -2569,7 +2579,7 @@ struct Desk : visage::ApplicationWindow {
                 showValues = pendingValues;
                 if (workspace) {
                     stage.live = pendingLive;
-                    stage.sync(shell.session, board);
+                    stage.sync(shell.session, board, kit.theme.wood);
                     syncAudioSessionAndPatch();
                 }
                 preset(workspace ? 5 : 1, true);
@@ -2694,21 +2704,21 @@ struct Desk : visage::ApplicationWindow {
                          rowW, rowH};
                 c.setColor(r % 2 == 1 ? 0xff191c21 : 0xff14161a);
                 c.rectangle(row.x, row.y, row.w, row.h);
-                const bool linked = !item.relinkedPath.empty();
+                const bool located = !item.relinkedPath.empty();
                 paint.label(c, item.displayName, row.x + 12.f + (row.w - 122.f) * .5f,
-                            row.y + 14.f, row.w - 122.f, 13.5f, linked ? 0xff7be89b : ink, false,
+                            row.y + 14.f, row.w - 122.f, 13.5f, located ? 0xff7be89b : ink, false,
                             true);
-                string detail = linked ? ("Linked → " + pathToUtf8(item.relinkedPath))
+                string detail = located ? ("Linked → " + pathToUtf8(item.relinkedPath))
                                        : item.expectedPath;
                 paint.label(c, detail, row.x + 12.f + (row.w - 122.f) * .5f, row.y + 31.f,
-                            row.w - 122.f, 11.5f, linked ? 0xff5eb37a : 0xff8a929c, false, true);
+                            row.w - 122.f, 11.5f, located ? 0xff5eb37a : 0xff8a929c, false, true);
                 Rect locBtn{row.x + row.w - 96.f, row.y + 9.f, 84.f, 26.f};
                 const bool hov = locBtn.contains(stage.mouse.x, stage.mouse.y);
                 c.setColor(hov ? 0xff3b424c : 0xff2b3038);
                 c.roundedRectangle(locBtn.x, locBtn.y, locBtn.w, locBtn.h, 4.f);
                 c.setColor(0xff4c535f);
                 c.roundedRectangleBorder(locBtn.x, locBtn.y, locBtn.w, locBtn.h, 4.f, 1.f);
-                text(linked ? "Change…" : "Locate…", locBtn.x + locBtn.w * .5f,
+                text(located ? "Change…" : "Locate…", locBtn.x + locBtn.w * .5f,
                      locBtn.y + locBtn.h * .5f, locBtn.w - 6.f, 12.5f, ink);
                 buttons.emplace_back(locBtn, "missing:locate:" + std::to_string(idx));
             }
@@ -3171,7 +3181,7 @@ struct Desk : visage::ApplicationWindow {
                 if (available < 60)
                     return;
                 auto firstLine = visage::String::convertToUtf32(message);
-                const int size = available < 260 ? 13 : 15;
+                int size = available < 260 ? 13 : 15;
                 auto measure = [&](const std::u32string& line) { return paint.labelWidth(c, line, size); };
                 const float span = std::min(available, std::clamp(measure(firstLine) + 30, 160.f, 655.f));
                 const float room = span - 26;
@@ -3188,13 +3198,25 @@ struct Desk : visage::ApplicationWindow {
                 };
                 std::u32string second;
                 if (measure(firstLine) > room) {
-                    size_t split = fit(firstLine, room);
-                    const auto spaceAt = firstLine.rfind(U' ', split);
-                    if (spaceAt != string::npos && spaceAt > split / 2)
-                        split = spaceAt;
-                    second = firstLine.substr(split);
-                    second.erase(0, second.find_first_not_of(U' '));
-                    firstLine.resize(split);
+                    firstLine.erase(std::unique(firstLine.begin(), firstLine.end(),
+                        [](char32_t a1, char32_t b1) { return a1 == U' ' && b1 == U' '; }), firstLine.end());
+                    const auto divider = firstLine.find(U" / ");
+                    for (; size >= 11; --size) {
+                        size_t split = fit(firstLine, room);
+                        const auto spaceAt = firstLine.rfind(U' ', split);
+                        if (divider < split && measure(firstLine.substr(divider + 3)) <= room)
+                            split = divider;
+                        else if (split < firstLine.size() && spaceAt != string::npos && spaceAt > split / 2)
+                            split = spaceAt;
+                        second = firstLine.substr(split);
+                        if (second.starts_with(U" / "))
+                            second.erase(0, 3);
+                        second.erase(0, second.find_first_not_of(U' '));
+                        if (measure(second) <= room || size == 11) {
+                            firstLine.resize(split);
+                            break;
+                        }
+                    }
                     if (measure(second) > room)
                         second = second.substr(0, fit(second, room - measure(U"…"))) + U"…";
                 }
@@ -3274,22 +3296,27 @@ struct Desk : visage::ApplicationWindow {
         if (!workspace)
             return;
         const Rect r = boardNameTabScreen();
-        paint.glass(c, r, 1.f, 6.f);
-        if (boardNameEditing || r.contains(stage.mouse.x, stage.mouse.y)) {
-            c.setColor(boardNameEditing ? 0xbfffbd66 : 0x718d939a);
-            c.roundedRectangleBorder(r.x, r.y, r.w, r.h, 6.f, boardNameEditing ? 1.2f : 1.f);
-        }
+        // The square top edge meets the underside of the case. Only the two
+        // exposed corners are round, matching the tab at the other end.
+        const float radius = 6.f * cam.z;
+        const bool hover = r.contains(stage.mouse.x, stage.mouse.y);
+        c.setColor(0x48000000);
+        c.roundedRectangle(r.x, r.y + 2, r.w, r.h, radius);
+        c.setColor(boardNameEditing || hover ? 0xfafdf0d5 : 0xd9fff1d3);
+        c.roundedRectangle(r.x, r.y, r.w, r.h, radius);
+        c.fill(r.x, r.y, r.w, radius);
+        c.setColor(visage::Brush::vertical(visage::Color(0x67000000), visage::Color(0x00000000)));
+        c.fill(r.x, r.y, r.w, 4.f * cam.z);
         if (boardNameEditing && selectBoardName) {
             c.setColor(0x805986ab);
             c.roundedRectangle(r.x + 4, r.y + 2, r.w - 8, r.h - 4, 3);
         }
-        const string label = boardNameEditing ? boardNameDraft + (selectBoardName ? "" : " |") : shell.boardName;
-        const unsigned color = boardNameEditing ? 0xffffd28a : 0xffe1e6ec;
+        const string label = boardNameEditing ? boardNameDraft + (selectBoardName ? "" : " |") : shell.console.displayName;
         paint.label(c, label, r.x + r.w * .5f, r.y + r.h * .5f, r.w - 12.f * cam.z,
-                    std::clamp(12.f * cam.z, 4.f, 16.f), color, false, false, true);
+                    12.f * cam.z, 0xff101010, false, false, true);
     }
     void draw(Canvas& c) override {
-        if (workspace && stage.sync(shell.session, board) && (view == 5 || view == 6))
+        if (workspace && stage.sync(shell.session, board, kit.theme.wood) && (view == 5 || view == 6))
             preset(view);
         auto time = fixedTime ? 1.25 : now();
         std::vector<Feed> sources;
@@ -3337,7 +3364,7 @@ struct Desk : visage::ApplicationWindow {
             const string source = monitor ? s.monitor.label(board)
                                   : audition.bus == AuditionBus::Main ? "MAIN"
                                   : audition.bus == AuditionBus::Fx ? "FX SEND" : shell.auditionLabel;
-            paint.drawAuditionOverlay(c, float(width()), float(height()), shell.boardName,
+            paint.drawAuditionOverlay(c, float(width()), float(height()), shell.console.displayName,
                                       shell.auditionLabel, source, audition);
             drawBoardNameTab(c);
             if (fxGuide)
@@ -4287,7 +4314,7 @@ struct Desk : visage::ApplicationWindow {
                 check(boardNameEditing, "Name tab starts a rename");
                 textInput("FOH");
                 keyPress(visage::KeyEvent(Key::Return, 0, true));
-                check(shell.boardName == "FOH" && beforeRename != currentSessionFingerprint(),
+                check(shell.console.displayName == "FOH" && beforeRename != currentSessionFingerprint(),
                       "Name change updates the session");
                 options();
                 field(Field::RenameBoard);
@@ -4295,12 +4322,12 @@ struct Desk : visage::ApplicationWindow {
                 textInput("Café");
                 shot(*this, "console-rename");
                 keyPress(visage::KeyEvent(Key::Escape, 0, true));
-                check(shell.boardName == "FOH", "Escape cancels a rename");
+                check(shell.console.displayName == "FOH", "Escape cancels a rename");
                 options();
                 field(Field::RenameBoard);
                 keyPress(visage::KeyEvent(Key::Backspace, 0, true));
                 keyPress(visage::KeyEvent(Key::Return, 0, true));
-                check(shell.boardName == kDefaultBoardName && beforeRename == currentSessionFingerprint(),
+                check(shell.console.displayName == kDefaultBoardName && beforeRename == currentSessionFingerprint(),
                       "Empty name restores the numbered default");
                 noticeUntil = tipUntil = 0;
             }
@@ -4829,6 +4856,9 @@ struct Desk : visage::ApplicationWindow {
                       "Transport controls non-overlapping at 720x520");
             }
             shot(*this, "small-transport");
+            flash("SUB 1 L at −3 dB   /   SUB 2 R at −6 dB");
+            shot(*this, "small-readout");
+            noticeUntil = 0;
             command({{}, A::AudioSettings});
             repaint(*this);
             for (const auto& [box, _] : buttons)
@@ -4897,12 +4927,12 @@ struct Desk : visage::ApplicationWindow {
                     tracks.poll();
                     std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 }
-                stage.sync(shell.session, board);
+                stage.sync(shell.session, board, kit.theme.wood);
                 check(!shell.session.tracks.empty() && shell.session.tracks[0].clips.size() == 1 &&
                           shell.session.tracks[0].clips[0].sourcePath == stemWav,
                       "Imported clip preserves sourcePath for .clsession");
                 const TrackId vocalTid = shell.session.tracks[0].id;
-                shell.boardName = "Studio FOH";
+                shell.console.displayName = "Studio FOH";
                 controls.at("meter.hold") = 1.f;
                 controls["ch1.mid"] = .7f;
                 controls["ch1.gain"] = 0.44f;
@@ -4977,7 +5007,7 @@ struct Desk : visage::ApplicationWindow {
                 repaint(*this);
                 check(shell.dark && !shell.grid && audioSettings.bufferSize == 512,
                       "Loading .clsession never overwrites system settings (dark, grid, audio)");
-                check(shell.boardName == "Studio FOH" &&
+                check(shell.console.displayName == "Studio FOH" &&
                           controls.at("meter.hold") == 1.f &&
                           shell.session.tracks.size() == 1 && !shell.session.tracks[0].clips[0].offline &&
                           std::abs(controls.at("ch1.gain") - 0.44f) < 1e-5f &&
@@ -5003,7 +5033,7 @@ struct Desk : visage::ApplicationWindow {
                         pollSessionLoad();
                         std::this_thread::sleep_for(std::chrono::milliseconds(5));
                     }
-                    check(shell.boardName == kDefaultBoardName && controls.at("ch1.mid") == .7f &&
+                    check(shell.console.displayName == kDefaultBoardName && controls.at("ch1.mid") == .7f &&
                               controls.at("meter.hold") == 0.f &&
                               (notice.find("now audible") != string::npos) == (pass == 0),
                           "Legacy controls load with one local notice across repeated opens");

@@ -89,6 +89,7 @@ string resolveStripInheritedName(const Strip&, const PatchBay&, const SourceRegi
 struct WorkspaceLayout {
     static constexpr float cellWidth = 90, cellHeight = 74, header = 26, margin = 9;
     static constexpr Location socketOffset{cellWidth * .5f + 5, 34};
+    static constexpr float clearance = 2.f;
     static Rect grabTab(float width) { return {width * .5f - 42, -28, 84, 18}; }
     static Rect optionsTab(float width, float height) { return {width - 98, height + 11, 98, 22}; }
     static Rect boardNameTab(float height) { return {0, height + 11, 176, 22}; }
@@ -103,9 +104,16 @@ struct WorkspaceLayout {
     void sync(const SourceRegistry&);
     void arrange(const SourceRegistry&, Arrangement);
     void place(SourceId, Location);
+    bool clearOf(const Layout&, float wood, const PatchBay&) const;
+    bool enforceClearance(const Layout&, float wood, const PatchBay&);
+    Location moveCloud(Location delta, const Layout&, float wood, const PatchBay&);
+    Location moveDesk(Location delta, const Layout&, float wood, const PatchBay&);
+    void resize(const SourceRegistry&, float width, float height, const Layout&, float wood,
+                const PatchBay&);
     Rect bounds(Rect console) const;
 
   private:
+    std::vector<Rect> clearanceObstacles(const Layout&, float wood, const PatchBay&) const;
     void grow(float height);
     Location cell(size_t index) const;
 };
