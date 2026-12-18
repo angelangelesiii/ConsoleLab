@@ -75,9 +75,11 @@ ctest --test-dir build-core --output-on-failure
 
 The desk opens empty and unpatched. Choose **File → Load example**, click a red live connector, then a channel MIC jack. The five LEDs show activity at the source. Console meters follow the patch and the selected input.
 
-- **5** frames the workspace. **6** focuses the Source Cloud. **1–4** show the desk, four strips, faders and masters.
+- **Backtick** fits all devices. **1–5** zoom from 100% to 500% at the pointer. **6** focuses the Source Cloud. The **View** menu frames the desk, strips, faders or masters.
+- Hold **WASD** to pan or **Q/E** to zoom out or in. **View → Smooth navigation** toggles easing.
 - **F3** opens Tracks. Press **Space** to start playback. Import WAV, FLAC or MP3 files to hear real-time audio through the console; the built-in demo remains envelope-only. Try patching Keys L and R to the stereo LINE inputs on 17/18.
 - Drag the top grip to move the desk. Hold **Ctrl + Space** and drag to pan. The wheel zooms at the pointer.
+- Drag between a subgroup’s two faders to move both together. Click the circled **?** for the [effects guide](docs/STUDIO.md#stereo-effects-manual). On the four tap-enabled delays, **TAP** sets the timing and **VALUE** controls feedback.
 - Right-click a source to choose its icon or edit its properties. **OPTIONS** below the desk sets levels, resets the board or removes cables.
 
 See [Studio](docs/STUDIO.md) for fine adjustments, setup, WAV import and shortcuts.

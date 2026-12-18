@@ -44,6 +44,10 @@ Imported audio now runs through [the built-in processors](STUDIO.md#teaching-wit
 
 ## Milestone 4 — Multi-Console Architecture & 3+ Active Mixers
 
+Use the [device identity rules](ARCHITECTURE.md#source-identity-and-coordinates) for every new device, including outboard processors. Pass the full session device list when allocating or renaming. Keep the hidden ID stable across renames, show a unique numbered default in the audition display and use the cream lower-left tab for all mixing consoles. Extend the Source Cloud clearance check to every device footprint and its cable bundle.
+
+Move **View → Smooth navigation** into the dedicated settings dialog when that dialog is added.
+
 Refactor console instantiation, ownership, DSP graph composition, and UI layout so ConsoleLab is no longer single-desk and can reuse its core machinery across multiple mixer families.
 
 - **Reusable console engine & UI kit:** Separate generic console strip/bus building blocks from AM2442-specific definitions so at least **2 additional mixing console models** (distinct form factors, strip layouts, and routing topologies) can be authored cleanly from data definitions and shared Cycles/vector components.

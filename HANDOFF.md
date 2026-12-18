@@ -46,6 +46,12 @@ Start-Process ./build/ConsoleLab.exe -ArgumentList '--verify','build/perf' -Wait
 Get-Content build/perf/checks.txt
 ```
 
+## Navigation and effects
+
+Use backtick to fit the workspace, 1–5 for pointer-centered zoom, WASD to pan and Q/E for continuous zoom. **View → Smooth navigation** toggles easing. Drag between the two caps of a subgroup to move them together. The cream tab identifies the current desk. New device families should use the [shared naming and identity rules](docs/ARCHITECTURE.md#source-identity-and-coordinates).
+
+The [effects manual](docs/STUDIO.md#stereo-effects-manual) describes VALUE and TAP for each program. Tape Echo, Stereo Delay, Bounce and Echo Plate use independent timing and feedback. Slapback stays knob-timed. Older delay sessions restore the saved time, while their knob positions now control repeats.
+
 ## Quick classroom & audio check
 
 1. Open **Tracks (`F3`)** and drag-and-drop **WAV / FLAC / MP3** files from Explorer directly onto the timeline (Studio One-style live vertical drop guide, ghost clip, and exact timestamp placement), or click **+ Import** / press **`Ctrl+I`** (`File → Import audio files…`) to open the native OS multi-file picker. Patch a stem from the Source Cloud into a channel `LINE` jack (with `MIC` released), assign the strip to **MAIN** and press **Space** to hear real-time playback through `MAIN L/R` (pulsing cyan glow by default).
@@ -75,11 +81,11 @@ Get-Content build/perf/checks.txt
 
 ## Last verification and open work
 
-- **Windows x64, MSVC 2022, Release.** All seven local CTests passed. The stress suite exercised 5,120 callbacks. With processing active on the 32-mono desk, configured buffer p95 deadline use was 12.59% at 44.1 kHz/128, 13.85% at 48 kHz/256, 26.16% at 88.2 kHz/512 and 27.63% at 96 kHz/1024. The neutral 48 kHz/256 case used 5.41%. The mixed buffer stress run, which included one-frame blocks, reached 107.52% of the deadline at p99 at 96 kHz. Profile small buffers before release.
-- **228 workspace checks and 41 native desk checks passed.** Tracks reached 276.7 FPS and the workspace with 11 cables reached 113.9 FPS. Checks cover both switch positions, session recall and the off default in older files. Headless tests cover timing, source changes and brief peaks between display updates.
-- **Windowless 1080p benchmark.** The stock desk averaged 93.4 FPS metering and 92.3 FPS dragging. The 32-mono desk averaged 81.3 and 74.2 FPS respectively, with 13.8 ms p95 CPU submission during drag. A previous run during a parallel build fell below 60 FPS.
-- **Visual review.** Compared 31 hardware views, the 4K desk and the workspace with the previous build. The new switch and label occupy the gap below the meter. Views 11 and 17 now include this row. The additional peak-hold capture shows the latched button and independent held peaks.
-- **Listening review.** Auditioned offline renders of all 16 programs with synthesized speech, percussion, sustained chords and a stereo mix. Check recorded vocals, real instrumental stems and physical audio output before release.
+- **Windows x64, MSVC 2022, Release.** The build was warning-free. All seven CTests passed. Over 5,120 callbacks, configured-buffer active p95 used 12.29% of the deadline at 44.1 kHz/128, 13.29% at 48 kHz/256, 25.29% at 88.2 kHz/512 and 27.31% at 96 kHz/1024. The neutral 48 kHz/256 case used 5.31%. The mixed-size 96 kHz run reached 96.96% at p99. Keep small buffers on the release profiling list.
+- **240 workspace checks and 42 native desk checks passed.** Tracks reached 276.2 FPS and the workspace with 11 cables reached 93.5 FPS. New cases cover anchored zoom, constant-speed panning, paired faders, the effects guide, independent TAP timing, recent-session flyout travel, device naming and cloud clearance. Window focus across physical desktops still needs a manual check.
+- **Windowless 1080p benchmark.** After compilation finished, the stock desk averaged 88.7 FPS metering, 157.4 FPS zooming and 81.1 FPS dragging. The 32-mono desk averaged 76.3, 133.5 and 64.4 FPS respectively. Its drag p95 CPU submission was 16.94 ms. A concurrent build reduced the first test configuration below 60 FPS.
+- **Visual review.** Captured 31 hardware views, peak hold, the 4K desk and workspace, and the 720 × 520 layout. Checked the [EQ curves](docs/reference/view12.png), [lit status](docs/reference/view11.png), [PHONES](docs/reference/audition-phones.png), [link cursor](docs/reference/linked-faders.png), [effects guide](docs/reference/fx-help.png) and [narrow readout](docs/reference/small-readout.png).
+- **Listening review.** Rendered all 16 programs offline. Auditioned the new Chorus and Flanger with synthesized speech, percussion and a sustained chord. Check real stems and physical audio output before release.
 - **Deferred until installer readiness.** All three hosted jobs, physical disconnects and driver switches, integrated graphics during live screen sharing, and Finder and Linux desktop launches remain unverified. Use the [hardware checklist](docs/STUDIO.md#hardware-checklist-for-installer-readiness).
 - **At installer readiness**, run the [CI workflow](.github/workflows/ci.yml) on the current branch or PR and wait for the Windows, macOS and Linux jobs to finish. Each job builds the Release GUI and runs the headless CTests. See [Studio verification](docs/STUDIO.md#cross-platform-build-gate) for the procedure.
 - **Open work** is tracked in the [roadmap](docs/ROADMAP.md).
