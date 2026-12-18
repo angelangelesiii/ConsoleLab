@@ -853,6 +853,49 @@ void testFullRoutingTruthTable(const lab::Kit& kit) {
     session->tracks.push_back({2, 1.0f, true, 1, {{0, 48000, r2}}});
     session->tracks.push_back({3, 1.0f, true, 1, {{0, 48000, rSilent}}});
 
+    // Follow the same 1 kHz tone through both selectable GEQ paths and the PFL tap.
+    {
+        auto v = quietDeskDefaults(board);
+        v["ch1.mic"] = 0.f;
+        v["ch1.gain"] = lab::lineGainUnityPos;
+        v["ch1.main"] = v["ch1.pfl"] = 1.f;
+        v["ch1.pan"] = 0.f;
+        v["ch1.aux1"] = v["ch1.aux2"] = v["ch1.aux3"] = lab::sendUnity;
+        v["geq.main"] = 1.f;
+        v["geq3"] = .7f;
+        auto graph = lab::dsp::compileGraph(kit.spec, board, v, sr, block);
+        lab::dsp::ConsoleEngine engine;
+        engine.prepare(graph, sr, block);
+        auto patch = std::make_shared<lab::dsp::PatchSnapshot>();
+        patch->strips.resize(board.strips.size());
+        patch->strips[0].line = {0, 0, 1.f, false, false, true};
+        engine.setSessionAndPatch(session, patch);
+        engine.setTransport(true, 0, true, false, 0, 0);
+        auto read = [&]() {
+            pumpBlocks(engine, outL, outR, 10);
+            return engine.readTelemetry();
+        };
+        const auto near = [](float a, float b) { return std::abs(a - b) < .002f; };
+        auto tel = read();
+        check(near(tel.mainL, .399f) && near(tel.auxSig[0], .2f) && near(tel.monitorL, .2f),
+              "GEQ on MAIN must leave AUX and PFL flat");
+        setParamById(engine, *graph, "geq.main", 0.f);
+        tel = read();
+        check(near(tel.mainL, .2f) && near(tel.auxSig[0], .399f) && near(tel.auxSig[1], .399f) &&
+                  near(tel.auxSig[2], .2f), "GEQ should process only AUX 1 and 2");
+        setParamById(engine, *graph, "bypass", 1.f);
+        tel = read();
+        check(near(tel.auxSig[0], .2f) && near(tel.auxSig[1], .2f), "AUX bypass");
+        setParamById(engine, *graph, "geq.main", 1.f);
+        setParamById(engine, *graph, "ch1.mid", .3f);
+        tel = read();
+        check(near(tel.mainL, .1f) && near(tel.monitorL, .1f) && near(tel.auxSig[2], .1f),
+              "Strip EQ precedes PFL and PRE sends even with MAIN GEQ bypassed");
+        setParamById(engine, *graph, "ch1.comp", 1.f);
+        tel = read();
+        check(tel.reductionDb[0] > 6.f, "Gain reduction follows the compressor before EQ");
+    }
+
     // 1. Pre/Post AUX sends under channel mute & fader 0.
     {
         auto v = quietDeskDefaults(board);

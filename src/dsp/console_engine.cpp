@@ -2,6 +2,7 @@
 #include "dsp/console_engine.hpp"
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 
 namespace lab::dsp {
 namespace {
@@ -1148,7 +1149,25 @@ void ConsoleEngine::processSubBlock(ConsoleGraph& g, const AudioSessionSnapshot*
         telemetry.subR[grp] = peakR;
     }
 
-    // 4. AUX Masters (GEQ pass-through).
+    // Apply the stereo graphic equalizer before master level, mute and AFL.
+    const bool onMain = g.target(g.master.route, 1.f) > .5f;
+    const bool bypass = g.target(g.master.bypass) > .5f;
+    for (size_t band = 0; band < g.master.graphic.size(); ++band) {
+        const float gain = bypass ? 0.f : (g.target(g.master.graphic[band], .5f) - .5f) * 30.f;
+        const float hz = static_cast<float>(g.spec.bands[band]);
+        auto apply = [&](ToneBand& eq, float dbGain, auto& left, auto& right) {
+            eq.configure(ToneBand::Shape::Bell, static_cast<float>(g.sampleRate), hz, dbGain,
+                         std::numbers::sqrt2_v<float>);
+            if (eq.active())
+                for (size_t k = 0; k < n; ++k)
+                    eq.process(left[k], right[k]);
+        };
+        apply(g.masterState.mainEq[band], onMain ? gain : 0.f, g.mainBusL, g.mainBusR);
+        if (auxCount >= 2)
+            apply(g.masterState.auxEq[band], onMain ? 0.f : gain, g.auxBus[0], g.auxBus[1]);
+    }
+
+    // 4. AUX Masters.
     for (size_t a = 0; a < auxCount; ++a) {
         const auto& ai = g.auxes[a];
         auto& st = g.auxStates[a];

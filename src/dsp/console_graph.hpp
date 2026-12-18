@@ -262,6 +262,8 @@ struct FxReturnState {
 };
 
 struct MasterState {
+    // Independent histories let one route fade out while the other fades in.
+    std::vector<ToneBand> mainEq, auxEq;
     LinearRamp mainMuteGain;
     LinearRamp mainAflGain;
     LinearRamp roomMuteGain;

@@ -362,6 +362,8 @@ std::shared_ptr<ConsoleGraph> compileGraph(const Spec& spec, const Layout& layou
         m.mainLevel = g->findParam("main.level");
         m.bypass = g->findParam("bypass");
         m.route = g->findParam("geq.main");
+        st.mainEq.resize(spec.bands.size());
+        st.auxEq.resize(spec.bands.size());
         for (size_t band = 0; band < spec.bands.size(); ++band)
             m.graphic.push_back(g->findParam("geq" + std::to_string(band)));
         m.mainMute = g->findParam("main.mute");
