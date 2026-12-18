@@ -642,7 +642,9 @@ Snapshot AudioEngine::toUiSnapshot(const Spec& spec, const Layout& layout, const
         const float sig =
             (i < lastTelemetry_.stripCount) ? lastTelemetry_.stripSig[i] : 0.0f;
         lamps[id + ".sig"] = sig;
-        lamps[id + ".gr"] = 0.0f;
+        lamps[id + ".gr"] = i < lastTelemetry_.stripCount
+                                  ? std::clamp(lastTelemetry_.reductionDb[i] / 6.f, 0.f, 1.f)
+                                  : 0.f;
     }
 
     for (int a = 0; a < spec.aux; ++a) {

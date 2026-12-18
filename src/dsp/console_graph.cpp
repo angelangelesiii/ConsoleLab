@@ -223,6 +223,7 @@ std::shared_ptr<ConsoleGraph> compileGraph(const Spec& spec, const Layout& layou
         const uint16_t owner = static_cast<uint16_t>(i);
 
         si.stereo = strip.stereo;
+        st.channel.prepare(static_cast<float>(g->sampleRate), si.stereo);
         si.cut = g->findParam(id + ".cut");
         si.comp = g->findParam(id + ".comp");
         si.low = g->findParam(id + ".low");

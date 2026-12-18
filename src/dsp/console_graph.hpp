@@ -12,6 +12,7 @@
 #include "core/console.hpp"
 #include "core/stage.hpp"
 #include "dsp/rt_primitives.hpp"
+#include "dsp/channel.hpp"
 
 namespace lab::dsp {
 
@@ -228,6 +229,7 @@ struct ParamBinding {
 };
 
 struct StripState {
+    Channel channel;
     LinearRamp micMix;
     LinearRamp padGain;
     LinearRamp phantomMix;

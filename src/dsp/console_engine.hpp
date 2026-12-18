@@ -26,6 +26,7 @@ struct TelemetryFrame {
     size_t sourceCount = 0;
 
     std::array<float, maxStrips> stripSig{};
+    std::array<float, maxStrips> reductionDb{};
     size_t stripCount = 0;
 
     std::array<float, maxAux> auxSig{};

@@ -701,6 +701,11 @@ void ConsoleEngine::processSubBlock(ConsoleGraph& g, const AudioSessionSnapshot*
         const float* linePtr = resolveFeedPtr(lineFeed);
         const float* rightPtr = resolveFeedPtr(rightFeed);
         const bool rightConnected = si.stereo && rightFeed.connected;
+        const ChannelControls controls{g.target(si.cut) > .5f, g.target(si.comp),
+                                       g.target(si.low, .5f), g.target(si.mid, .5f),
+                                       g.target(si.freq, .5f), g.target(si.high, .5f)};
+        if (st.channel.changed(controls))
+            st.channel.configure(controls, si.freq < 0 ? 2500.f : g.spec.frequency(controls.freq));
 
         bool stripSettled = paramSettled(g, si.gain) && paramSettled(g, si.level) &&
                             paramSettled(g, si.pan) && paramSettled(g, si.fx) &&
@@ -755,6 +760,7 @@ void ConsoleEngine::processSubBlock(ConsoleGraph& g, const AudioSessionSnapshot*
             }
 
             if (!hasAudio) {
+                st.channel.clearHistory();
                 continue;
             }
 
@@ -801,7 +807,7 @@ void ConsoleEngine::processSubBlock(ConsoleGraph& g, const AudioSessionSnapshot*
 
                 sigPeak = std::max(sigPeak, std::max(std::abs(preL), std::abs(preR)));
 
-                // Deferred HPF / Comp / 3-band EQ pass-through.
+                st.channel.process(preL, preR);
                 preL *= pol;
                 preR *= pol;
 
@@ -901,6 +907,7 @@ void ConsoleEngine::processSubBlock(ConsoleGraph& g, const AudioSessionSnapshot*
 
                 sigPeak = std::max(sigPeak, std::max(std::abs(preL), std::abs(preR)));
 
+                st.channel.process(preL, preR);
                 preL *= pol;
                 preR *= pol;
 
@@ -955,6 +962,8 @@ void ConsoleEngine::processSubBlock(ConsoleGraph& g, const AudioSessionSnapshot*
                 telemetry.stripSig[i] = sigPeak;
             }
         }
+        if (i < TelemetryFrame::maxStrips)
+            telemetry.reductionDb[i] = st.channel.reductionDb();
     }
 
     // 2. FX Master & Dry FX Return (never feeds back into fxBus).
