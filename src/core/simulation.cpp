@@ -63,7 +63,7 @@ float TapTempo::lamp(const Spec& spec, const Values& controls, double seconds) c
     if (sel == controls.end() || !spec.effects[spec.program(sel->second)].acceptsTap())
         return 0;
     const auto pressed = controls.find("fx.tap");
-    return lit(seconds) || (pressed != controls.end() && pressed->second > .5f) ? 1.f : .22f;
+    return lit(seconds) || (pressed != controls.end() && pressed->second > .5f) ? 1.f : .50f;
 }
 
 void TapTempo::tap(double seconds) {

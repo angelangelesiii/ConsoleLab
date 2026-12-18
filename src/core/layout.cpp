@@ -118,7 +118,8 @@ Layout compose(const Spec& s, const Theme& t) {
                     knob(id + ".freq", "MID FREQ", "freq", cx, midStart, .5f, .5f);
                 const float midY = midStart + (eq == "sweep" ? row : .5f * row);
                 knob(id + ".mid", "MID", "eq", cx, midY, .5f, .5f);
-                const float midIconY = eq == "sweep" ? (midStart + midY) * .5f : (high + midY) * .5f;
+                // Leave clearance below the 8 kHz mark at the end of the frequency sweep.
+                const float midIconY = eq == "sweep" ? midY - 8.5f : (high + midY) * .5f;
                 add(Part::Symbol, eqMarkX, midIconY, 9.f, 5.6f, "eq.midBell", "");
                 knob(id + ".low", "LOW", "eq", cx, low, .5f, .5f);
                 text("80Hz", eqMarkX, low - 10.1f, 9.f, t.scale);

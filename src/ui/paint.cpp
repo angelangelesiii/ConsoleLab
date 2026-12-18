@@ -691,25 +691,22 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
                     segment(a + w * .53f, b + h * .42f, a + w * .65f, centerY);
                     segment(a + w * .65f, centerY, x1, centerY);
                 } else {
-                    const float base = b + h * .87f;
-                    const float peak = b + h * .12f;
+                    // One center frequency, with a broad boost over a tighter cut.
                     solids.set(0x88f4f1e9);
-                    segment(x0, base, x1, base);
-                    // A broad bell sits beside a narrow bell to show the mid band's
-                    // proportional-Q response as its gain moves away from zero.
+                    segment(x0, centerY, x1, centerY);
                     solids.set(t.labels);
-                    segment(a + w * .05f, base, a + w * .13f, b + h * .69f);
-                    segment(a + w * .13f, b + h * .69f, a + w * .22f, b + h * .42f);
-                    segment(a + w * .22f, b + h * .42f, a + w * .29f, peak);
-                    segment(a + w * .29f, peak, a + w * .36f, b + h * .42f);
-                    segment(a + w * .36f, b + h * .42f, a + w * .44f, b + h * .69f);
-                    segment(a + w * .44f, b + h * .69f, a + w * .51f, base);
-                    segment(a + w * .56f, base, a + w * .62f, b + h * .71f);
-                    segment(a + w * .62f, b + h * .71f, a + w * .67f, b + h * .35f);
-                    segment(a + w * .67f, b + h * .35f, a + w * .71f, peak);
-                    segment(a + w * .71f, peak, a + w * .75f, b + h * .35f);
-                    segment(a + w * .75f, b + h * .35f, a + w * .8f, b + h * .71f);
-                    segment(a + w * .8f, b + h * .71f, a + w * .87f, base);
+                    for (float sign : {-1.f, 1.f}) {
+                        const float span = sign < 0 ? .48f : .275f;
+                        float lastX = x - span * w, lastY = centerY;
+                        for (int j = 1; j <= 12; ++j) {
+                            const float u = j / 6.f - 1.f;
+                            const float shape = (1 - u * u) / (1 + 3 * u * u);
+                            const float px = x + u * span * w, py = centerY + sign * .41f * h * shape;
+                            segment(lastX, lastY, px, py);
+                            lastX = px;
+                            lastY = py;
+                        }
+                    }
                 }
             } else {
                 // Side profiles of the cap seated in the bezel and standing above it.
@@ -810,7 +807,13 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
             }
             bool phantom = it.id.ends_with(".phantom"), mute = it.id.ends_with(".mute");
             unsigned hue = phantom || mute ? 0xff2310 : 0xffab25;
-            float glow = stepGlow(itemGlow[itemIdx], v, true);
+            float illumination = v;
+            if (it.id == "fx.tap") {
+                const auto beat = s.lamps.find("fx.beat");
+                if (beat != s.lamps.end())
+                    illumination = std::max(v, beat->second);
+            }
+            float glow = stepGlow(itemGlow[itemIdx], illumination, true);
             if (glow > .001f) {
                 rect(a - .85f, b - .9f, w + 1.7f, h + 1.8f, alpha(hue, .095f * glow), 1.85f);
                 rect(a - .4f, b - .45f, w + .8f, h + .9f, alpha(hue, .24f * glow), 1.3f);
