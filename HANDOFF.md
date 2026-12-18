@@ -68,12 +68,13 @@ Get-Content build/perf/checks.txt
 
 ## Last verification and open work
 
+- **Milestone 1 is local only.** The project owner deferred cross-platform compatibility testing until the project is ready to build an installer. There is no milestone-based trigger. The results below are local Windows results. All three hosted jobs remain unverified for this revision.
 - **Windows x64 MSVC 2022 (`/W4`, 0 warnings):**
   - Both Release builds (`CONSOLE_UI=OFF` and `ON`) passed **4/4 CTests**. The new `session_package` test covers move and reimport, media identity, Unicode, edit preservation, missing stems, invalid references and corrupt ZIPs.
   - **206/206 workspace checks** passed, including Collect Audio, offline rejection, ZIP export, import cancellation and automatic reopening with decoded WAV audio after removing the original. The workspace reached 75.1 FPS with 11 cables and Tracks reached 208 FPS.
   - **39/39 native verification checks** passed. The 22-input desk reached 72.9 FPS metering and 69.9 FPS dragging. The 32-mono case reached 60.4 FPS metering and 54.8 FPS dragging, below the M2 target during drags. All 31 hardware views, the 4K desk and both 4K workspace themes were captured.
   - Windows per-user registration was checked against the built executable. Native Finder and Linux desktop launches still need hands-on testing.
-- **Cross-platform CI gate:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) builds the Release GUI and runs the headless CTests on hosted Windows, macOS, and Linux runners. When asked to “check Linux and macOS compatibility,” run this workflow on the current branch or PR and wait for all three jobs to finish; do not substitute static review or a Windows-only build. Follow [AGENTS.md](AGENTS.md) and [Studio verification](docs/STUDIO.md#cross-platform-build-gate); macOS and Linux CTest skip native audio-device enumeration on the hosted runner while retaining the DSP, decoder, and `NullAudioBackend` checks.
+- **At installer readiness**, run the [CI workflow](.github/workflows/ci.yml) on the current branch or PR and wait for the Windows, macOS and Linux jobs to finish. Each job builds the Release GUI and runs the headless CTests. See [Studio verification](docs/STUDIO.md#cross-platform-build-gate) for the procedure.
 - **Open / Future work (see [docs/ROADMAP.md](docs/ROADMAP.md) for the full 7-milestone roadmap):**
   - **M2:** Audio engine & UI/GPU optimization and hardening (`>=60 FPS` on 32-strip stress case, soak tests, cross-platform validation).
   - **M3:** Built-in AM2442 DSP (100 Hz HPF, 3-band EQ, 7-band GEQ, 1-knob compressor w/ GR LED, all 16 Kessler-Vogt FX algorithms).
