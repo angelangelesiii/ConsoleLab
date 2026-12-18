@@ -52,6 +52,8 @@ void roundTrip(const fs::path& root) {
                                     "two/歌.flac", "other/room.mp3"};
     const std::vector<string> bytes{string(180000, 'x'), string(180000, 'x'), "different", "music", "mp3"};
     SessionDocument doc;
+    doc.boardId = kDefaultBoardId;
+    doc.boardName = "Classroom Console";
     doc.nextId = 8;
     doc.controls["ch1.gain"] = .62f;
     doc.scribbleNames["ch1"] = "Lead\nVocal";
@@ -95,6 +97,8 @@ void roundTrip(const fs::path& root) {
     check(imported.parent_path() != second.parent_path(), "Reimport overwrote the project");
     for (auto file : {root / "moved" / bundle.filename(), imported, second}) {
         auto copy = readSessionFile(file);
+        check(copy.boardId == doc.boardId && copy.boardName == doc.boardName,
+              "Package lost the stable console identity or name");
         const auto media = resolveSessionMedia(copy, file);
         check(media.missing.empty() && media.resolved.size() == 4, "Missing or duplicated audio");
         auto& clips = copy.tracks.at(0).clips;
@@ -135,6 +139,14 @@ void validateImports(const fs::path& root) {
     rejected();
     SessionDocument doc;
     const auto empty = serializeSessionDocument(doc).dump();
+    auto legacy = serializeSessionDocument(doc);
+    legacy["version"] = 1;
+    legacy["console"].erase("boardName");
+    legacy["console"].erase("boardId");
+    const auto older = root / "older.zip";
+    makeZip(older, {{"lesson.clsession", legacy.dump()}});
+    check(readSessionFile(importSessionArchive(older)).loadedFromLegacy,
+          "Import must preserve the processing notice for legacy archives");
     makeZip(archive, {{"a.clsession", empty}, {"b.clsession", empty}});
     rejected();
     auto& track = doc.tracks.emplace_back();

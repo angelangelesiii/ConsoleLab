@@ -799,6 +799,9 @@ int main(int argc, char** argv) {
         check(tempo.lit(0) && !tempo.lit(.1) && !tempo.lit(.5), "First tap flashes once");
         tempo.tap(.5);
         tempo.tap(.55);
+        check(std::abs(tempo.tappedValue(spec.effects[10], .1f) - 450.f / 950.f) < .00001f &&
+                  tempo.tappedValue(spec.effects[0], .3f) == .3f,
+              "TAP sets stereo delay to 500 ms at 120 BPM and leaves reverb decay alone");
         check(tempo.lit(.51) && !tempo.lit(.75) && tempo.lit(1) && tempo.lit(4), "120 BPM and debounce");
         tempo.tap(1.02);
         check(tempo.lit(1.53) && !tempo.lit(1.51), "Average tap intervals");
@@ -1111,16 +1114,19 @@ int main(int argc, char** argv) {
         float one = read("L");
         v["ch2.pfl"] = 1;
         check(read("L") > one, "Sum PFL");
+        check(sim().monitor.label(l) == "PFL · 2 channels", "Name multiple PFL channels");
         v["ch2.pfl"] = v["ch1.mute"] = v["ch1.level"] = 0;
         check(read("L") == one && read("aux1.l") > 0 && read("main.l") == 0, "Pre fader priority");
         v["aux1.afl"] = 1;
         check(read("L") == one, "PFL priority");
         v["ch1.pfl"] = 0;
         check(read("L") == read("aux1.l"), "AFL resume");
+        check(sim().monitor.label(l) == "AFL · AUX 1", "Display resumed AUX solo");
         v["aux3.afl"] = 1;
         check(read("L") == read("aux1.l") + read("aux3.l"), "AFL sum");
         v["aux1.afl"] = v["aux3.afl"] = 0;
         check(read("L") == read("main.l"), "MAIN resume");
+        check(sim().monitor.label(l) == "MAIN", "Display MAIN with no solos");
         check(v.at("ch1.mic") && !v.at("ch21/22.mic"), "MIC active on mono, LINE on pairs");
         v["ch21/22.main"] = 1;
         check(read("main.l") != read("main.r"), "Line balance");
@@ -1575,10 +1581,16 @@ int main(int argc, char** argv) {
                                                  reg, bay, wl, 3) != fp0,
                   "Session dirty fingerprint detects control change");
             customVals["ch1.gain"] = 0.62f;
+            const uint64_t fpNamedBase = computeSessionStateFingerprint(
+                customSpec, customVals, scribble, customAud, sess, reg, bay, wl, 3);
+            check(computeSessionStateFingerprint(customSpec, customVals, scribble, customAud, sess,
+                                                 reg, bay, wl, 3, "Studio Desk", kDefaultBoardId) !=
+                      fpNamedBase,
+                  "Session dirty fingerprint detects console rename");
 
             const SessionDocument captured = captureSessionDocument(
                 customSpec, customVals, scribble, customAud, sess, reg, bay, wl, 3, customCam, 0,
-                sessionPath);
+                sessionPath, "Studio Desk", "mixing-console-1");
             const Json serialized = serializeSessionDocument(captured);
             // Verify strict exclusion of system settings & personal preferences.
             const string dumpStr = serialized.dump();
@@ -1592,6 +1604,7 @@ int main(int argc, char** argv) {
             writeSessionFile(sessionPath, captured);
             const SessionDocument loaded = readSessionFile(sessionPath);
             check(loaded.schemaVersion == kSessionSchemaVersion && loaded.inputs == 32 &&
+                      loaded.boardName == "Studio Desk" && loaded.boardId == "mixing-console-1" &&
                       loaded.counts == customSpec.counts && loaded.aux == 2 && loaded.liveCount == 3 &&
                       std::abs(loaded.controls.at("ch1.gain") - 0.62f) < 1e-5f &&
                       loaded.controls.at("ch1.main") == 1.0f &&
@@ -1608,6 +1621,22 @@ int main(int argc, char** argv) {
                       loaded.sourceMeta.at(kickSrc).icon == Icon::Drums &&
                       loaded.sourceMeta.at(snareL).hidden && loaded.cables.size() == 2,
                   "Full .clsession round-trip preserves all session data");
+
+            // Version 1 sessions retain their stored controls and are upgraded to version 2
+            // with the numbered console name and stable default identity.
+            Json legacyJson = serialized;
+            legacyJson["version"] = 1;
+            legacyJson["console"].erase("boardId");
+            legacyJson["console"].erase("boardName");
+            const SessionDocument legacy = deserializeSessionDocument(legacyJson);
+            const Json upgradedJson = serializeSessionDocument(legacy);
+            check(legacy.loadedFromLegacy && legacy.sourceSchemaVersion == 1 &&
+                      legacy.schemaVersion == kSessionSchemaVersion &&
+                      legacy.boardId == kDefaultBoardId && legacy.boardName == kDefaultBoardName &&
+                      legacy.controls.at("ch1.gain") == 0.62f && legacy.controls.at("ch1.main") == 1.0f &&
+                      legacy.audition == customAud && upgradedJson.at("version") == kSessionSchemaVersion &&
+                      upgradedJson.at("console").at("boardName") == kDefaultBoardName,
+                  "Version 1 opens with settings active and upgrades to version 2 defaults");
 
             // Relative path resolution + missing file detection + folder auto-match.
             MediaResolution media = resolveSessionMedia(loaded, sessionPath);

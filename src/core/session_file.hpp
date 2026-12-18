@@ -8,9 +8,11 @@
 
 namespace lab {
 
-inline constexpr int kSessionSchemaVersion = 1;
+inline constexpr int kSessionSchemaVersion = 2;
 inline constexpr char kSessionFormatTag[] = "ConsoleLabSession";
 inline constexpr char kSessionExtension[] = ".clsession";
+inline constexpr char kDefaultBoardId[] = "mixing-console-1";
+inline constexpr char kDefaultBoardName[] = "Mixing Console 1";
 
 struct ClipRef {
     double start = 0.0;
@@ -39,6 +41,10 @@ struct SourceMeta {
 
 struct SessionDocument {
     int schemaVersion = kSessionSchemaVersion;
+    int sourceSchemaVersion = kSessionSchemaVersion;
+    bool loadedFromLegacy = false;
+    string boardId = kDefaultBoardId;
+    string boardName = kDefaultBoardName;
 
     // Console topology & simulated live inputs
     int inputs = 22;
@@ -97,7 +103,9 @@ SessionDocument captureSessionDocument(const Spec& spec, const Values& controls,
                                        AuditionTarget audition, const Session& session,
                                        const SourceRegistry& registry, const PatchBay& bay,
                                        const WorkspaceLayout& layout, int liveCount,
-                                       Camera camera, int cameraView, const fs::path& sessionFile);
+                                       Camera camera, int cameraView, const fs::path& sessionFile,
+                                       string sessionBoardName = kDefaultBoardName,
+                                       string boardId = kDefaultBoardId);
 
 Json serializeSessionDocument(const SessionDocument& doc);
 SessionDocument deserializeSessionDocument(const Json& json);
@@ -114,7 +122,9 @@ uint64_t computeSessionStateFingerprint(const Spec& spec, const Values& controls
                                         const std::map<string, string>& scribbleNames,
                                         AuditionTarget audition, const Session& session,
                                         const SourceRegistry& registry, const PatchBay& bay,
-                                        const WorkspaceLayout& layout, int liveCount);
+                                        const WorkspaceLayout& layout, int liveCount,
+                                        const string& sessionBoardName = kDefaultBoardName,
+                                        const string& boardId = kDefaultBoardId);
 
 struct RecentEntry {
     fs::path path;

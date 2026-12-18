@@ -282,9 +282,13 @@ SessionDocument captureSessionDocument(const Spec& spec, const Values& controls,
                                        AuditionTarget audition, const Session& session,
                                        const SourceRegistry& registry, const PatchBay& bay,
                                        const WorkspaceLayout& layout, int liveCount,
-                                       Camera camera, int cameraView, const fs::path& sessionFile) {
+                                       Camera camera, int cameraView, const fs::path& sessionFile,
+                                       string sessionBoardName, string boardId) {
     SessionDocument doc;
     doc.schemaVersion = kSessionSchemaVersion;
+    doc.sourceSchemaVersion = kSessionSchemaVersion;
+    doc.boardId = boardId.empty() ? kDefaultBoardId : std::move(boardId);
+    doc.boardName = sessionBoardName.empty() ? kDefaultBoardName : std::move(sessionBoardName);
     doc.inputs = spec.inputs;
     doc.counts = spec.counts;
     doc.aux = spec.aux;
@@ -375,9 +379,11 @@ SessionDocument captureSessionDocument(const Spec& spec, const Values& controls,
 Json serializeSessionDocument(const SessionDocument& doc) {
     Json root;
     root["format"] = kSessionFormatTag;
-    root["version"] = doc.schemaVersion;
+    root["version"] = kSessionSchemaVersion;
 
     Json consoleJson;
+    consoleJson["boardId"] = doc.boardId.empty() ? kDefaultBoardId : doc.boardId;
+    consoleJson["boardName"] = doc.boardName.empty() ? kDefaultBoardName : doc.boardName;
     consoleJson["inputs"] = doc.inputs;
     consoleJson["counts"] = Json::array({doc.counts[0], doc.counts[1]});
     consoleJson["aux"] = doc.aux;
@@ -508,11 +514,19 @@ SessionDocument deserializeSessionDocument(const Json& root) {
                    "Unsupported session version " + std::to_string(version));
 
     SessionDocument doc;
-    doc.schemaVersion = version;
+    doc.schemaVersion = kSessionSchemaVersion;
+    doc.sourceSchemaVersion = version;
+    doc.loadedFromLegacy = version < kSessionSchemaVersion;
 
     requireSession(root.contains("console") && root.at("console").is_object(),
                    "Missing console section in session file");
     const auto& c = root.at("console");
+    doc.boardId = c.value("boardId", string(kDefaultBoardId));
+    if (doc.boardId.empty())
+        doc.boardId = kDefaultBoardId;
+    doc.boardName = c.value("boardName", string(kDefaultBoardName));
+    if (doc.boardName.empty())
+        doc.boardName = kDefaultBoardName;
     doc.inputs = c.value("inputs", 22);
     requireSession(c.contains("counts") && c.at("counts").is_array() && c.at("counts").size() == 2 &&
                        c.at("counts")[0].is_number_integer() && c.at("counts")[1].is_number_integer(),
@@ -782,7 +796,8 @@ uint64_t computeSessionStateFingerprint(const Spec& spec, const Values& controls
                                         const std::map<string, string>& scribbleNames,
                                         AuditionTarget audition, const Session& session,
                                         const SourceRegistry& registry, const PatchBay& bay,
-                                        const WorkspaceLayout& layout, int liveCount) {
+                                        const WorkspaceLayout& layout, int liveCount,
+                                        const string& sessionBoardName, const string& boardId) {
     uint64_t h = 14695981039346656037ull;
     auto mix = [&](uint64_t v) {
         h ^= v;
@@ -808,6 +823,8 @@ uint64_t computeSessionStateFingerprint(const Spec& spec, const Values& controls
             mix(ch);
     };
 
+    mixStr(boardId);
+    mixStr(sessionBoardName);
     mix(uint64_t(spec.inputs));
     mix(uint64_t(spec.counts[0]));
     mix(uint64_t(spec.counts[1]));

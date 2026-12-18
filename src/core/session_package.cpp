@@ -325,7 +325,12 @@ fs::path importSessionArchive(const fs::path& archive) {
         file.finish();
     }
     const auto file = folder.path / utf8ToPath(files.session);
-    writeSessionFile(file, doc);
+    // Preserve the validated document's original version until the normal
+    // session loader has displayed any migration notice and the user saves.
+    Output session(file, json.size());
+    require(Output::write(&session, 0, json.data(), json.size()) == json.size(),
+            "Could not extract session document");
+    session.finish();
     folder.keep = true;
     return file;
 }
