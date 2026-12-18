@@ -132,6 +132,7 @@ struct PatchSnapshot {
 
 struct StripIndices {
     bool stereo = false;
+    int cut = -1, comp = -1, low = -1, mid = -1, freq = -1, high = -1;
     int gain = -1;
     int pad = -1;
     int mic = -1;
@@ -164,6 +165,7 @@ struct SubIndices {
 };
 
 struct FxReturnIndices {
+    int select = -1, value = -1;
     int fxLevel = -1;
     int fxMute = -1;
     int fxAfl = -1;
@@ -176,6 +178,8 @@ struct FxReturnIndices {
 };
 
 struct MasterIndices {
+    int bypass = -1, route = -1;
+    std::vector<int> graphic;
     int mainLevel = -1;
     int mainMute = -1;
     int mainAfl = -1;
@@ -325,6 +329,9 @@ struct ConsoleGraph {
     std::array<float, subBlockSize> phonesR{};
 
     int findParam(const std::string& id) const;
+    float target(int index, float fallback = 0.f) const noexcept {
+        return index < 0 ? fallback : paramTargets[static_cast<size_t>(index)];
+    }
     void applyParam(uint32_t index, float value, double activeSampleRate) noexcept;
     void refreshListenPriorities(double activeSampleRate) noexcept;
 };

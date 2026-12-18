@@ -223,6 +223,12 @@ std::shared_ptr<ConsoleGraph> compileGraph(const Spec& spec, const Layout& layou
         const uint16_t owner = static_cast<uint16_t>(i);
 
         si.stereo = strip.stereo;
+        si.cut = g->findParam(id + ".cut");
+        si.comp = g->findParam(id + ".comp");
+        si.low = g->findParam(id + ".low");
+        si.mid = g->findParam(id + ".mid");
+        si.freq = g->findParam(id + ".freq");
+        si.high = g->findParam(id + ".hi");
         si.gain = g->findParam(id + ".gain");
         si.pad = g->findParam(id + ".pad");
         si.mic = g->findParam(id + ".mic");
@@ -318,6 +324,8 @@ std::shared_ptr<ConsoleGraph> compileGraph(const Spec& spec, const Layout& layou
         auto& fxr = g->fxReturn;
         auto& st = g->fxReturnState;
         fxr.fxLevel = g->findParam("fx.level");
+        fxr.select = g->findParam("fx.select");
+        fxr.value = g->findParam("fx.value");
         fxr.fxMute = g->findParam("fx.mute");
         fxr.fxAfl = g->findParam("fx.afl");
         fxr.retLevel = g->findParam("return.level");
@@ -351,6 +359,10 @@ std::shared_ptr<ConsoleGraph> compileGraph(const Spec& spec, const Layout& layou
         auto& m = g->master;
         auto& st = g->masterState;
         m.mainLevel = g->findParam("main.level");
+        m.bypass = g->findParam("bypass");
+        m.route = g->findParam("geq.main");
+        for (size_t band = 0; band < spec.bands.size(); ++band)
+            m.graphic.push_back(g->findParam("geq" + std::to_string(band)));
         m.mainMute = g->findParam("main.mute");
         m.mainAfl = g->findParam("main.afl");
         m.room = g->findParam("room");

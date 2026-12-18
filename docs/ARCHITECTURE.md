@@ -10,6 +10,8 @@ Each clip keeps signed peak bins for one independent trace per source channel. T
 
 ## Audio thread and resampling
 
+The compiled graph owns independent filter history for each signal leg and preallocates the effects delay lines. Controls address the compiled indices. The callback interpolates filter changes, applies compression before channel EQ and publishes gain reduction and listen selections with the meter snapshot. The interface reads that snapshot without inspecting audio buffers. The dry FX output and the wet stereo return are independent. The silent demo remains illustrative.
+
 The callback processes at most one queue capacity of each command type per block. It skips nonfinite clip contributions and checks the ordered strip IDs on a patch against the active graph. During a layout transition, mismatched inputs stay silent until the matching patch arrives. Retired snapshots are reclaimed on the control thread.
 
 Each distinct source shares one conversion at the active rate across all clips. The conversion cache has a 2 GiB aggregate PCM budget, separate from the source decode budget. Changing sample rate drops old cache entries. Live snapshots retain their readers until safe reclamation, so this is not a process memory limit. An edit made during conversion is picked up after the current worker finishes. Failed conversions stay silent and report an error.
@@ -30,7 +32,7 @@ The control thread polls loss before handling a reset. The shared transport paus
 
 ## Portable sessions
 
-The UI captures a version 1 `.clsession` snapshot. A background job resolves its source files, maps each distinct stem to one portable name under `Audio/`, and writes a separate folder or ZIP. Both outputs use relative paths only. No samples, filesystem operations or compression enter the audio callback. Collect and export leave the open document and its saved fingerprint alone.
+The UI captures a version 2 `.clsession` snapshot including the console name. Version 1 opens with the numbered default and activates its stored processing settings. A background job resolves source files, maps each distinct stem to one portable name under `Audio/`, and writes a separate folder or ZIP. Both outputs use relative paths only. No samples, filesystem operations or compression enter the audio callback. Collect and export leave the open document and its saved fingerprint alone.
 
 Archive import uses miniz to read one root session and its referenced stems into a fresh sibling folder. Only regular files with portable paths are accepted. A failed job removes its own incomplete output. A successful import goes through the normal session loader, decoder and Recent Sessions list. The ZIP remains an independent handoff copy.
 

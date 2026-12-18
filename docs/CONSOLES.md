@@ -14,6 +14,10 @@ All three must load as a compatible set. Use UTF-8 and forward slashes. Test cha
 
 ## Generating a desk
 
+The audio path follows trim, switchable 100 Hz high-pass, optional compressor, EQ and polarity before the PFL and PRE taps. Channel shelves center at 80 Hz and 12 kHz. The mid bell narrows as absolute gain increases. It uses the five sweep anchors or a fixed 2.5 kHz center. Stereo channels share control values and maintain independent histories. Each graphic band holds its width across gain changes. The selected master pair receives graphic EQ before its level and AFL taps.
+
+The post-fader FX bus feeds a dry output and the processor in parallel. Only the processed stereo signal enters the return. Return sends to mono buses sum the legs at half gain each. The return cannot feed its own FX send.
+
 - `inputs` selects a preset keyed by the input count as a string. Each value is `[mono, stereoPairs]`. Require `mono + 2 × stereoPairs = inputs`. The physical strip count is `mono + stereoPairs`. Number mono inputs first and continue with consecutive pairs.
 - The factory presets are 12 → [6,3], 16 → [8,4], 22 → [16,3], 24 → [12,6] and 32 → [20,6]. The default has 19 physical input strips. Inputs 13–16 remain standard mono. Treat all three pairs identically through 21/22.
 - `templates.mono_mic_line` uses sweep EQ, compression and insert. `templates.stereo_line` uses fixed-mid EQ without compressor or insert. Each pair switches between mono MIC with PAN and stereo LINE with BAL. Preserve empty processing space so the lower rows align.
