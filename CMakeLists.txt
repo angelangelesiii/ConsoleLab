@@ -80,6 +80,12 @@ if(BUILD_TESTING)
   target_link_libraries(check_audio_engine PRIVATE console_audio)
   strict(check_audio_engine)
   add_test(NAME audio_engine COMMAND check_audio_engine "${CMAKE_CURRENT_SOURCE_DIR}/studio")
+  if(NOT WIN32)
+    # Headless POSIX tests exercise the engine through NullAudioBackend without
+    # querying host audio services that may not exist on CI runners.
+    set_tests_properties(audio_engine PROPERTIES
+      ENVIRONMENT "CONSOLELAB_SKIP_NATIVE_DEVICE_PROBE=1")
+  endif()
 endif()
 if(CONSOLE_UI)
   find_package(Git REQUIRED)

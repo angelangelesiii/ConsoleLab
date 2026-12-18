@@ -135,6 +135,18 @@ cmake --build build-core --config Release
 ctest --test-dir build-core -C Release --output-on-failure
 ```
 
+On macOS and Linux, CTest skips the native audio-device enumeration probe so the suite can run without an audio service or hardware. The DSP, decoder and audio-engine tests still run through `NullAudioBackend`.
+
+### Cross-platform build gate
+
+For every code, CMake, or build-system change, run the [GitHub Actions CI workflow](../.github/workflows/ci.yml) and confirm the Windows, macOS, and Linux jobs all pass before handoff or merge. Each job builds the Release GUI (`CONSOLE_UI=ON`) and runs headless CTest, so a Windows-only local build is not evidence that a change works on macOS or Linux. The workflow uploads each executable as an artifact.
+
+When asked to “check Linux and macOS compatibility,” use this hosted workflow on the current branch or PR and wait for all three matrix jobs to complete. A queued run, static review, or Windows-only build does not count as that check.
+
+If a platform's GUI build is genuinely blocked by a dependency, keep that platform in the matrix and use an explicit `CONSOLE_UI=OFF` headless build and CTest fallback. Comment on the exact dependency limitation in the workflow and report the platform as headless-only. Do not remove the platform check or describe it as a full GUI build.
+
+The current Ubuntu GUI build may print `-Wmaybe-uninitialized` diagnostics from the pinned upstream glslang sources under `build/_deps/glslang-src`. ConsoleLab targets use `-Wall -Wextra -Wpedantic`; keep project-source warnings fixed and do not suppress dependency warnings globally. Recheck this note if the dependency revision or diagnostics change.
+
 From a built Windows worktree, run these checks with the shipping definitions and a GPU available.
 
 ```powershell
