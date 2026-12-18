@@ -1,6 +1,6 @@
 # ConsoleLab Roadmap
 
-Updated 2026-12-18 · **Milestone 1 complete.** The AM2442 now supports editable sessions, portable project folders and ZIP classroom handoff. Next is **Milestone 2**, audio engine and UI hardening.
+Updated 2026-12-18 · **Milestone 2 implemented.** Next is **Milestone 3**, built-in AM2442 processing. Hosted compatibility testing and hardware checks are deferred until installer readiness.
 
 See [HANDOFF.md](../HANDOFF.md) for current build and verification numbers, [STUDIO.md](STUDIO.md) for the current feature set, [ARCHITECTURE.md](ARCHITECTURE.md) for system boundaries, and [AGENTS.md](../AGENTS.md) for engineering, real-time audio, and clean-room rules. The [original phase plan](history/ROADMAP.md) is archived for historical context only.
 
@@ -24,7 +24,7 @@ Audit, profile, test, and harden the existing foundation before layering heavier
 - **Real-time audio hardening:** Audit every lock-free handoff, sample-rate switch, ASIO/WASAPI driver switch, device disconnect/recovery, resampler memory budget, buffer-size transition, and click-free de-zippering path under stress/soak tests.
 - **DSP & UI performance profiling:** Profile and optimize hot loops across both the real-time audio callback and GPU rendering — bringing the 32-strip stress layout up toward smooth 60 FPS during active metering, dragging, and 1080p screen sharing on everyday student laptops with integrated GPUs.
 - **UX & interaction polish:** Review keyboard navigation, hit targets, visual feedback, error diagnostics, and waveform/transport responsiveness across light/dark themes and minimum window sizes.
-- **Cross-platform validation:** Verify clean builds and core/DSP tests across Windows, macOS, and Linux, and prepare real-hardware testing checklists for CoreAudio and ALSA/PipeWire.
+- **Installer readiness (deferred)** — Run the manual Windows, macOS and Linux workflow and the [hardware checklist](STUDIO.md#hardware-checklist-for-installer-readiness) when preparing an installer.
 
 ---
 

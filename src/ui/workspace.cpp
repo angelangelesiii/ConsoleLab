@@ -1427,12 +1427,16 @@ void Tracks::draw(Canvas& c) {
                 continue;
             Rect area{a, y + 4, b - a, laneHeight - 8};
             panel.add(area, A::Move, i, j);
-            Rect leftHandle{a, area.y, 7.f, area.h};
-            Rect rightHandle{b - 7.f, area.y, 7.f, area.h};
-            if (b - a >= 18.f) {
+            // A viewport edge is not a trim handle. Reserve the middle of short clips for moving.
+            const float handleWidth = std::min(11.f, area.w * .32f);
+            Rect leftHandle{a, area.y, handleWidth, area.h};
+            Rect rightHandle{b - handleWidth, area.y, handleWidth, area.h};
+            const bool canTrimLeft = area.w >= 18.f && clip.start >= offset;
+            const bool canTrimRight = area.w >= 18.f && clip.start + clip.length <= offset + span;
+            if (canTrimLeft)
                 panel.add(leftHandle, A::TrimLeft, i, j);
+            if (canTrimRight)
                 panel.add(rightHandle, A::TrimRight, i, j);
-            }
             const bool dimmedSource = isMovingElsewhere && active.clip == j;
             unsigned edge = (quiet || dimmedSource) ? t.soft : shell.dark ? light[col] : deep[col];
             unsigned ink = (quiet || dimmedSource) ? t.soft : shell.dark ? 0xfff4f8fc : darkInk[col];
@@ -1507,10 +1511,10 @@ void Tracks::draw(Canvas& c) {
                 }
             }
             if (b - a >= 18.f) {
-                if (d.hover(leftHandle) ||
+                if ((canTrimLeft && d.hover(leftHandle)) ||
                     (active.action == A::TrimLeft && active.index == i && active.clip == j))
                     d.fill({a + 1, area.y + 2, 4.f, area.h - 4}, 0xb076d8ff, 1);
-                if (d.hover(rightHandle) ||
+                if ((canTrimRight && d.hover(rightHandle)) ||
                     (active.action == A::TrimRight && active.index == i && active.clip == j))
                     d.fill({b - 5, area.y + 2, 4.f, area.h - 4}, 0xb076d8ff, 1);
             }
@@ -2531,9 +2535,9 @@ bool Tracks::mouseWheel(const Mouse& e) {
 bool Tracks::keyPress(const visage::KeyEvent& e) {
     if (editing >= 0)
         return editKey(e);
-    if (e.isRepeat())
-        return true;
     Key k = e.keyCode();
+    if (e.isRepeat() && k != Key::Up && k != Key::Down)
+        return true;
     if (k == Key::Escape) {
         if (sourceOverlay == SourceOverlay::Icons)
             sourceOverlay = SourceOverlay::Properties;
@@ -2548,7 +2552,25 @@ bool Tracks::keyPress(const visage::KeyEvent& e) {
     }
     if (sourceOverlay != SourceOverlay::None)
         return true;
-    if (k == Key::A && e.isMainModifier()) {
+    if ((k == Key::Up || k == Key::Down) && popup.action == A::None && active.action == A::None) {
+        const int count = int(shell.session.tracks.size());
+        if (count == 0)
+            return true;
+        const int step = k == Key::Down ? 1 : -1;
+        selected = selected < 0 ? (step > 0 ? 0 : count - 1)
+                                : std::clamp(selected + step, 0, count - 1);
+        if (!e.isShiftDown() || selectionAnchor < 0 || selectionAnchor >= count)
+            selectionAnchor = selected;
+        selectedClipTrack = selectedClipIdx = -1;
+        selectedTracks.clear();
+        for (int row = std::min(selected, selectionAnchor); row <= std::max(selected, selectionAnchor); ++row)
+            selectedTracks.insert(row);
+        const float top = selected * laneHeight;
+        scroll = std::clamp(scroll, std::max(0.f, top + std::min(viewHeight, laneHeight) - viewHeight), top);
+    } else if ((k == Key::Return || k == Key::KPEnter) && popup.action == A::None &&
+               active.action == A::None && selectedTracks.size() == 1 && selectedClipTrack < 0) {
+        rename(selected);
+    } else if (k == Key::A && e.isMainModifier()) {
         selectedTracks.clear();
         selectedClipTrack = selectedClipIdx = -1;
         for (int idx = 0; idx < int(shell.session.tracks.size()); ++idx)

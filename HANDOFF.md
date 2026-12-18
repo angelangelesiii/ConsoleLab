@@ -1,6 +1,8 @@
 # ConsoleLab handoff
 
-Updated 2026-12-18 · Milestone 1 complete · Next up is Milestone 2, audio and UI hardening.
+Updated 2026-12-18 · Milestone 2 implemented · Next up is Milestone 3, built-in AM2442 DSP.
+
+Work directly on `main`. During development, keep compatibility checks manual. A disconnected output pauses the desk and Tracks at their shared playhead. Press Play to choose a device in Audio Settings, then press Play again to resume. See [device recovery](docs/STUDIO.md#if-the-audio-interface-disconnects) and [audio thread boundaries](docs/ARCHITECTURE.md#audio-thread-and-resampling).
 
 [Portable sessions](docs/STUDIO.md#portable-sessions-and-file-associations) are in the [File menu](docs/reference/file-menu.png). Collect Audio saves a separate folder. Export produces a single ZIP and Import opens a new editable copy beside it. These operations preserve the original media. The title bar, app and `.clsession` icons use the orange rails from the desk. Windows and Linux registration helpers are opt-in. The macOS build now produces `ConsoleLab.app`.
 
@@ -64,19 +66,17 @@ Get-Content build/perf/checks.txt
 | OS platform shims (Windows ASIO, COM STA, native file picker) | `src/platform/platform.hpp`, `src/platform/windows/asio_backend_win.cpp`, `src/platform/windows/platform_win.cpp`, `src/platform/posix/platform_posix.cpp` |
 | Workspace, auditioning, Audio Settings modal & cables | `src/ui/desk.cpp`, `src/ui/stage.cpp`, `src/ui/patch.cpp`, `src/ui/paint.cpp` |
 | Unified transport meter/popover & Studio One Tracks drop | `src/ui/workspace.cpp`, `tools/dragdrop.patch` |
-| Headless & DSP tests | `tests/desk.cpp`, `tests/audio_engine.cpp`, `tests/artwork.cmake` |
+| Headless & DSP tests | `tests/desk.cpp`, `tests/audio_engine.cpp`, `tests/audio_stress.cpp`, `tests/session_package.cpp`, `tests/artwork.cmake` |
 
 ## Last verification and open work
 
-- **Milestone 1 is local only.** The project owner deferred cross-platform compatibility testing until the project is ready to build an installer. There is no milestone-based trigger. The results below are local Windows results. All three hosted jobs remain unverified for this revision.
-- **Windows x64 MSVC 2022 (`/W4`, 0 warnings):**
-  - Both Release builds (`CONSOLE_UI=OFF` and `ON`) passed **4/4 CTests**. The new `session_package` test covers move and reimport, media identity, Unicode, edit preservation, missing stems, invalid references and corrupt ZIPs.
-  - **206/206 workspace checks** passed, including Collect Audio, offline rejection, ZIP export, import cancellation and automatic reopening with decoded WAV audio after removing the original. The workspace reached 75.1 FPS with 11 cables and Tracks reached 208 FPS.
-  - **39/39 native verification checks** passed. The 22-input desk reached 72.9 FPS metering and 69.9 FPS dragging. The 32-mono case reached 60.4 FPS metering and 54.8 FPS dragging, below the M2 target during drags. All 31 hardware views, the 4K desk and both 4K workspace themes were captured.
-  - Windows per-user registration was checked against the built executable. Native Finder and Linux desktop launches still need hands-on testing.
+- **Windows x64, MSVC 2022, Release.** The GUI and headless builds passed all five CTests with the native device probe disabled. The audio engine and stress suites each passed 20 consecutive runs. Each stress run measured 4,096 callbacks at 44.1, 48, 88.2 and 96 kHz plus concurrent snapshot changes. Timing is diagnostic. Small blocks can still exceed a deadline under load.
+- **215 workspace checks and 39 native desk checks passed.** Coverage includes device loss, manual reselection, the offline playhead, track selection, keyboard renaming, clip edges, portable sessions and visual reload. Tracks reached 230.7 FPS and the workspace with 11 cables reached 106.1 FPS.
+- **Windowless 1080p benchmark.** The standard 22-input case reached 86.5 FPS metering and 85.0 FPS dragging. The 32-mono case reached 73.3 and 64.4 FPS, respectively. The first optimized run reached 76.6 and 61.8 FPS. The final drag run had a 19.8 ms 95th-percentile CPU submission time, so the average does not guarantee every frame meets 16.7 ms.
+- **Visual review.** Captured all 31 hardware views, the 4K desk and both 4K workspace themes. The full desk and preamp close-up matched the previous Milestone 1 captures exactly. Other views had minor rendering differences. The approved reference files are unchanged.
+- **Deferred until installer readiness.** All three hosted jobs, physical disconnects and driver switches, integrated graphics during live screen sharing, and Finder and Linux desktop launches remain unverified. Use the [hardware checklist](docs/STUDIO.md#hardware-checklist-for-installer-readiness).
 - **At installer readiness**, run the [CI workflow](.github/workflows/ci.yml) on the current branch or PR and wait for the Windows, macOS and Linux jobs to finish. Each job builds the Release GUI and runs the headless CTests. See [Studio verification](docs/STUDIO.md#cross-platform-build-gate) for the procedure.
 - **Open / Future work (see [docs/ROADMAP.md](docs/ROADMAP.md) for the full 7-milestone roadmap):**
-  - **M2:** Audio engine & UI/GPU optimization and hardening (`>=60 FPS` on 32-strip stress case, soak tests, cross-platform validation).
   - **M3:** Built-in AM2442 DSP (100 Hz HPF, 3-band EQ, 7-band GEQ, 1-knob compressor w/ GR LED, all 16 Kessler-Vogt FX algorithms).
   - **M4:** Reusable multi-console architecture (`2+` additional mixer families, `3+` active mixers in workspace).
   - **M5:** Outboard 19" racks & stage boxes (Kessler-Vogt rack FX, AAFx DD22, AAFx EQ312, Cranial A-DI 500, Cranial P-DI 500, Everest 16-102, Everest 102).

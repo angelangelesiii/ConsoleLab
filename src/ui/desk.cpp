@@ -88,6 +88,7 @@ struct Desk : visage::ApplicationWindow {
     AudioDropdown audioDropdown = AudioDropdown::None;
     int audioOutScroll = 0, audioInScroll = 0;
     int audioDropdownScroll = 0, audioDropdownTotal = 0;
+    int deviceFocus = -1;
     Rect audioOutListRect{}, audioInListRect{}, audioDropdownRect{};
     uint64_t lastAudioSyncFingerprint = 0;
     uint64_t lastLoadedBytesRev = UINT64_MAX;
@@ -232,7 +233,8 @@ struct Desk : visage::ApplicationWindow {
             press(visage::KeyCode::F2);
             break;
         case A::AudioSettings:
-            openAudioSettings();
+            if (!unsavedModal && !missingMediaModal && !setup && !confirm)
+                openAudioSettings();
             break;
         case A::Reset:
             press(visage::KeyCode::R);
@@ -578,6 +580,7 @@ struct Desk : visage::ApplicationWindow {
                          });
     }
     void refreshAudioDeviceList() {
+        deviceFocus = -1;
         cachedAudioStatus = audioEngine.status();
         cachedAudioDevices = audioEngine.outputDevices();
         const bool isAsio = audioSettings.driver == "ASIO";
@@ -1325,7 +1328,10 @@ struct Desk : visage::ApplicationWindow {
             }
             if (audioStarted) {
                 auto tel = audioEngine.pollTelemetry();
-                cachedAudioStatus = audioEngine.status();
+                auto status = audioEngine.status();
+                if (!status.error.empty() && status.error != cachedAudioStatus.error)
+                    flash(status.error, 6);
+                cachedAudioStatus = std::move(status);
                 const auto& st = cachedAudioStatus;
                 audioRunning = st.running;
                 shell.audioSampleRate = st.sampleRate > 0 ? st.sampleRate : 48000u;
@@ -1829,6 +1835,7 @@ struct Desk : visage::ApplicationWindow {
         if (showAudioSettings) {
             if (audioDropdown != AudioDropdown::None) {
                 if (audioDropdownRect.contains(e.position.x, e.position.y)) {
+                    deviceFocus = -1;
                     int maxScroll = std::max(0, audioDropdownTotal - 6);
                     audioDropdownScroll = std::clamp(audioDropdownScroll + delta, 0, maxScroll);
                 }
@@ -1914,6 +1921,31 @@ struct Desk : visage::ApplicationWindow {
                     audioDropdown = AudioDropdown::None;
                 else
                     closeAudioSettings();
+            } else if (k == Key::Up || k == Key::Down || k == Key::Return || k == Key::KPEnter) {
+                const bool enter = k == Key::Return || k == Key::KPEnter;
+                if (audioDropdown == AudioDropdown::None) {
+                    if (enter && !shell.outputOffline) {
+                        closeAudioSettings();
+                        return true;
+                    }
+                    choose("audio:open:device");
+                }
+                if (audioDropdown == AudioDropdown::Device) {
+                    const int first = audioSettings.driver == "ASIO" ? 0 : 1;
+                    const int count = int(cachedAudioDevices.size()) + first;
+                    if (enter && deviceFocus >= 0 && deviceFocus < count) {
+                        const string id = deviceFocus < first
+                                              ? "" : cachedAudioDevices[size_t(deviceFocus - first)].id;
+                        choose("audio:dev:" + id);
+                    } else if (count > 0) {
+                        deviceFocus = deviceFocus < 0
+                                          ? (k == Key::Up ? count - 1 : 0)
+                                          : std::clamp(deviceFocus + (k == Key::Up ? -1 : 1), 0, count - 1);
+                        audioDropdownScroll = std::clamp(audioDropdownScroll,
+                                                         std::max(0, deviceFocus - 5), deviceFocus);
+                    }
+                }
+                redraw();
             }
             return true;
         }
@@ -2737,9 +2769,10 @@ struct Desk : visage::ApplicationWindow {
                     Rect row{pop.x + 3.f, pop.y + 3.f + float(idx) * itemH, rowW, itemH};
                     const bool enabled = !actionId.empty();
                     const bool sel = enabled && (actionId == selectedId);
-                    const bool hov = enabled && row.contains(stage.mouse.x, stage.mouse.y);
+                    const bool focused = audioDropdown == AudioDropdown::Device && deviceFocus == itemIdx;
+                    const bool hov = enabled && (focused || row.contains(stage.mouse.x, stage.mouse.y));
                     if (sel || hov) {
-                        c.setColor(sel ? 0xff1d4460 : 0xff2b3038);
+                        c.setColor(focused ? 0xff205675 : sel ? 0xff1d4460 : 0xff2b3038);
                         c.roundedRectangle(row.x, row.y, row.w, row.h, 3.f);
                     }
                     paint.label(c, labelText, row.x + 10.f + (row.w - 16.f) * .5f,
@@ -3130,6 +3163,26 @@ struct Desk : visage::ApplicationWindow {
         check(!s.playing && s.cursor == 42.385, "Stop from Tracks");
         shot(tracks, "dark-tracks");
         shot(*this, "dark-desk");
+        {
+            const auto& zones = tracks.panel.zones;
+            auto trim = std::find_if(zones.begin(), zones.end(), [](const auto& z) {
+                return z.action == A::TrimLeft && z.index == 0;
+            });
+            check(trim != zones.end() && trim->box.w >= 10.f &&
+                      tracks.panel.find({trim->box.x + 9, trim->box.y + 15}).action == A::TrimLeft,
+                  "Wide clip edge has an accessible trim target");
+            tracks.keyPress(visage::KeyEvent(Key::Down, 0, true));
+            tracks.keyPress(visage::KeyEvent(Key::Down, visage::kModifierShift, true));
+            check(tracks.selectedTracks == std::set<int>{0, 1} && s.cursor == 42.385,
+                  "Keyboard range selection preserves the transport");
+            tracks.keyPress(visage::KeyEvent(Key::Up, 0, true));
+            tracks.keyPress(visage::KeyEvent(Key::Return, 0, true));
+            check(tracks.editing == 0 && tracks.selectedTracks.size() == 1,
+                  "Enter renames the keyboard-selected track");
+            tracks.keyPress(visage::KeyEvent(Key::Escape, 0, true));
+            tracks.selectedTracks.clear();
+            tracks.selected = tracks.selectionAnchor = -1;
+        }
         click(shell.panel, A::Play);
         check(s.playing, "Play from desk");
         shell.dark = false;
@@ -3170,6 +3223,9 @@ struct Desk : visage::ApplicationWindow {
         tracks.mouseWheel(wheel);
         check(tracks.offset < oldOffset, "Scroll timeline");
         shot(tracks, "zoom");
+        check(std::none_of(tracks.panel.zones.begin(), tracks.panel.zones.end(), [](const auto& z) {
+                  return z.action == A::TrimLeft && z.index == 0;
+              }) || tracks.offset == 0., "Viewport edge cannot trim a hidden clip start");
         click(tracks.panel, A::Fit);
         check(tracks.zoom == 1 && tracks.scroll == 0 && tracks.heightScale == 0, "Fit resets both axes");
         click(tracks.panel, A::Next);
@@ -4122,6 +4178,13 @@ struct Desk : visage::ApplicationWindow {
                               return b.second == "audio:testtone";
                           }), "Offline output cannot start a test tone");
                     shot(*this, "audio-offline");
+                    keyPress(visage::KeyEvent(Key::Down, 0, true));
+                    repaint(*this);
+                    check(audioDropdown == AudioDropdown::Device && deviceFocus == 0 && !s.playing,
+                          "Keyboard opens output choices without starting playback");
+                    keyPress(visage::KeyEvent(Key::Escape, 0, true));
+                    check(showAudioSettings && shell.outputOffline && !s.playing,
+                          "Cancelling output selection stays offline");
                     closeAudioSettings();
                     ui::Shell demoShell;
                     demoShell.outputOffline = true;

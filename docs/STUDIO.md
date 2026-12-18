@@ -54,6 +54,8 @@ The orange mark identifies the app and `.clsession` documents. Ordinary ZIP file
 
 Playback pauses in both windows. Press Play to open **Audio Settings**, or open it from **Edit**. Choose a working device, even if you reconnected the same interface. You can explicitly choose **System Default** where available. Close the dialog and press Play when ready to resume. Changing the buffer, switching drivers or plugging the interface back in cannot start playback by itself.
 
+In Audio Settings, press **Up** or **Down** to open and navigate the device list. Press **Enter** to select the highlighted output. **Escape** dismisses the list without opening a device. A second Escape closes the dialog.
+
 ## Source Cloud
 
 There is one movable output per audio channel. Each colored playback tag carries a play triangle, track number and name. A stereo track creates separate L and R sources. A live tag has a white dot and a red background. New sessions start empty (0 playback tracks, 0 simulated live inputs); add live inputs in `F2` or load the Night Session example (`File → Load example`) for 5 demo tracks and 10 simulated live inputs. No audio input device is opened.
@@ -103,6 +105,7 @@ Press **F3** or **Tracks** to show or hide the separate arranger. Move it by its
 - Click the numbered ruler to seek. Drag vertically there or roll the wheel over it to zoom around the pointer. Over tracks, use the wheel to scroll, **Shift + wheel** to pan in time, **Ctrl + wheel** to resize lanes and **Ctrl + Shift + wheel** for horizontal zoom. On Mac use Command in place of Ctrl. **E / W** zoom in and out, **Shift + E / W** adjust lane height, **Alt + Z** shows the full duration and **Fit** resets both axes.
 - Drag an empty part of the lane above the ruler to make a loop. Drag an end to resize it or the center to slide it. **Shift + drag** inside a loop replaces it. Dragging inside a full-length loop also draws a new range. Double-click the center or press **L** to toggle playback looping. **Shift + L** zooms to the range. The loop turns blue when enabled. The shared display stacks IN over OUT beside the elapsed clock. At narrow widths TOTAL hides first.
 - Click the blue timebase, tempo and meter fields inside the Tracks display to open their menus. The same display shows playback state, loop state, track count and import status. Move clips within the arrangement where space permits. Select a header or clip to reveal Remove for the selected track.
+- Press **Up** or **Down** to select an adjacent track and scroll it into view. Hold **Shift** to extend the selection. With one track selected, **Enter** starts renaming and **Escape** cancels. A clip’s trim handles are available only at its actual edges, even when zoomed in.
 - **F1** shows shortcuts. Launch with `--preview` for both windows. Use `--workspace-shots build/workspace` for 1080p native workspace images and interaction checks. Use `--workspace-4k build/workspace` for 3840 × 2160 images of both themes and separate 1080p Tracks views. The hardware-only camera captures remain available for component review.
 
 ## Console definition
@@ -151,6 +154,8 @@ Use the [isolated draft and final export commands](GUI_PROTOTYPE_PIPELINE.md) fr
 
 The `desk` test covers model behavior and generated layout. The `session_package` test checks moved bundles, ZIP round trips without the source files, collisions, missing media and invalid archives. The `artwork` test checks the manifest, PNG headers and app icon resources. Run it independently with `cmake -P tests/artwork.cmake`. A native capture is still required to review decoded pixels and optical alignment.
 
+The `audio_engine` test uses simulated devices for loss, reselection and playback, and checks the shared conversion budget. The `audio_stress` test exercises snapshot changes, control smoothing, sample rates and different block sizes. It checks for invalid output and heap activity and reports callback timings. Use `ctest --test-dir build-core -R audio_stress -V` to see them.
+
 For headless tests with no GPU, window or audio device, use a C++20 toolchain and run
 
 ```sh
@@ -166,6 +171,15 @@ On macOS and Linux, CTest skips the native audio-device enumeration probe so the
 The [GitHub Actions CI workflow](../.github/workflows/ci.yml) runs manually. Pushes and pull requests leave it idle. When preparing an installer, open **Actions → CI → Run workflow**, select the revision to validate and confirm the Windows, macOS and Linux jobs all pass. Each job builds the Release GUI (`CONSOLE_UI=ON`), runs headless CTest and uploads the executable as an artifact. Until then, record local development results separately and leave hosted compatibility unverified.
 
 When asked to “check Linux and macOS compatibility,” use this hosted workflow on the current branch or PR and wait for all three matrix jobs to complete. A queued run, static review, or Windows-only build does not count as that check.
+
+#### Hardware checklist for installer readiness
+
+Repeat on Windows (WASAPI and ASIO), macOS (Core Audio), and Linux (ALSA and PipeWire). Record the build, OS, device, driver, buffer, sample rate and observed errors for each run.
+
+1. Start at a low monitoring level. Play a patched stem and loop a passage. Confirm the desk and Tracks agree on position. Change buffer size and sample rate, switch drivers where available and check for clicks, stalled playback, memory growth or a wrong output pair.
+2. Disconnect the playing endpoint. Confirm silence, a held cursor in both windows and an offline message. Reconnect without selecting it. Check that neither the interface nor the computer speakers start playing. Repeat during Test Audio.
+3. Try a missing endpoint, then explicitly select a working endpoint. Confirm the tone stays off and only Play resumes the stem. Repeat with System Default where available. Some ASIO drivers can conceal device loss while still delivering callbacks.
+4. On a laptop with integrated graphics, share a 1080p window during metering and fader moves on the 32-mono layout. Record live frame times and audio underruns separately from the windowless benchmark.
 
 If a platform's GUI build is genuinely blocked by a dependency, keep that platform in the matrix and use an explicit `CONSOLE_UI=OFF` headless build and CTest fallback. Comment on the exact dependency limitation in the workflow and report the platform as headless-only. Do not remove the platform check or describe it as a full GUI build.
 

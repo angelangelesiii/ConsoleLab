@@ -45,6 +45,8 @@ Peak Envelope::range(double from, double to) const {
     size_t b = size_t(std::ceil(std::clamp(to, 0., 1.) * count));
     if (a >= b || from >= to)
         return {0, 0, 0};
+    if (a + 1 == b)
+        return bins[a];
     Peak peak;
     double sumSq = 0.0;
     double weightSum = 0.0;
