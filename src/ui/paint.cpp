@@ -197,10 +197,10 @@ void Paint::drawAuditionOverlay(Canvas& c, float width, float height, const stri
 
     const bool compact = width < 1200.f || height < 620.f;
     const bool active = target.bus != AuditionBus::None;
+    const bool phones = target.bus == AuditionBus::Phones;
     const bool stereo = target.bus == AuditionBus::Main || target.bus == AuditionBus::Room ||
-                        target.bus == AuditionBus::Phones || target.bus == AuditionBus::SubA ||
-                        target.bus == AuditionBus::SubB;
-    const bool pair = stereo && target.legs == AuditionLegs::Stereo;
+                        phones || target.bus == AuditionBus::SubA || target.bus == AuditionBus::SubB;
+    const bool pair = stereo && !phones && target.legs == AuditionLegs::Stereo;
     const float right = width - (compact ? 10.f : 18.f);
     const float spacing = compact ? 31.f : 38.f;
     const float textRight = active ? right - spacing * (pair ? 2.f : 1.f) - 9.f : right;
@@ -257,7 +257,8 @@ void Paint::drawAuditionOverlay(Canvas& c, float width, float height, const stri
     const float scale = (xlr ? 1.34f : 2.08f) * (compact ? .81f : 1.f);
     const float jackY = top + line * 2;
     auto jack = [&](float x, const string& leg) {
-        text(leg, x, top + 6, spacing, 10, 0xffd4dce2, true);
+        const float legWidth = leg == "STEREO" ? spacing * 1.42f : spacing;
+        text(leg, x, top + 6, legWidth, 10, 0xffd4dce2, true);
         sprite(c, art, x, jackY + 1.5f, scale * 1.13f, 0, 0xab000000);
         sprite(c, art, x, jackY, scale);
     };
@@ -266,7 +267,7 @@ void Paint::drawAuditionOverlay(Canvas& c, float width, float height, const stri
         jack(right - spacing * .5f, "R");
     } else {
         const string leg = target.legs == AuditionLegs::RightOnly ? "R" : "L";
-        jack(right - spacing * .5f, stereo ? leg : "MONO");
+        jack(right - spacing * .5f, phones ? "STEREO" : stereo ? leg : "MONO");
     }
 }
 
@@ -304,7 +305,7 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
     auto alpha = [](unsigned rgb, float a) {
         return (rgb & 0xffffffu) | (unsigned(clamp(a) * 255 + .5f) << 24);
     };
-    const float pulse = time < 0 ? .85f : .5f + .5f * std::sin(float(time) * 3.8f);
+    const float pulse = time < 0 ? 1.f : .5f + .5f * std::sin(float(time) * 2.35f);
     const float z = cam.z, p = l.pitch;
     if (legendZoom != z) {
         legendText.clear();
@@ -643,6 +644,12 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
                 mark.setDimensions(std::max(1, int(std::round(w * z))),
                                    std::max(1, int(std::round(h * z))), 1.f);
                 c.svg(mark, (a - left) * z, (b - top) * z);
+            } else if (it.id == "fx.help") {
+                solids.set(0xff161719);
+                c.circle((a - left) * z, (b - top) * z, w * z);
+                solids.set(0xffc2c4c2);
+                c.circle((a + .45f - left) * z, (b + .45f - top) * z, (w - .9f) * z);
+                ink("?", x, y - .12f, w - 1, 7.8f, 0xff101113);
             } else if (it.id == "headphones") {
                 // A vector headband and padded earcups, independent of the font.
                 solids.set(t.labels);
@@ -656,6 +663,53 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
                 for (int ear : {-1, 1}) {
                     rect(x + ear * 3.9f - .43f, y - .1f, .86f, 2.95f, t.labels, .3f);
                     rect(x + ear * 2.65f - .88f, y + .05f, 1.76f, 3.85f, t.labels, .55f);
+                }
+            } else if (it.id == "eq.highShelf" || it.id == "eq.lowShelf" || it.id == "eq.midBell") {
+                const float x0 = a + .45f, x1 = a + w - .45f;
+                const float centerY = b + h * .53f;
+                const float lineWidth = std::max(.66f, .24f * z);
+                auto segment = [&](float x1mm, float y1mm, float x2mm, float y2mm) {
+                    c.segment((x1mm - left) * z, (y1mm - top) * z, (x2mm - left) * z,
+                              (y2mm - top) * z, lineWidth, true);
+                };
+                if (it.id == "eq.highShelf") {
+                    solids.set(0x88f4f1e9);
+                    segment(x0, centerY, x1, centerY);
+                    solids.set(t.labels);
+                    const float yHigh = b + h * .2f;
+                    segment(x0, centerY, a + w * .34f, centerY);
+                    segment(a + w * .34f, centerY, a + w * .47f, b + h * .42f);
+                    segment(a + w * .47f, b + h * .42f, a + w * .59f, yHigh);
+                    segment(a + w * .59f, yHigh, x1, yHigh);
+                } else if (it.id == "eq.lowShelf") {
+                    solids.set(0x88f4f1e9);
+                    segment(x0, centerY, x1, centerY);
+                    solids.set(t.labels);
+                    const float yHigh = b + h * .2f;
+                    segment(x0, yHigh, a + w * .4f, yHigh);
+                    segment(a + w * .4f, yHigh, a + w * .53f, b + h * .42f);
+                    segment(a + w * .53f, b + h * .42f, a + w * .65f, centerY);
+                    segment(a + w * .65f, centerY, x1, centerY);
+                } else {
+                    const float base = b + h * .87f;
+                    const float peak = b + h * .12f;
+                    solids.set(0x88f4f1e9);
+                    segment(x0, base, x1, base);
+                    // A broad bell sits beside a narrow bell to show the mid band's
+                    // proportional-Q response as its gain moves away from zero.
+                    solids.set(t.labels);
+                    segment(a + w * .05f, base, a + w * .13f, b + h * .69f);
+                    segment(a + w * .13f, b + h * .69f, a + w * .22f, b + h * .42f);
+                    segment(a + w * .22f, b + h * .42f, a + w * .29f, peak);
+                    segment(a + w * .29f, peak, a + w * .36f, b + h * .42f);
+                    segment(a + w * .36f, b + h * .42f, a + w * .44f, b + h * .69f);
+                    segment(a + w * .44f, b + h * .69f, a + w * .51f, base);
+                    segment(a + w * .49f, base, a + w * .59f, b + h * .71f);
+                    segment(a + w * .59f, b + h * .71f, a + w * .66f, b + h * .35f);
+                    segment(a + w * .66f, b + h * .35f, a + w * .71f, peak);
+                    segment(a + w * .71f, peak, a + w * .76f, b + h * .35f);
+                    segment(a + w * .76f, b + h * .35f, a + w * .83f, b + h * .71f);
+                    segment(a + w * .83f, b + h * .71f, a + w * .95f, base);
                 }
             } else {
                 // Side profiles of the cap seated in the bezel and standing above it.
@@ -677,7 +731,7 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
             image(it.skin, x, y, 1);
             if (workspace && socketMatchesAudition(it.id, audition)) {
                 const bool xlr = it.skin == "out";
-                halo(x, y, xlr ? 59.f : 43.f, alpha(0x19c6ff, .54f + .28f * pulse));
+                halo(x, y, xlr ? 59.f : 43.f, alpha(0x19c6ff, .012f + .96f * pulse));
                 auditionGlows.push_back({x, y, xlr});
             }
             break;
@@ -885,16 +939,33 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
                     }
                 }
             }
+            const auto mixColor = [](unsigned from, unsigned to, float amount) {
+                auto channel = [amount](unsigned a, unsigned b) {
+                    return unsigned(std::lerp(float(a), float(b), amount) + .5f);
+                };
+                return 0xff000000u | (channel((from >> 16) & 0xff, (to >> 16) & 0xff) << 16) |
+                       (channel((from >> 8) & 0xff, (to >> 8) & 0xff) << 8) |
+                       channel(from & 0xff, to & 0xff);
+            };
             for (int i : {0, 1}) {
                 bool active = i ? !s.listening && s.afl : s.listening;
                 float center = x + (i ? 1 : -1) * w * .232f;
                 float glow = stepGlow(listenGlow[size_t(i)], active ? 1.f : 0.f);
-                rect(center - w * .21f, b + h - 13, w * .42f, 8, 0xff07080a, .84f);
-                rect(center - w * .21f + .5f, b + h - 12.5f, w * .42f - 1, 7, 0xff27282a, .52f);
-                rect(center - w * .21f + .5f, b + h - 12.5f, w * .42f - 1, 7, alpha(0xffb44a, glow),
-                     .52f);
+                const float statusW = w * .42f, statusX = center - statusW * .5f;
+                const float statusY = b + h - 13.f;
+                if (glow > .001f)
+                    halo(center, statusY + 4.f, statusW * 1.12f, alpha(0xffa344, .2f * glow));
+                rect(statusX, statusY, statusW, 8, 0xff07080a, .84f);
+                rect(statusX + .5f, statusY + .5f, statusW - 1, 7, 0xff27282a, .52f);
+                rect(statusX + .5f, statusY + .5f, statusW - 1, 7,
+                     alpha(0xff9a3d16, .28f * glow), .52f);
+                const unsigned edge = mixColor(0xff505255, 0xffffa947, glow);
+                rect(statusX + .75f, statusY + .4f, statusW - 1.5f, .32f, edge, .16f);
+                rect(statusX + .75f, statusY + 7.25f, statusW - 1.5f, .32f, edge, .16f);
+                rect(statusX + .45f, statusY + 1.f, .32f, 6.f, edge, .16f);
+                rect(statusX + statusW - .77f, statusY + 1.f, .32f, 6.f, edge, .16f);
                 ink(i ? "AFL ACTIVE" : "PFL ACTIVE", center, b + h - 9, w * .405f, 3.7f,
-                    glow > .48f ? 0xff221709 : 0xff999a99);
+                    mixColor(0xff999a99, 0xffffc56e, glow));
             }
             break;
         }
@@ -910,10 +981,10 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
         const float cx = (g.x - left) * z, cy = (g.y - top) * z;
         const float outerD = (g.xlr ? 25.6f : 16.8f) * z;
         const float innerD = (g.xlr ? 21.2f : 12.6f) * z;
-        solids.set(alpha(0x38cbff, .36f + .25f * pulse));
+        solids.set(alpha(0x38cbff, .012f + .78f * pulse));
         c.ring(cx - outerD * .5f, cy - outerD * .5f, outerD,
                std::max(2.8f, (g.xlr ? 3.9f : 3.4f) * z));
-        solids.set(alpha(0xc4f5ff, .72f + .23f * pulse));
+        solids.set(alpha(0xc4f5ff, .018f + .98f * pulse));
         c.ring(cx - innerD * .5f, cy - innerD * .5f, innerD,
                std::max(1.3f, (g.xlr ? 1.1f : 1.f) * z));
     }

@@ -178,12 +178,14 @@ std::shared_ptr<ConsoleGraph> compileGraph(const Spec& spec, const Layout& layou
         if (!item.active() || item.id == "meter.hold") {
             continue;
         }
+        // The momentary switch never reaches audio. Its independent timing control does.
+        const bool tap = item.id == "fx.tap";
+        const string id = tap ? "fx.time" : item.id;
         const uint32_t idx = static_cast<uint32_t>(g->paramIds.size());
-        g->idToIndex.emplace(item.id, idx);
-        g->paramIds.push_back(item.id);
-
-        const auto it = initial.find(item.id);
-        const float rawVal = (it != initial.end()) ? it->second : item.initial;
+        g->idToIndex.emplace(id, idx);
+        g->paramIds.push_back(id);
+        const auto it = initial.find(id);
+        const float rawVal = (it != initial.end()) ? it->second : (tap ? .375f : item.initial);
         const float val = std::isfinite(rawVal) ? std::clamp(rawVal, 0.0f, 1.0f) : 0.0f;
         g->initialValues.push_back(val);
     }
@@ -328,6 +330,7 @@ std::shared_ptr<ConsoleGraph> compileGraph(const Spec& spec, const Layout& layou
         fxr.fxLevel = g->findParam("fx.level");
         fxr.select = g->findParam("fx.select");
         fxr.value = g->findParam("fx.value");
+        fxr.time = g->findParam("fx.time");
         fxr.fxMute = g->findParam("fx.mute");
         fxr.fxAfl = g->findParam("fx.afl");
         fxr.retLevel = g->findParam("return.level");

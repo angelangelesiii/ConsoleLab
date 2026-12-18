@@ -1031,11 +1031,14 @@ void ConsoleEngine::processSubBlock(ConsoleGraph& g, const AudioSessionSnapshot*
                              (g.target(fxr.retLevel) > 0 || !paramSettled(g, fxr.retLevel));
         const int program = g.spec.program(g.target(fxr.select));
         const auto& effect = g.spec.effects[static_cast<size_t>(program)];
-        const float value = std::lerp(effect.low, effect.high, g.target(fxr.value, .5f));
-        if (program != st.program || value != st.parameter) {
+        const float knob = std::lerp(effect.low, effect.high, g.target(fxr.value, .5f));
+        const float value = effect.acceptsTap() ? effect.delayMs(g.target(fxr.time, .375f)) : knob;
+        const float repeats = effect.acceptsTap() ? knob * .01f : 0.f;
+        if (program != st.program || value != st.parameter || repeats != st.repeats) {
             st.program = program;
             st.parameter = value;
-            st.processor.setProgram(program, value);
+            st.repeats = repeats;
+            st.processor.setProgram(program, value, repeats);
         }
         if (!enabled && st.tailFrames) {
             st.processor.clear();

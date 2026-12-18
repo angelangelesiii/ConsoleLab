@@ -19,6 +19,16 @@ using Counts = std::array<int, 2>;
 struct Program {
     string name, parameter, unit;
     float low, high;
+    float tapMinMs = 0, tapMaxMs = 0;
+    bool acceptsTap() const { return tapMaxMs > 0; }
+    float delayMs(float seconds) const {
+        float ms = seconds * 1000.f;
+        if (!acceptsTap())
+            return 0;
+        while (ms > tapMaxMs && ms * .5f >= tapMinMs)
+            ms *= .5f;
+        return std::clamp(ms, tapMinMs, tapMaxMs);
+    }
 };
 struct Spec {
     int inputs{}, aux{}, minAux{}, maxAux{};
@@ -87,6 +97,7 @@ struct Strip {
 struct Layout {
     float w{}, h{}, master{}, bed{}, pitch{}, firstSend{};
     Rect tape, processor, directory, monitor;
+    Rect fxHelp{};
     std::vector<float> columns;
     std::vector<Item> items;
     std::vector<Strip> strips;
@@ -140,7 +151,8 @@ class MeterHold {
 class TapTempo {
   public:
     void tap(double seconds);
-    float tappedValue(const Program& program, float previous) const;
+    float tappedTime(const Program& program, float previous) const;
+    float lamp(const Spec&, const Values&, double seconds) const;
     bool lit(double seconds) const;
 
   private:

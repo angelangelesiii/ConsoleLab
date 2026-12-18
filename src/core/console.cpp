@@ -81,6 +81,9 @@ void Spec::validate() const {
     for (auto& p : effects)
         require(!p.name.empty() && p.name.size() <= 18 && !p.parameter.empty() && p.low >= 0 &&
                     p.high > p.low && p.high <= 10000 &&
+                    ((p.tapMinMs == 0 && p.tapMaxMs == 0) ||
+                     (p.tapMinMs > 0 && p.tapMinMs < p.tapMaxMs && p.tapMaxMs <= 1000 &&
+                      p.unit == "%" && p.high <= 75)) &&
                     (p.unit == "s" || p.unit == "ms" || p.unit == "Hz" || p.unit == "%"),
                 "Invalid effect");
     for (auto name : {"mono_mic_line", "stereo_line"}) {
@@ -104,8 +107,15 @@ Kit readKit(const fs::path& root) {
     s.sends = c.at("sends").get<std::vector<string>>();
     for (auto& hz : c.at("midHz"))
         s.midHz.push_back(integer(hz));
-    for (auto& p : c.at("effects"))
-        s.effects.push_back({p.at(0), p.at(1), p.at(2), p.at(3), p.at(4)});
+    for (auto& p : c.at("effects")) {
+        require(p.size() == 5 || p.size() == 7, "Invalid effect fields");
+        Program effect{p.at(0), p.at(1), p.at(2), p.at(3), p.at(4)};
+        if (p.size() == 7) {
+            effect.tapMinMs = p.at(5);
+            effect.tapMaxMs = p.at(6);
+        }
+        s.effects.push_back(std::move(effect));
+    }
     for (auto& hz : c.at("graphicHz"))
         s.bands.push_back(integer(hz));
     for (auto& [key, val] : c.at("presets").items()) {
@@ -205,7 +215,7 @@ Kit readKit(const fs::path& root) {
     return k;
 }
 Values Layout::defaults(bool zero) const {
-    Values v;
+    Values v{{"fx.time", .375f}};
     for (const auto& it : items)
         if (it.active())
             require(v.emplace(it.id, zero ? it.reset : it.initial).second, "Duplicate control " + it.id);

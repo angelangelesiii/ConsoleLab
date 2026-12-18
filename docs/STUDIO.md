@@ -130,7 +130,34 @@ Direct MAIN and both subgroup paths sum independently. The seven-band EQ feeds M
 
 The console definition and layout generate stable control IDs and millimeter geometry. The Visage wrapper dispatches parameter changes and renders snapshots. The headless simulation uses deterministic envelopes, with no real-time audio thread. LED and key brightness follow separate elapsed-time envelopes. Switch logic responds immediately.
 
-The five MID FREQ marks are 100Hz, 300Hz, 1kHz, 3kHz and 8kHz. Each adjacent pair uses logarithmic interpolation across a quarter of the travel. Double-click returns to 1kHz. The red two-digit display centered above SELECT and VALUE indexes the printed directory in console definition order. The matte effects panel includes the directory, with up to ten programs per column. The default list is two columns of eight. Kessler-Vogt Labs is a fictional effects credit with original lettering. The controls have a warm cream finish. The PROGRAMS directory uses white lettering and rules on burnt orange enamel. The `fxShift` setting moves the processor controls to the left in millimeters. `fxPaint`, `fxAccent` and `programPaint` control the cream enamel, accent ink and directory background. Neither processor knob shows a temporary readout. The effect selector snaps to each program. Changing programs leaves VALUE in its physical position. The first TAP press flashes the amber lamp. Subsequent presses set its repeating beat over 30–300 BPM, averaging up to four nearby intervals. A gap longer than two seconds starts a fresh sequence on the next tap. On time and rate programs, TAP sets VALUE to the beat or a subdivision that fits the range. Other programs keep their setting. Zeroing the board clears the clock.
+The five MID FREQ marks are 100Hz, 300Hz, 1kHz, 3kHz and 8kHz. Each adjacent pair uses logarithmic interpolation across a quarter of the travel. Double-click returns to 1kHz. The red two-digit display centered above SELECT and VALUE indexes the printed directory in console definition order. The matte effects panel includes the directory, with up to ten programs per column. The default list is two columns of eight. Kessler-Vogt Labs is a fictional effects credit with original lettering. The controls have a warm cream finish. The PROGRAMS directory uses white lettering and rules on burnt orange enamel. The `fxShift` setting moves the processor controls to the left in millimeters. `fxPaint`, `fxAccent` and `programPaint` control the cream enamel, accent ink and directory background. Neither processor knob shows a temporary readout. The effect selector snaps to each program. Changing programs leaves VALUE in its physical position.
+
+### Stereo effects manual
+
+Click the circled **?** in the effects bay to open the guide. The highlighted program shows the current VALUE setting and, when available, the delay in milliseconds. Click outside, use × or press Escape to close it.
+
+The **TAP** button adjusts effect speed only when the amber lamp is lit. The first tap flashes immediately. Tap again to set the time between repeats. Nearby intervals are averaged over up to four beats, from 30 to 300 BPM. A gap over two seconds begins a new sequence. Beats beyond a program’s maximum use a half-time interval or a shorter subdivision. The initial delay is 375 ms. The session saves this time independently of the physical knob position. Zero board clears the tap history. Slapback and other very short echoes use VALUE for precise timing.
+
+| Program | Sound | VALUE | TAP |
+| --- | --- | --- | --- |
+| 01 Chamber | Compact, smooth reflections | Decay 0.2–3 s | — |
+| 02 Concert Hall | Spacious, lingering ambience | Decay 1–8 s | — |
+| 03 Studio Plate | Even, dense vocal tail | Decay 0.3–5 s | — |
+| 04 Drum Room | Short, punchy reflections | Decay 0.1–1.8 s | — |
+| 05 Bright Hall | Lively upper frequencies | Decay 1–6 s | — |
+| 06 Spring | Resonant splash | Decay 0.25–3 s | — |
+| 07 Dark Plate | Soft high frequencies | Decay 0.2–4 s | — |
+| 08 Gated Room | Abruptly shortened room | Gate 30–500 ms | — |
+| 09 Slapback | One fast repeat | Time 40–180 ms | — |
+| 10 Tape Echo | Repeats darken as they fade | Feedback 0–72% | 80–900 ms |
+| 11 Stereo Delay | Offset left and right echoes | Feedback 0–72% | 50–1000 ms |
+| 12 Bounce | Repeats alternate between speakers | Feedback 0–72% | 100–800 ms |
+| 13 Chorus | Two gently moving voices per side | Rate 0.1–1.4 Hz | — |
+| 14 Flanger | Short, sweeping comb filter | Rate 0.1–0.85 Hz | — |
+| 15 Chorus Hall | Subtle modulation before a hall | Depth 0–100% | — |
+| 16 Echo Plate | Echo feeding a smooth plate | Feedback 0–72% | 80–700 ms |
+
+Feedback controls how much echo goes back into the delay. At zero, Bounce plays just its first repeat. Raise feedback to hear it alternate. To hear the flanger’s moving notches, mix the wet FX RETURN with the original channel. FX OUT carries the dry send.
 
 AUX and FX send controls use a logarithmic taper from silence through the marked 0 dB position near two o’clock to +10 dB. The mark aligns with rotary frame 48. Masters start at unity. A red indicator under each gain knob mirrors that input’s +48V switch. A left socket marked L (mono) accepts the single line input on stereo strips. The graphic EQ route legend shows the low switch position for MAIN and the raised position for AUX 1/2.
 

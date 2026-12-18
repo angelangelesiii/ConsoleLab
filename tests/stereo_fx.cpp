@@ -84,6 +84,27 @@ void testReverbStereoTail() {
     }
 }
 
+void testIndependentRepeats() {
+    for (float feedback : {0.f, .6f}) {
+        lab::dsp::StereoFx fx;
+        fx.prepare(48000);
+        fx.setProgram(11, 250.f, feedback);
+        float first = 0, second = 0;
+        for (int i = 0; i <= 24004; ++i) {
+            float l = 0, r = 0;
+            fx.process(i == 0 ? 1.f : 0.f, l, r);
+            if (i < 11998)
+                check(l == 0 && r == 0, "feedback cannot change the repeat time");
+            if (std::abs(i - 12000) < 4)
+                first += l;
+            if (std::abs(i - 24000) < 4)
+                second += r;
+        }
+        check(first > .49f && std::abs(second - feedback * first) < .001f,
+              "bounce repeat count follows feedback independently of timing");
+    }
+}
+
 void testInitialProgramAndTransitions() {
     lab::dsp::StereoFx fx;
     fx.prepare(kSampleRate);
@@ -249,6 +270,7 @@ void testFiniteStressAndNonfiniteInput() {
 
 int main() {
     testAllPrograms();
+    testIndependentRepeats();
     testReverbStereoTail();
     testInitialProgramAndTransitions();
     testProgramChangeAndClearRemoveOldTail();

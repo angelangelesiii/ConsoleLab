@@ -167,7 +167,7 @@ struct SubIndices {
 };
 
 struct FxReturnIndices {
-    int select = -1, value = -1;
+    int select = -1, value = -1, time = -1;
     int fxLevel = -1;
     int fxMute = -1;
     int fxAfl = -1;
@@ -258,6 +258,7 @@ struct FxReturnState {
     size_t tailFrames = 0;
     int program = -1;
     float parameter = -1.f;
+    float repeats = -1.f;
     LinearRamp fxMuteGain;
     LinearRamp fxAflGain;
     LinearRamp retMuteGain;

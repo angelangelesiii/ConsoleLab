@@ -168,11 +168,12 @@ void StereoFx::prepare(double sampleRate) {
     prepared_ = true;
 }
 
-void StereoFx::setProgram(int zeroBasedProgram, float physicalValue) noexcept {
+void StereoFx::setProgram(int zeroBasedProgram, float physicalValue, float repeats) noexcept {
     const int program = std::clamp(zeroBasedProgram, 0, programCount - 1);
     const float safeValue = valueSafetyLimit(program, physicalValue);
     requestedProgram_ = program;
     requestedValue_ = safeValue;
+    repeatsTarget_ = std::isfinite(repeats) ? std::clamp(repeats, 0.f, .75f) : 0.f;
 
     if (!hasProcessed_) {
         // A startup control snapshot should select its program before sample 1.
@@ -191,6 +192,14 @@ void StereoFx::setProgram(int zeroBasedProgram, float physicalValue) noexcept {
     }
 
     if (program == activeProgram_) {
+        if ((program == 9 || program == 10 || program == 11 || program == 15) &&
+            safeValue != activeValueTarget_) {
+            // Crossfade two fixed reads on a tempo change. Sliding a long read head
+            // over hundreds of milliseconds produces a conspicuous pitch sweep.
+            priorDelayMs_ = currentValue_;
+            currentValue_ = safeValue;
+            delayBlend_ = 0.f;
+        }
         activeValueTarget_ = safeValue;
         feedbackTarget_ = targetFeedback(program, safeValue);
         if (transition_ == Transition::FadeOut && !resetRequested_) {
@@ -251,6 +260,9 @@ void StereoFx::resetCore() noexcept {
 }
 
 void StereoFx::resetSmallState() noexcept {
+    repeatsCurrent_ = repeatsTarget_;
+    delayBlend_ = 1.f;
+    sweepDepth_ = 0.f;
     dampedFdn_.fill(0.0f);
     echoLowL_ = 0.0f;
     echoLowR_ = 0.0f;
@@ -380,20 +392,26 @@ void StereoFx::processDelay(float input, float& left, float& right) noexcept {
         rightDelay = baseSamples;
     }
 
-    const float delayedL = delayLines_[0].read(leftDelay);
-    const float delayedR = delayLines_[1].read(rightDelay);
+    float delayedL = delayLines_[0].read(leftDelay);
+    float delayedR = delayLines_[1].read(rightDelay);
+    if (delayBlend_ < 1.f) {
+        const float old = priorDelayMs_ * float(sampleRate_) * .001f;
+        delayedL = std::lerp(delayLines_[0].read(old), delayedL, delayBlend_);
+        delayedR = std::lerp(delayLines_[1].read(activeProgram_ == 11 ? old : old * 1.11f),
+                             delayedR, delayBlend_);
+        delayBlend_ = std::min(1.f, delayBlend_ + fadeStep_);
+    }
     float inputL = dry;
     float inputR = dry;
     float wetGain = 0.82f;
-    float feedback = 0.0f;
+    repeatsCurrent_ += feedbackSmoothing_ * (repeatsTarget_ - repeatsCurrent_);
+    const float feedback = activeProgram_ == 8 ? 0.f : repeatsCurrent_;
 
     if (activeProgram_ == 8) { // Slapback: one quick, lightly softened repeat.
-        feedback = 0.0f;
         inputL *= 0.84f;
         inputR *= 0.84f;
         wetGain = 0.93f;
     } else if (activeProgram_ == 9) { // Tape echo: darker, rounded repeats.
-        feedback = 0.48f;
         const float tone = 0.20f;
         echoLowL_ += tone * (delayedL - echoLowL_);
         echoLowR_ += tone * (delayedR - echoLowR_);
@@ -405,7 +423,6 @@ void StereoFx::processDelay(float input, float& left, float& right) noexcept {
         right = safeSample(wetGain * delayedR);
         return;
     } else if (activeProgram_ == 10) { // Stereo cross-feedback delay.
-        feedback = 0.34f;
         inputL *= 0.76f;
         inputR *= 0.76f;
         delayLines_[0].push(inputL + feedback * delayedR);
@@ -414,7 +431,6 @@ void StereoFx::processDelay(float input, float& left, float& right) noexcept {
         right = safeSample(wetGain * delayedR);
         return;
     } else if (activeProgram_ == 11) { // Alternating ping-pong bounce.
-        feedback = 0.53f;
         inputL *= 0.62f;
         inputR = 0.0f;
         delayLines_[0].push(inputL + feedback * delayedR);
@@ -423,7 +439,6 @@ void StereoFx::processDelay(float input, float& left, float& right) noexcept {
         right = safeSample(wetGain * delayedR);
         return;
     } else { // Echo Plate; this path is also sent through the plate network.
-        feedback = 0.39f;
         inputL *= 0.68f;
         inputR *= 0.68f;
         delayLines_[0].push(inputL + feedback * delayedL);
@@ -462,41 +477,41 @@ void StereoFx::advanceLfo() noexcept {
 void StereoFx::processModulation(float input, float& left, float& right) noexcept {
     const float dry = safeSample(input);
     advanceLfo();
-    float baseDelay = 0.020f * static_cast<float>(sampleRate_);
-    float depth = 0.0045f * static_cast<float>(sampleRate_);
-    float inputGain = 1.0f;
-    float delayedGain = 0.78f;
-
-    if (activeProgram_ == 13) {
-        baseDelay = 0.0032f * static_cast<float>(sampleRate_);
-        depth = 0.0026f * static_cast<float>(sampleRate_);
-        inputGain = 0.42f;
-        delayedGain = 0.82f;
-    } else if (activeProgram_ == 14) {
-        baseDelay = 0.018f * static_cast<float>(sampleRate_);
-        depth = (0.0003f + currentValue_ * 0.000045f) * static_cast<float>(sampleRate_);
-        inputGain = 0.68f;
+    const float sr = float(sampleRate_);
+    const bool flanger = activeProgram_ == 13;
+    const bool hall = activeProgram_ == 14;
+    const float rate = hall ? .72f : std::max(.01f, currentValue_);
+    // Limit the delay slope (and therefore pitch deviation) even at the fast end.
+    // Smooth depth separately so a quick rate change never jumps the read position.
+    const float maxDepth = hall ? .0011f * currentValue_ * .01f : flanger ? .00165f : .00135f;
+    const float depth = std::min(maxDepth, (flanger ? .0048f : .0055f) / (kTwoPi * rate));
+    sweepDepth_ += feedbackSmoothing_ * (depth - sweepDepth_);
+    const float excursion = sweepDepth_ * sr;
+    const float base = (flanger ? .00205f : .016f) * sr;
+    const float a = delayLines_[0].read(base + excursion * lfoSin_);
+    const float b = delayLines_[1].read(base + excursion * lfoCos_);
+    if (flanger) {
+        // Short, gently damped regeneration. Mixing the return with the dry
+        // channel creates moving comb notches without a second dry path.
+        echoLowL_ += .58f * (a - echoLowL_);
+        echoLowR_ += .58f * (b - echoLowR_);
+        delayLines_[0].push(.64f * dry + .42f * echoLowL_);
+        delayLines_[1].push(.64f * dry + .42f * echoLowR_);
+        left = safeSample(a);
+        right = safeSample(b);
+        return;
     }
-
-    const float delayL = baseDelay + depth * lfoSin_;
-    const float delayR = baseDelay + depth * lfoCos_;
-    const float delayedL = delayLines_[0].read(delayL);
-    const float delayedR = delayLines_[1].read(delayR);
-
-    if (activeProgram_ == 13) {
-        delayLines_[0].push(inputGain * dry + 0.58f * delayedL);
-        delayLines_[1].push(inputGain * dry + 0.58f * delayedR);
-        left = safeSample(delayedGain * delayedL);
-        right = safeSample(delayedGain * delayedR);
-    } else if (activeProgram_ == 14) {
-        delayLines_[0].push(dry);
-        delayLines_[1].push(dry);
-        processReverb(inputGain * 0.5f * (delayedL + delayedR), left, right);
-    } else {
-        delayLines_[0].push(dry);
-        delayLines_[1].push(dry);
-        left = safeSample(delayedGain * delayedL);
-        right = safeSample(delayedGain * delayedR);
+    const float c = delayLines_[0].read(.023f * sr - .72f * excursion * lfoCos_);
+    const float d = delayLines_[1].read(.0245f * sr - .72f * excursion * lfoSin_);
+    delayLines_[0].push(dry);
+    delayLines_[1].push(dry);
+    const float l = .54f * a + .35f * c;
+    const float r = .54f * b + .35f * d;
+    if (hall)
+        processReverb(.38f * (l + r), left, right);
+    else {
+        left = safeSample(l);
+        right = safeSample(r);
     }
 }
 

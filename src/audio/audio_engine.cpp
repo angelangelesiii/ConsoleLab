@@ -635,7 +635,7 @@ Snapshot AudioEngine::toUiSnapshot(const Spec& spec, const Layout& layout, const
                                    double time) const {
     Snapshot out;
     auto& lamps = out.lamps;
-    lamps["fx.beat"] = tempo.lit(time) ? 1.0f : 0.0f;
+    lamps["fx.beat"] = tempo.lamp(spec, values_, time);
 
     for (size_t i = 0; i < layout.strips.size(); ++i) {
         const std::string& id = layout.strips[i].id;

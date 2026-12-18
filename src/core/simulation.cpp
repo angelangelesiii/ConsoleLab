@@ -52,14 +52,18 @@ string MonitorSource::label(const Layout& layout) const {
     }
 }
 
-float TapTempo::tappedValue(const Program& program, float previous) const {
-    if (period <= 0 || (program.parameter != "Time" && program.parameter != "Rate"))
+float TapTempo::tappedTime(const Program& program, float previous) const {
+    if (period <= 0 || !program.acceptsTap())
         return previous;
-    float physical = float(program.unit == "Hz" ? 1. / period : period * 1000.);
-    // Keep a rhythmic subdivision when the tapped beat exceeds the delay range.
-    while (physical > program.high && physical * .5f >= program.low)
-        physical *= .5f;
-    return clamp((physical - program.low) / (program.high - program.low));
+    return program.delayMs(float(period)) * .001f;
+}
+
+float TapTempo::lamp(const Spec& spec, const Values& controls, double seconds) const {
+    const auto sel = controls.find("fx.select");
+    if (sel == controls.end() || !spec.effects[spec.program(sel->second)].acceptsTap())
+        return 0;
+    const auto pressed = controls.find("fx.tap");
+    return lit(seconds) || (pressed != controls.end() && pressed->second > .5f) ? 1.f : .22f;
 }
 
 void TapTempo::tap(double seconds) {
@@ -126,7 +130,7 @@ Snapshot simulate(const Spec& s, const Layout& layout, const Values& v, double t
                   const TapTempo& tempo, const std::vector<Feed>& sources) {
     Snapshot out;
     auto& lamp = out.lamps;
-    lamp["fx.beat"] = tempo.lit(time) ? 1.f : 0.f;
+    lamp["fx.beat"] = tempo.lamp(s, v, time);
     std::map<string, Stereo> buses;
     auto read = [&](const string& key, float fallback = 0.f) {
         auto it = v.find(key);

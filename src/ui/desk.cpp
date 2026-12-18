@@ -58,6 +58,8 @@ struct Desk : visage::ApplicationWindow {
     uint64_t savedSessionFingerprint = 0;
     bool boardNameEditing = false, selectBoardName = false;
     string boardNameDraft;
+    bool fxGuide = false;
+    Rect guideRect{};
     RecentSessions recentSessions;
     fs::path recentConfigPath;
     fs::path legacyNoticeConfigPath;
@@ -173,6 +175,9 @@ struct Desk : visage::ApplicationWindow {
             icon = Cursor::Drag;
         else if (stage.held)
             icon = Cursor::Crosshair;
+        else if (board.fxHelp.contains(p.x - stage.layout.desk.x, p.y - stage.layout.desk.y) ||
+                 (fxGuide && guideClose().contains(stage.mouse.x, stage.mouse.y)))
+            icon = Cursor::Pointing;
         else if (r.contains(p.x, p.y)) {
             bool x = p.x > r.x + r.w - 8, y = p.y > r.y + r.h - 8;
             if (x || y)
@@ -1065,6 +1070,10 @@ struct Desk : visage::ApplicationWindow {
         paint.meterHold = {};
         restore(freshVals, doc.controls);
         freshVals["fx.select"] = kit.spec.snap(freshVals["fx.select"]);
+        const auto& effect = kit.spec.effects[kit.spec.program(freshVals["fx.select"])];
+        if (effect.acceptsTap() && !doc.controls.contains("fx.time"))
+            freshVals["fx.time"] = .001f * std::lerp(effect.tapMinMs, effect.tapMaxMs,
+                                                      freshVals["fx.value"]);
         freshVals["fx.tap"] = 0.f;
         controls = std::move(freshVals);
 
@@ -1558,8 +1567,11 @@ struct Desk : visage::ApplicationWindow {
     float dragSetting = 0;
     TapTempo tempo;
     void adjust(const Item& item, float v) {
-        if (item.id == "fx.select")
+        if (item.id == "fx.select") {
             v = kit.spec.snap(v);
+            if (v != controls.at(item.id))
+                tempo = {};
+        }
         if (item.isSend() && std::abs(v - sendUnity) < .007f)
             v = sendUnity;
         controls.at(item.id) = v;
@@ -1648,6 +1660,13 @@ struct Desk : visage::ApplicationWindow {
         auto p = e.position;
         last = p;
         stage.mouse = p;
+        if (fxGuide && e.isLeftButton() && !space) {
+            if (!guideRect.contains(p.x, p.y) || guideClose().contains(p.x, p.y))
+                fxGuide = false;
+            updateCursor();
+            redraw();
+            return;
+        }
         if (setup || confirm || showAudioSettings || unsavedModal || missingMediaModal) {
             if (e.isLeftButton()) {
                 bool hitAny = false;
@@ -1842,6 +1861,13 @@ struct Desk : visage::ApplicationWindow {
         float x = at.x - (workspace ? stage.layout.desk.x : 0),
               y = at.y - (workspace ? stage.layout.desk.y : 0);
         masterBank = x >= board.master;
+        if (workspace && board.fxHelp.contains(x, y)) {
+            fxGuide = true;
+            target = cam;
+            tipUntil = noticeUntil = 0;
+            redraw();
+            return;
+        }
         if (x >= 0 && !masterBank && !board.strips.empty())
             selected = std::clamp(int(x / board.pitch), 0, int(board.strips.size()) - 1);
         for (auto& item : board.items)
@@ -1863,11 +1889,13 @@ struct Desk : visage::ApplicationWindow {
             return;
         auto& v = vIt->second;
         if (it.id == "fx.tap") {
-            tempo.tap(now());
             const auto& program = kit.spec.effects[kit.spec.program(controls.at("fx.select"))];
-            auto& value = controls.at("fx.value");
-            value = tempo.tappedValue(program, value);
-            syncAudioControl("fx.value", value);
+            if (!program.acceptsTap())
+                return;
+            tempo.tap(now());
+            auto& seconds = controls.at("fx.time");
+            seconds = tempo.tappedTime(program, seconds);
+            syncAudioControl("fx.time", seconds);
             v = 1;
         } else if (it.type == Part::Button) {
             v = 1 - v;
@@ -2030,6 +2058,12 @@ struct Desk : visage::ApplicationWindow {
         return true;
     }
     bool keyPress(const visage::KeyEvent& e) override {
+        if (fxGuide && e.keyCode() == Key::Escape) {
+            fxGuide = false;
+            updateCursor();
+            redraw();
+            return true;
+        }
         if (boardNameEditing) {
             if (e.keyCode() == Key::Escape) {
                 finishBoardNameEdit(false);
@@ -3148,6 +3182,62 @@ struct Desk : visage::ApplicationWindow {
             }
         }
     }
+    Rect guideClose() const { return {guideRect.x + guideRect.w - 38, guideRect.y + 3, 34, 32}; }
+    void drawEffectsGuide(Canvas& c) {
+        static constexpr std::array descriptions{
+            "A compact space with smooth reflections", "Long, spacious concert ambience",
+            "A dense, even tail for voices", "Short reflections that add body to drums",
+            "A lively room with a bright tail", "A springy, resonant splash",
+            "A soft tail with less high end", "A room that cuts off after a set time",
+            "One quick repeat, timed with VALUE", "Repeats get darker as they fade",
+            "Offset left and right echoes", "Repeats alternate between speakers",
+            "Slightly delayed voices widen the sound", "A short delay sweeps through comb tones",
+            "Gentle movement in a spacious tail", "Repeating echoes feed a smooth plate"};
+        const auto& programs = kit.spec.effects;
+        const int selectedFx = kit.spec.program(controls.at("fx.select"));
+        const float row = std::min(25.f, (height() - 226.f) / float(programs.size()));
+        const float w = 562, h = 78 + row * programs.size();
+        const auto b = board.fxHelp;
+        const float ax = width() * .5f + (stage.layout.desk.x + b.x - cam.x) * cam.z;
+        const float ay = height() * .5f + (stage.layout.desk.y + b.y + b.h * .5f - cam.y) * cam.z;
+        const float x = std::clamp(ax > w + 24 ? ax - w - 10 : ax + b.w * cam.z + 10, 10.f,
+                                   width() - w - 10.f);
+        const float y = std::clamp(ay - 38, 42.f, std::max(42.f, height() - h - 96));
+        guideRect = {x, y, w, h};
+        c.setColor(0x66000000);
+        c.roundedRectangle(x - 3, y, w + 6, h + 7, 12);
+        c.setColor(0xfa22262b);
+        c.roundedRectangle(x, y, w, h, 9);
+        c.setColor(0x667f8b9a);
+        c.roundedRectangleBorder(x, y, w, h, 9, 1);
+        auto label = [&](const string& str, float left, float cy, float span, float size, unsigned ink) {
+            paint.label(c, str, x + left + span / 2, y + cy, span, size, ink, false, true, true);
+        };
+        constexpr unsigned white = 0xfff4efe5, amber = 0xffffb36b, gray = 0xffb2bbc5;
+        label("Stereo effects", 15, 19, 184, 19, white);
+        const auto& effect = programs[selectedFx];
+        label(kit.spec.parameter(controls.at("fx.select"), controls.at("fx.value")) +
+                  (effect.acceptsTap() ? "    /    " + std::to_string(int(std::round(
+                      effect.delayMs(controls.at("fx.time"))))) + " ms" : ""), 219, 19, 280, 14, amber);
+        paint.label(c, "×", guideClose().x + 17, y + 19, 26, 24, white);
+        label("PROGRAM", 15, 43, 128, 12, gray);
+        label("SOUND", 156, 43, 242, 12, gray);
+        label("VALUE", 414, 43, 91, 12, gray);
+        label("TAP", 515, 43, 36, 12, gray);
+        for (int i = 0; i < int(programs.size()); ++i) {
+            const auto& fx = programs[i];
+            const float cy = 54 + (i + .5f) * row;
+            c.setColor(i == selectedFx ? 0xff543c2e : (i % 2 ? 0x09ffffff : 0x00000000));
+            c.roundedRectangle(x + 7, y + cy - row / 2, w - 14, row, 3);
+            label((i < 9 ? "0" : "") + std::to_string(i + 1) + "   " + fx.name, 15, cy, 136,
+                  14, i == selectedFx ? amber : white);
+            label(i < int(descriptions.size()) ? descriptions[i] : fx.name, 156, cy, 250, 14, gray);
+            label(fx.parameter + " (" + fx.unit + ")", 414, cy, 96, 14, white);
+            label(fx.acceptsTap() ? "Yes" : "–", 515, cy, 36, 13, fx.acceptsTap() ? amber : gray);
+        }
+        label("Tap button adjusts effect speed. Tap twice or more on the marked programs.",
+              15, h - 12, w - 30, 13, gray);
+    }
     void drawBoardNameTab(Canvas& c) {
         if (!workspace)
             return;
@@ -3218,6 +3308,8 @@ struct Desk : visage::ApplicationWindow {
             paint.drawAuditionOverlay(c, float(width()), float(height()), shell.boardName,
                                       shell.auditionLabel, source, audition);
             drawBoardNameTab(c);
+            if (fxGuide)
+                drawEffectsGuide(c);
             shell.draw(c, paint, float(width()), float(height()), tracks.isShowing(), showValues);
             stage.drawMenu(c, paint, float(width()), float(height()));
             c.batchInDrawOrder(false);
@@ -3360,10 +3452,10 @@ struct Desk : visage::ApplicationWindow {
             auto releaseKey = [&](Key k) { keyRelease(visage::KeyEvent(k, 0, false)); };
             stage.mouse = {419.f, 317.f};
             const auto anchor = world(stage.mouse);
-            const float start = cam.z;
+            const float initialZoom = cam.z;
             key(Key::Number3);
             navigate(.016f);
-            check(cam.z > start && cam.z < target.z && target.z == normalZoom * 3 &&
+            check(cam.z > initialZoom && cam.z < target.z && target.z == normalZoom * 3 &&
                       std::abs(world(stage.mouse).x - anchor.x) < .001f &&
                       std::abs(world(stage.mouse).y - anchor.y) < .001f,
                   "Zoom presets ease around the pointer");
@@ -3386,7 +3478,7 @@ struct Desk : visage::ApplicationWindow {
             releaseKey(Key::E);
             check(std::abs(cam.z - 5 * normalZoom) < .001f, "Hold E to zoom in");
             key(Key::Grave);
-            check(view == 5 && cam.z == start, "Backtick fits all devices");
+            check(view == 5 && cam.z == initialZoom, "Backtick fits all devices");
             command({{}, A::SmoothNavigation});
         }
         auto click = [&](ui::Panel& panel, A action, int index = -1, float drag = 0) {
@@ -4032,7 +4124,7 @@ struct Desk : visage::ApplicationWindow {
             keyPress(visage::KeyEvent(Key::Space, visage::kModifierRegCtrl, true));
             gesture(pos(first), false, 11, 0);
             keyRelease(visage::KeyEvent(Key::Space, 0, false));
-            check(std::abs(cam.x - x0 + 11) < .01f && s.playing == playing,
+            check(std::abs(target.x - x0 + 11) < .01f && cam.x == x0 && s.playing == playing,
                   "Ctrl Space pans over sources");
             preset(5, true);
             auto jack = [&](string key) {
@@ -4043,6 +4135,20 @@ struct Desk : visage::ApplicationWindow {
                 throw std::runtime_error("Missing test socket");
             };
             check(stage.bay.cables.empty(), "Workspace starts unpatched");
+            {
+                const auto sel = controls["fx.select"];
+                controls["fx.select"] = .6f;
+                preset(4, true);
+                repaint(*this);
+                gesture(jack("fx.help"));
+                check(fxGuide, "Effects manual opens on the question mark");
+                shot(*this, "fx-help");
+                keyPress(visage::KeyEvent(Key::Escape, 0, true));
+                check(!fxGuide, "Escape closes the effects manual");
+                controls["fx.select"] = sel;
+                preset(5, true);
+                repaint(*this);
+            }
             SourceId one{0, 0}, two{0, 1};
             gesture(pos(one));
             gesture(jack("ch1.xlr"));
@@ -4232,6 +4338,7 @@ struct Desk : visage::ApplicationWindow {
                 check(audition == AuditionTarget{AuditionBus::Phones, AuditionLegs::Stereo} &&
                           notice == "Auditioning PHONES",
                       "Ctrl+Click selects PHONES");
+                shot(*this, "audition-phones");
                 modClick(jack("phones.jack"), visage::kModifierRegCtrl, 2);
                 check(audition == AuditionTarget{AuditionBus::None, AuditionLegs::Stereo} &&
                           notice == "Auditioning off",
@@ -5044,9 +5151,15 @@ struct Desk : visage::ApplicationWindow {
         expect(changed != position && controls.at("fx.value") == changed,
                "Shared VALUE after reset of SELECT");
         click("fx.tap");
-        expect(tempo.lit(now()) && !controls.at("fx.tap") && controls.at("fx.value") == changed &&
+        expect(!tempo.lit(now()) && !controls.at("fx.tap") && controls.at("fx.value") == changed &&
                    controls.at("fx.select") == 0 && tip.empty(),
-               "Momentary tap and independent tempo");
+               "Reverb ignores TAP");
+        controls["fx.select"] = kit.spec.snap(.6f);
+        tempo.tap(now() - .5);
+        click("fx.tap");
+        expect(tempo.lit(now()) && !controls.at("fx.tap") && controls.at("fx.value") == changed &&
+                   std::abs(controls.at("fx.time") - .5f) < .04f,
+               "Momentary TAP changes echo time independently of the knob");
         click("ch1.aux1", (sendUnity - controls.at("ch1.aux1")) * 165);
         expect(controls.at("ch1.aux1") == sendUnity, "Drag to AUX unity mark");
         click("ch1.aux1", 18, 1, true);

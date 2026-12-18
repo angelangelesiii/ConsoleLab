@@ -2327,7 +2327,10 @@ void testAudioEngineLifecycleAndPlayback(const lab::Kit& kit) {
     lab::TapTempo tempo;
     tempo.tap(0.0);
     const auto snap = engine.toUiSnapshot(kit.spec, board, tempo, 0.02);
-    check(snap.lamps.at("fx.beat") == 1.0f, "toUiSnapshot must populate fx.beat");
+    check(snap.lamps.at("fx.beat") == 0.f, "Reverb keeps the TAP lamp dark");
+    engine.setControl("fx.select", .6f);
+    check(engine.toUiSnapshot(kit.spec, board, tempo, .02).lamps.at("fx.beat") == 1.f,
+          "Tap lights immediately on a compatible echo");
     check(snap.lamps.at("ch1.sig") > 0.1f && snap.lamps.at("ch1.gr") == 0.0f,
           "toUiSnapshot must populate strip .sig and .gr");
     check(snap.lamps.at("main.l") > 0.1f && snap.lamps.at("L") > 0.1f &&

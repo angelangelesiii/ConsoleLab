@@ -110,12 +110,19 @@ Layout compose(const Spec& s, const Theme& t) {
             line(x + p / 2, (high + comp) * .5f, p - 2);
             auto eq = features.at("eq");
             if (eq != "none") {
+                const float eqMarkX = x + p * .86f;
                 knob(id + ".hi", "HIGH", "eq", cx, high, .5f, .5f);
+                text("12kHz", eqMarkX, high - 10.1f, 10.f, t.scale);
+                add(Part::Symbol, eqMarkX, high - 4.25f, 8.6f, 5.2f, "eq.highShelf", "");
                 if (eq == "sweep")
                     knob(id + ".freq", "MID FREQ", "freq", cx, midStart, .5f, .5f);
-                knob(id + ".mid", "MID", "eq", cx, midStart + (eq == "sweep" ? row : .5f * row), .5f,
-                     .5f);
+                const float midY = midStart + (eq == "sweep" ? row : .5f * row);
+                knob(id + ".mid", "MID", "eq", cx, midY, .5f, .5f);
+                const float midIconY = eq == "sweep" ? (midStart + midY) * .5f : (high + midY) * .5f;
+                add(Part::Symbol, eqMarkX, midIconY, 9.f, 5.6f, "eq.midBell", "");
                 knob(id + ".low", "LOW", "eq", cx, low, .5f, .5f);
+                text("80Hz", eqMarkX, low - 10.1f, 10.f, t.scale);
+                add(Part::Symbol, eqMarkX, low - 4.25f, 8.6f, 5.2f, "eq.lowShelf", "");
             }
             line(x + p / 2, (low + sends) * .5f, p - 2);
             for (int a = 0; a < s.aux; ++a) {
@@ -276,6 +283,8 @@ Layout compose(const Spec& s, const Theme& t) {
     title("PROGRAMS", split + directoryWidth / 2, directoryWidth - 8, 31);
     const float knobY = module + panelH * .575f;
     add(Part::Display, fxCenter, module + 22, 28, 18, "display", "");
+    add(Part::Symbol, x + 15, module + 22, 9, 9, "fx.help", "?");
+    l.fxHelp = l.items.back().box;
     knob("fx.select", "SELECT", "fx", fxCenter - t.fxSpacing / 2, knobY, 0);
     knob("fx.value", "VALUE", "pan", fxCenter + t.fxSpacing / 2, knobY, .5f, .5f);
     const float tapX = fxCenter + 30;

@@ -856,8 +856,8 @@ int main(int argc, char** argv) {
         check(tempo.lit(0) && !tempo.lit(.1) && !tempo.lit(.5), "First tap flashes once");
         tempo.tap(.5);
         tempo.tap(.55);
-        check(std::abs(tempo.tappedValue(spec.effects[10], .1f) - 450.f / 950.f) < .00001f &&
-                  tempo.tappedValue(spec.effects[0], .3f) == .3f,
+        check(std::abs(tempo.tappedTime(spec.effects[10], .1f) - .5f) < .00001f &&
+                  tempo.tappedTime(spec.effects[0], .3f) == .3f,
               "TAP sets stereo delay to 500 ms at 120 BPM and leaves reverb decay alone");
         check(tempo.lit(.51) && !tempo.lit(.75) && tempo.lit(1) && tempo.lit(4), "120 BPM and debounce");
         tempo.tap(1.02);
@@ -879,9 +879,15 @@ int main(int argc, char** argv) {
         checkMaster(compose(spec, tight), spec, tight);
         check(std::abs(demo.w - demo.master - 190.f) < .001f, "Default compact master bay");
         auto values = demo.defaults();
-        check(simulate(spec, demo, values, 6, tempo).lamps.at("fx.beat") == 1 &&
-                  simulate(spec, demo, values, 6.2, tempo).lamps.at("fx.beat") == 0,
-              "Tempo LED snapshot");
+        for (size_t i = 0; i < spec.effects.size(); ++i) {
+            values["fx.select"] = float(i) / float(spec.effects.size() - 1);
+            const bool available = i == 9 || i == 10 || i == 11 || i == 15;
+            check(spec.effects[i].acceptsTap() == available &&
+                      simulate(spec, demo, values, 6, tempo).lamps.at("fx.beat") == (available ? 1.f : 0) &&
+                      (simulate(spec, demo, values, 6.2, tempo).lamps.at("fx.beat") > 0) == available,
+                  "TAP availability and beat lamp follow the selected program");
+        }
+        values["fx.select"] = 0;
         check(meterDb == std::array<int, 12>{15, 10, 6, 3, 0, -3, -6, -12, -18, -24, -36, -48} &&
                   std::abs(vuReferenceDbfs - (-18.f)) < 1e-5f,
               "Analog VU meter markings (+15..-48 dB VU, 0 VU = -18 dBFS)");

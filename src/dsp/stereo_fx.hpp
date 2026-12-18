@@ -22,7 +22,7 @@ class StereoFx {
     // physicalValue is in the selected program's console-defined units. Changes
     // to a program's value are smoothed; changing programs fades out the old tail,
     // invalidates its delay history in constant time, then fades in the new one.
-    void setProgram(int zeroBasedProgram, float physicalValue) noexcept;
+    void setProgram(int zeroBasedProgram, float physicalValue, float repeats = .36f) noexcept;
 
     // Process one mono FX send sample to stereo wet outputs.
     void process(float dry, float& wetL, float& wetR) noexcept;
@@ -85,6 +85,9 @@ class StereoFx {
     float dampingCoefficient_ = 0.35f;
     float feedbackTarget_ = 0.86f;
     float feedbackCurrent_ = 0.86f;
+    float repeatsTarget_ = .36f, repeatsCurrent_ = .36f;
+    float priorDelayMs_ = 0.f, delayBlend_ = 1.f;
+    float sweepDepth_ = 0.f;
     float currentValue_ = 1.2f;
     float activeValueTarget_ = 1.2f;
     float requestedValue_ = 1.2f;
