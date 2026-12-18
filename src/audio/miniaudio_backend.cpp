@@ -71,7 +71,7 @@ struct MiniaudioBackend::Impl {
     std::vector<float> scratchL;
     std::vector<float> scratchR;
     AudioCallback callback;
-    std::atomic<bool> hasCallback{false};
+    detail::OutputLiveness output;
 
     std::atomic<unsigned> activeSampleRate{48000};
     std::atomic<uint64_t> xrunCount{0};
@@ -99,15 +99,42 @@ struct MiniaudioBackend::Impl {
         return true;
     }
 
+    std::string driverNameLocked() const {
+#if defined(_WIN32)
+        return "WASAPI";
+#elif defined(__APPLE__)
+        return "CoreAudio";
+#else
+        if (contextInitialized) {
+            if (const char* name = ma_get_backend_name(context.backend); name && *name) {
+                return name;
+            }
+        }
+        return "ALSA";
+#endif
+    }
+
     void stopLocked() {
+        output.disarm();
         if (deviceInitialized) {
             ma_device_stop(&device);
             ma_device_uninit(&device);
             deviceInitialized = false;
         }
-        hasCallback.store(false, std::memory_order_release);
         callback = {};
         status.running = false;
+    }
+
+    static void notificationCallback(const ma_device_notification* notification) noexcept {
+        switch (notification->type) {
+        case ma_device_notification_type_stopped:
+        case ma_device_notification_type_rerouted:
+        case ma_device_notification_type_interruption_began:
+            static_cast<Impl*>(notification->pDevice->pUserData)->output.markLost();
+            break;
+        default:
+            break;
+        }
     }
 
     // Real-time audio callback: zero heap allocations, zero locks, zero I/O or logging.
@@ -120,12 +147,12 @@ struct MiniaudioBackend::Impl {
 
         float* out = static_cast<float*>(pOutput);
         const size_t totalFrames = static_cast<size_t>(frameCount);
-        if (impl == nullptr || !impl->hasCallback.load(std::memory_order_acquire)) {
+        const auto t0 = std::chrono::steady_clock::now();
+        if (impl == nullptr || !impl->output.callbackArrived(t0)) {
             std::fill_n(out, totalFrames * 2, 0.0f);
             return;
         }
 
-        const auto t0 = std::chrono::steady_clock::now();
         const size_t scratchCap = impl->scratchL.size();
         size_t offset = 0;
         while (offset < totalFrames) {
@@ -139,6 +166,9 @@ struct MiniaudioBackend::Impl {
                 dst[i * 2 + 1] = bufR[i];
             }
             offset += chunk;
+        }
+        if (!impl->output.active()) {
+            std::fill_n(out, totalFrames * 2, 0.0f);
         }
         const auto t1 = std::chrono::steady_clock::now();
 
@@ -165,19 +195,8 @@ MiniaudioBackend::MiniaudioBackend() : impl_(std::make_unique<Impl>()) {
 MiniaudioBackend::~MiniaudioBackend() = default;
 
 std::string MiniaudioBackend::driverName() const {
-#if defined(_WIN32)
-    return "WASAPI";
-#elif defined(__APPLE__)
-    return "CoreAudio";
-#else
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    if (impl_->contextInitialized) {
-        if (const char* name = ma_get_backend_name(impl_->context.backend); name && *name) {
-            return std::string(name);
-        }
-    }
-    return "ALSA";
-#endif
+    return impl_->driverNameLocked();
 }
 
 std::vector<AudioDeviceInfo> MiniaudioBackend::enumerateOutputDevices() const {
@@ -212,7 +231,7 @@ bool MiniaudioBackend::start(const std::string& deviceId, unsigned sampleRate, u
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->stopLocked();
     impl_->status.error.clear();
-    impl_->status.driverName = driverName();
+    impl_->status.driverName = impl_->driverNameLocked();
     impl_->status.deviceId = deviceId;
     impl_->status.deviceName.clear();
     impl_->status.outputPairIndex = 0;
@@ -237,27 +256,33 @@ bool MiniaudioBackend::start(const std::string& deviceId, unsigned sampleRate, u
     const ma_device_id* pDeviceId = nullptr;
     std::string resolvedName;
 
-    if (!deviceId.empty()) {
+    // An explicit endpoint prevents miniaudio's default-device migration in Core Audio
+    // and marks the playback stream as immovable in PulseAudio.
+    const auto backend = impl_->context.backend;
+    const bool pinDefault = backend == ma_backend_wasapi || backend == ma_backend_coreaudio ||
+                            backend == ma_backend_pulseaudio;
+    if (!deviceId.empty() || pinDefault) {
         ma_device_info* playbackInfos = nullptr;
         ma_uint32 playbackCount = 0;
         const ma_result enumRes = ma_context_get_devices(&impl_->context, &playbackInfos,
                                                          &playbackCount, nullptr, nullptr);
-        if (enumRes != MA_SUCCESS || playbackInfos == nullptr) {
+        if (enumRes != MA_SUCCESS) {
             impl_->status.error = formatMaError("Failed to enumerate playback devices", enumRes);
             return false;
         }
-        bool found = false;
         for (ma_uint32 i = 0; i < playbackCount; ++i) {
-            if (encodeDeviceId(playbackInfos[i].id) == deviceId) {
+            const bool matches = deviceId.empty() ? playbackInfos[i].isDefault != MA_FALSE
+                                                  : encodeDeviceId(playbackInfos[i].id) == deviceId;
+            if (matches) {
                 targetDeviceId = playbackInfos[i].id;
                 pDeviceId = &targetDeviceId;
                 resolvedName = playbackInfos[i].name;
-                found = true;
                 break;
             }
         }
-        if (!found) {
-            impl_->status.error = "Audio output device not found: " + deviceId;
+        if (pDeviceId == nullptr) {
+            impl_->status.error = deviceId.empty() ? "No system default audio output device"
+                                                   : "Audio output device not found: " + deviceId;
             return false;
         }
     }
@@ -274,10 +299,11 @@ bool MiniaudioBackend::start(const std::string& deviceId, unsigned sampleRate, u
     cfg.playback.format = ma_format_f32;
     cfg.playback.channels = 2;
     cfg.dataCallback = &Impl::dataCallback;
+    cfg.notificationCallback = &Impl::notificationCallback;
+    cfg.wasapi.noAutoStreamRouting = MA_TRUE;
     cfg.pUserData = impl_.get();
 
     impl_->callback = std::move(callback);
-    impl_->hasCallback.store(true, std::memory_order_release);
 
     ma_result initRes = ma_device_init(&impl_->context, &cfg, &impl_->device);
     if (initRes != MA_SUCCESS && sampleRate > 0) {
@@ -285,7 +311,6 @@ bool MiniaudioBackend::start(const std::string& deviceId, unsigned sampleRate, u
         initRes = ma_device_init(&impl_->context, &cfg, &impl_->device);
     }
     if (initRes != MA_SUCCESS) {
-        impl_->hasCallback.store(false, std::memory_order_release);
         impl_->callback = {};
         impl_->status.error = formatMaError("Failed to open audio output device", initRes);
         return false;
@@ -305,12 +330,15 @@ bool MiniaudioBackend::start(const std::string& deviceId, unsigned sampleRate, u
         impl_->scratchR.assign(requiredScratch, 0.0f);
     }
 
+    const unsigned periodFrames =
+        std::max(reqBufferSize, impl_->device.playback.internalPeriodSizeInFrames);
+    const unsigned nativeRate = impl_->device.playback.internalSampleRate;
+    const unsigned timeoutRate = nativeRate > 0 ? std::min(nativeRate, actualSampleRate)
+                                                : actualSampleRate;
+    impl_->output.arm(periodFrames, timeoutRate);
     const ma_result startRes = ma_device_start(&impl_->device);
     if (startRes != MA_SUCCESS) {
-        ma_device_uninit(&impl_->device);
-        impl_->deviceInitialized = false;
-        impl_->hasCallback.store(false, std::memory_order_release);
-        impl_->callback = {};
+        impl_->stopLocked();
         impl_->status.error = formatMaError("Failed to start audio output device", startRes);
         return false;
     }
@@ -326,7 +354,7 @@ bool MiniaudioBackend::start(const std::string& deviceId, unsigned sampleRate, u
     }
     impl_->status.sampleRate = actualSampleRate;
     impl_->status.bufferSize = reqBufferSize;
-    impl_->status.driverName = driverName();
+    impl_->status.driverName = impl_->driverNameLocked();
     impl_->status.outputPairIndex = 0;
     impl_->status.outputPairs = {{0, impl_->status.deviceName + " 1 + 2"}};
     impl_->status.inputChannels.clear();
@@ -353,9 +381,20 @@ AudioStatus MiniaudioBackend::status() const {
     AudioStatus out = impl_->status;
     if (impl_->deviceInitialized) {
         out.running = (ma_device_is_started(&impl_->device) != MA_FALSE);
+        if (!out.running) {
+            impl_->output.markLost();
+        }
+    }
+    if (outputLost()) {
+        out.running = false;
+        out.error = "Audio output disconnected";
     }
     out.xrunCount = impl_->xrunCount.load(std::memory_order_relaxed);
     return out;
+}
+
+bool MiniaudioBackend::outputLost() const noexcept {
+    return impl_->output.lost();
 }
 
 void MiniaudioBackend::resetXruns() {
@@ -428,6 +467,11 @@ void MultiDriverBackend::stop() {
 AudioStatus MultiDriverBackend::status() const {
     auto* cur = active();
     return cur ? cur->status() : AudioStatus{};
+}
+
+bool MultiDriverBackend::outputLost() const noexcept {
+    const auto* cur = active();
+    return cur != nullptr && cur->outputLost();
 }
 
 void MultiDriverBackend::resetXruns() {

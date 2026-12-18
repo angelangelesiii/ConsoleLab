@@ -290,23 +290,37 @@ struct AsioBackend::Impl {
     std::vector<float> scratchR;
     AudioCallback callback;
 
-    std::atomic<bool> running{false};
-    std::atomic<bool> resetRequested{false};
+    enum class ResetState { none, requested, consumed };
+    static_assert(std::atomic<ResetState>::is_always_lock_free);
+    detail::OutputLiveness output;
+    std::atomic<ResetState> reset{ResetState::none};
     std::atomic<uint64_t> xruns{0};
 
     ASIOCallbacks callbacks{};
 
+    void requestReset() noexcept {
+        if (output.active()) {
+            auto expected = ResetState::none;
+            reset.compare_exchange_strong(expected, ResetState::requested,
+                                          std::memory_order_acq_rel);
+        }
+    }
+
     void processBufferSwitch(long doubleBufferIndex) noexcept {
-        if (!running.load(std::memory_order_acquire)) {
+        if (output.stopped()) {
             return;
         }
         if (doubleBufferIndex < 0 || doubleBufferIndex > 1 || bufferSize == 0) {
             return;
         }
 
-        if (callback) {
+        const bool deliver = output.callbackArrived(detail::OutputLiveness::Clock::now()) &&
+                             reset.load(std::memory_order_acquire) == ResetState::none;
+        if (deliver) {
             callback(scratchL.data(), scratchR.data(), bufferSize);
-        } else {
+        }
+        if (!deliver || !output.active() ||
+            reset.load(std::memory_order_acquire) != ResetState::none) {
             std::fill_n(scratchL.data(), bufferSize, 0.0f);
             std::fill_n(scratchR.data(), bufferSize, 0.0f);
         }
@@ -321,7 +335,10 @@ struct AsioBackend::Impl {
         }
 
         if (postOutput && driver != nullptr) {
-            driver->outputReady();
+            const auto result = driver->outputReady();
+            if (result == ASE_HWMalfunction || result == ASE_NotPresent) {
+                output.markLost();
+            }
         }
     }
     static inline std::atomic<Impl*> activeImpl{nullptr};
@@ -340,9 +357,14 @@ struct AsioBackend::Impl {
         return params;
     }
 
-    static void sampleRateDidChangeCb(ASIOSampleRate /*sRate*/) {
+    static void sampleRateDidChangeCb(ASIOSampleRate sRate) {
         if (auto* impl = activeImpl.load(std::memory_order_acquire)) {
-            impl->resetRequested.store(true, std::memory_order_release);
+            // The ASIO SDK uses a zero rate for lost external clock or unknown rate.
+            if (!std::isfinite(sRate) || sRate <= 0.0) {
+                impl->output.markLost();
+            } else {
+                impl->requestReset();
+            }
         }
     }
 
@@ -367,7 +389,7 @@ struct AsioBackend::Impl {
             return 1L;
         case kAsioResetRequest:
             if (impl) {
-                impl->resetRequested.store(true, std::memory_order_release);
+                impl->requestReset();
             }
             return 1L;
         case kAsioResyncRequest:
@@ -413,7 +435,7 @@ bool AsioBackend::start(const std::string& deviceId, unsigned sampleRate, unsign
                         int outputPairIndex, AudioCallback callback) {
     std::lock_guard<std::mutex> driverLock(impl_->driverMutex);
     auto stopLocked = [&]() {
-        impl_->running.store(false, std::memory_order_release);
+        impl_->output.disarm();
         if (impl_->driver != nullptr) {
             (void)impl_->driver->stop();
             if (impl_->buffersCreated) {
@@ -434,6 +456,7 @@ bool AsioBackend::start(const std::string& deviceId, unsigned sampleRate, unsign
         impl_->activeBufferCount = 0;
         impl_->postOutput = false;
         impl_->callback = nullptr;
+        impl_->reset.store(Impl::ResetState::none, std::memory_order_relaxed);
         std::lock_guard<std::mutex> lock(impl_->statusMutex);
         impl_->status.running = false;
         impl_->status.driverName = "ASIO";
@@ -649,7 +672,6 @@ bool AsioBackend::start(const std::string& deviceId, unsigned sampleRate, unsign
         impl_->scratchR.assign(impl_->bufferSize, 0.0f);
         impl_->callback = callback;
         impl_->xruns.store(0, std::memory_order_relaxed);
-        impl_->resetRequested.store(false, std::memory_order_relaxed);
 
         impl_->callbacks.bufferSwitch = &Impl::bufferSwitchCb;
         impl_->callbacks.sampleRateDidChange = &Impl::sampleRateDidChangeCb;
@@ -671,9 +693,8 @@ bool AsioBackend::start(const std::string& deviceId, unsigned sampleRate, unsign
         impl_->buffersCreated = true;
         impl_->postOutput = (drv->outputReady() == ASE_OK);
 
-        impl_->running.store(true, std::memory_order_release);
+        impl_->output.arm(static_cast<unsigned>(chosenBuf), actualRate);
         if (drv->start() != ASE_OK) {
-            impl_->running.store(false, std::memory_order_release);
             failCandidate("Failed to start ASIO audio stream (" + chosen->description + ")");
             continue;
         }
@@ -706,7 +727,7 @@ void AsioBackend::stop() {
         return;
     }
     std::lock_guard<std::mutex> driverLock(impl_->driverMutex);
-    impl_->running.store(false, std::memory_order_release);
+    impl_->output.disarm();
 
     if (impl_->driver != nullptr) {
         (void)impl_->driver->stop();
@@ -732,6 +753,7 @@ void AsioBackend::stop() {
     impl_->activeBufferCount = 0;
     impl_->postOutput = false;
     impl_->callback = nullptr;
+    impl_->reset.store(Impl::ResetState::none, std::memory_order_relaxed);
 
     std::lock_guard<std::mutex> lock(impl_->statusMutex);
     impl_->status.running = false;
@@ -742,8 +764,16 @@ void AsioBackend::stop() {
 AudioStatus AsioBackend::status() const {
     std::lock_guard<std::mutex> lock(impl_->statusMutex);
     AudioStatus st = impl_->status;
+    if (outputLost()) {
+        st.running = false;
+        st.error = "ASIO audio output disconnected";
+    }
     st.xrunCount = impl_->xruns.load(std::memory_order_relaxed);
     return st;
+}
+
+bool AsioBackend::outputLost() const noexcept {
+    return impl_->output.lost();
 }
 
 void AsioBackend::resetXruns() {
@@ -759,7 +789,12 @@ bool AsioBackend::openControlPanel(void* /*parentHwnd*/) {
 }
 
 bool AsioBackend::consumeResetRequest() {
-    return impl_->resetRequested.exchange(false, std::memory_order_acq_rel);
+    if (outputLost()) {
+        return false;
+    }
+    auto expected = Impl::ResetState::requested;
+    return impl_->reset.compare_exchange_strong(expected, Impl::ResetState::consumed,
+                                                std::memory_order_acq_rel);
 }
 
 void AsioBackend::setOwnerWindow(void* hwnd) {

@@ -127,6 +127,7 @@ struct Shell {
     int menu = -1;
     string displaySessionTitle() const { return sessionTitle + (sessionDirty ? " *" : ""); }
     unsigned audioSampleRate = 48000;
+    bool outputOffline = false;
     string audioDriverName = "WASAPI";
     string auditionLabel = "MAIN L/R";
     size_t loadedAudioBytes = 0;

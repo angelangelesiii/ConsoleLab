@@ -26,8 +26,8 @@ AudioEngine::~AudioEngine() {
     stop();
 }
 
-bool AudioEngine::openBackendWithFallback(const std::string& deviceId, unsigned sampleRate,
-                                          unsigned bufferSize, int outputPairIndex) {
+bool AudioEngine::openOutput(const std::string& deviceId, unsigned sampleRate,
+                             unsigned bufferSize, int outputPairIndex) {
     fallbackWarning_.clear();
     audioProcessingEnabled_.store(false, std::memory_order_release);
 
@@ -45,20 +45,9 @@ bool AudioEngine::openBackendWithFallback(const std::string& deviceId, unsigned 
         engine_.process(outL, outR, frames);
     };
 
-    if (backend_->start(deviceId, sampleRate, bufferSize, outputPairIndex, callback)) {
-        return true;
-    }
-
-    if (!deviceId.empty()) {
-        const std::string firstError = backend_->status().error;
-        if (backend_->start("", sampleRate, bufferSize, 0, callback)) {
-            fallbackWarning_ = "Audio device '" + deviceId + "' unavailable" +
-                               (firstError.empty() ? "" : " (" + firstError + ")") +
-                               "; using System Default";
-            return true;
-        }
-    }
-    return false;
+    // An empty ID denotes a deliberate System Default request. Never retry a
+    // rejected device on a different endpoint while a session might be playing.
+    return backend_->start(deviceId, sampleRate, bufferSize, outputPairIndex, callback);
 }
 
 void AudioEngine::joinResampleJob(bool harvestIfMatching) {
@@ -265,7 +254,8 @@ bool AudioEngine::start(const Spec& spec, const Layout& layout, const Values& va
         lastPatchLayout_ = layout;
     }
 
-    const bool opened = openBackendWithFallback(deviceId, 0, bufferSize, 0);
+    const bool opened = openOutput(deviceId, 0, bufferSize, 0);
+    selectionRequired_ = !opened;
     const AudioStatus st = backend_->status();
 
     activeSampleRate_ = (opened && st.sampleRate > 0) ? st.sampleRate : 48000u;
@@ -310,25 +300,49 @@ bool AudioEngine::reconfigureDevice(const std::string& deviceId, unsigned buffer
     cfg.outputPairIndex = 0;
     cfg.outputGainDb = outputGainDb_;
     cfg.limiterEnabled = limiterEnabled_;
-    return reconfigureAudio(cfg);
+    return reconfigureAudio(cfg, Change::SelectDevice);
 }
 
-bool AudioEngine::reconfigureAudio(const AudioSettingsConfig& config) {
-    joinResampleJob(true);
+std::optional<double> AudioEngine::pollOutputLoss() {
+    if (!audioProcessingEnabled_.load(std::memory_order_acquire) || !backend_->outputLost()) {
+        return std::nullopt;
+    }
+    audioProcessingEnabled_.store(false, std::memory_order_release);
+    backend_->stop();
+    engine_.setTestTone(false);
+    selectionRequired_ = true;
+    const auto frame = engine_.readTelemetry().playheadFrame;
+    transportPlaying_ = false;
+    transportDoSeek_ = true;
+    transportSeekSec_ = static_cast<double>(frame) / activeSampleRate_;
+    return transportSeekSec_;
+}
+
+bool AudioEngine::reconfigureAudio(const AudioSettingsConfig& config, Change change) {
+    // A settings event can arrive between the loss notification and the next UI tick.
+    pollOutputLoss();
     audioProcessingEnabled_.store(false, std::memory_order_release);
     backend_->stop();
 
     if (!config.driver.empty()) {
         if (auto* multi = dynamic_cast<MultiDriverBackend*>(backend_.get())) {
-            multi->selectDriver(config.driver);
+            if (!multi->selectDriver(config.driver)) {
+                selectionRequired_ = true;
+                return false;
+            }
         }
     }
+    // Changing driver while offline updates the enumeration, but opens no device.
+    if (selectionRequired_ && change != Change::SelectDevice) {
+        return false;
+    }
+    joinResampleJob(true);
 
     const unsigned prevSampleRate = activeSampleRate_;
     const uint64_t processedBlocks = audioBlockCount_.load(std::memory_order_acquire);
     const dsp::TelemetryFrame tel = engine_.readTelemetry();
     const bool useTelemetryState = (processedBlocks > blockCountAtTransport_);
-    const bool wasPlaying = useTelemetryState ? tel.playing : transportPlaying_;
+    const bool wasPlaying = !selectionRequired_ && (useTelemetryState ? tel.playing : transportPlaying_);
     const double resumeSec =
         useTelemetryState
             ? static_cast<double>(tel.playheadFrame) / static_cast<double>(prevSampleRate)
@@ -337,8 +351,9 @@ bool AudioEngine::reconfigureAudio(const AudioSettingsConfig& config) {
                    : static_cast<double>(tel.playheadFrame) / static_cast<double>(prevSampleRate));
     const bool hadSeek = transportDoSeek_ || (resumeSec > 0.0);
 
-    if (!openBackendWithFallback(config.deviceId, config.sampleRate, config.bufferSize,
-                                 config.outputPairIndex)) {
+    if (!openOutput(config.deviceId, config.sampleRate, config.bufferSize, config.outputPairIndex)) {
+        selectionRequired_ = true;
+        engine_.setTestTone(false);
         return false;
     }
 
@@ -350,7 +365,9 @@ bool AudioEngine::reconfigureAudio(const AudioSettingsConfig& config) {
     setOutputGainDb(config.outputGainDb);
     setLimiterEnabled(config.limiterEnabled);
 
-    if (newSampleRate != prevSampleRate || !engine_.isPrepared()) {
+    // Reset fades, queued commands and limiter history before unmuting a new output.
+    if (selectionRequired_ || newSampleRate != prevSampleRate ||
+        newBufferSize != activeBufferSize_ || !engine_.isPrepared()) {
         activeSampleRate_ = newSampleRate;
         activeBufferSize_ = newBufferSize;
 
@@ -382,6 +399,7 @@ bool AudioEngine::reconfigureAudio(const AudioSettingsConfig& config) {
         activeBufferSize_ = newBufferSize;
     }
 
+    selectionRequired_ = false;
     audioProcessingEnabled_.store(true, std::memory_order_release);
     return true;
 }

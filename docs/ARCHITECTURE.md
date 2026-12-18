@@ -16,6 +16,12 @@ The workspace layout stores the desk origin and cloud bounds in world millimeter
 
 Transport view state only animates the player size. Both windows read the same clock, with millisecond formatting and a one-second playback lamp cycle.
 
+## Output loss and recovery
+
+Each output stream has a lock-free loss flag. A stop or reroute notification, a hardware error, or a callback gap longer than one second or eight periods (whichever is greater) latches silence. A late callback cannot clear it. Intentional teardown disarms detection first. A normal driver reset has its own request path.
+
+The control thread polls loss before handling a reset. The shared transport pauses at the last rendered frame, the test tone stops and the audio clock remains frozen. Only an explicit device choice may reopen the output, including System Default. A failed choice stays offline. On success the engine resets its fades, limiter and pending commands, then waits for Play. The silent example continues to use its independent clock.
+
 ## Portable sessions
 
 The UI captures a version 1 `.clsession` snapshot. A background job resolves its source files, maps each distinct stem to one portable name under `Audio/`, and writes a separate folder or ZIP. Both outputs use relative paths only. No samples, filesystem operations or compression enter the audio callback. Collect and export leave the open document and its saved fingerprint alone.

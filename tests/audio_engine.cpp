@@ -2113,6 +2113,8 @@ class NullAudioBackend final : public lab::audio::AudioBackend {
 
     void setFailDeviceId(std::string id) { failDeviceId_ = std::move(id); }
     void setFailAll(bool failAll) { failAll_ = failAll; }
+    void disconnect() { disconnected_ = true; }
+    bool outputLost() const noexcept override { return disconnected_; }
     void triggerResetRequest() { resetPending_.store(true, std::memory_order_release); }
     int controlPanelOpenedCount() const { return controlPanelOpened_; }
 
@@ -2151,6 +2153,8 @@ class NullAudioBackend final : public lab::audio::AudioBackend {
 
     void stop() override {
         status_.running = false;
+        disconnected_ = false;
+        resetPending_.store(false);
         callback_ = {};
     }
 
@@ -2193,6 +2197,7 @@ class NullAudioBackend final : public lab::audio::AudioBackend {
     unsigned configuredBufferSize_ = 256;
     std::string failDeviceId_;
     bool failAll_ = false;
+    bool disconnected_ = false;
     std::atomic<bool> resetPending_{false};
     lab::audio::AudioCallback callback_;
     lab::audio::AudioStatus status_;
@@ -2259,6 +2264,36 @@ void testAudioEngineLifecycleAndPlayback(const lab::Kit& kit) {
               snap.lamps.contains("room.r") && snap.lamps.contains("phones") &&
               snap.lamps.contains("phones.l") && snap.lamps.contains("phones.r"),
           "toUiSnapshot must include all meter keys read by Paint::draw()");
+
+    // Loss takes precedence over a queued reset. Replugging, changing the buffer
+    // or selecting a missing device must never route the stem to the speakers.
+    engine.setTestTone(true);
+    rawBackend->triggerResetRequest();
+    rawBackend->disconnect();
+    const auto pausedAt = engine.pollOutputLoss();
+    check(pausedAt && std::abs(*pausedAt - 2560.0 / 48000.0) < 1e-8,
+          "Loss captures the last rendered position");
+    check(!engine.status().running && !engine.testToneEnabled() && !engine.pollOutputLoss(),
+          "Loss stops the device and tone exactly once");
+    lab::audio::AudioSettingsConfig cfg;
+    cfg.bufferSize = 512;
+    check(!engine.reconfigureAudio(cfg) && !engine.status().running,
+          "Buffer changes cannot reopen a lost output");
+    rawBackend->setFailDeviceId("missing");
+    check(!engine.reconfigureDevice("missing", 256) && !engine.status().running,
+          "Failed recovery cannot open the default device");
+    check(engine.reconfigureDevice("usb-interface", 256), "Manual recovery opens chosen device");
+    const auto held = rawBackend->pumpBlocks(4);
+    const auto recovered = engine.pollTelemetry();
+    check(!recovered.playing && recovered.playheadFrame == 2560 &&
+              peakAbs(held.left) == 0 && peakAbs(held.right) == 0,
+          "Recovery is paused, with no previous audio or test tone");
+    engine.sendTransport(true, *pausedAt, false, false, 0.0, 10.0);
+    check(peakAbs(rawBackend->pumpBlocks(4).left) > 0.1f, "Play resumes the recovered session");
+    rawBackend->disconnect();
+    check(engine.pollOutputLoss().has_value() && engine.reconfigureDevice("", 256) &&
+              engine.status().deviceId.empty() && peakAbs(rawBackend->pumpBlocks(1).left) == 0,
+          "The user may choose System Default explicitly after a second loss");
 }
 
 void testAudioEngineSampleRateSwitch(const lab::Kit& kit) {
@@ -2318,7 +2353,24 @@ void testAudioEngineSampleRateSwitch(const lab::Kit& kit) {
           "Playhead must resume at scaled 96 kHz frame position and advance cleanly");
 }
 
-void testAudioEngineDeviceOpenFailureFallback(const lab::Kit& kit) {
+void testAudioEngineDeviceOpenFailure(const lab::Kit& kit) {
+    using Liveness = lab::audio::detail::OutputLiveness;
+    Liveness output;
+    output.arm(256, 48000);
+    const auto first = Liveness::Clock::now();
+    check(output.callbackArrived(first), "An uninterrupted stream can render");
+    check(!output.callbackArrived(first + std::chrono::seconds(2)) && output.lost(),
+          "A stalled stream cannot make sound on a late callback");
+    check(!output.callbackArrived(first + std::chrono::milliseconds(2010)),
+          "Callbacks alone cannot clear output loss");
+    output.disarm();
+    output.markLost();
+    check(!output.lost() && !output.active(), "Intentional teardown is not a disconnect");
+    output.arm(256, 48000);
+    output.markLost();
+    check(output.lost() && !output.callbackArrived(Liveness::Clock::now()),
+          "Reroute notifications silence the stream immediately");
+
     const auto board = lab::compose(kit.spec, kit.theme);
     const auto v = quietDeskDefaults(board);
 
@@ -2332,11 +2384,10 @@ void testAudioEngineDeviceOpenFailureFallback(const lab::Kit& kit) {
     check(engine.status().running && engine.status().error.empty(),
           "Default start must have no error");
 
-    check(engine.reconfigureDevice("missing-usb-dac", 256),
-          "reconfigureDevice with missing device must fall back to System Default");
-    const auto fallbackStatus = engine.status();
-    check(fallbackStatus.running && fallbackStatus.deviceId.empty() && !fallbackStatus.error.empty(),
-          "Fallback to System Default must run and record warning in status().error");
+    check(!engine.reconfigureDevice("missing-usb-dac", 256),
+          "A missing named device requires another explicit choice");
+    check(!engine.status().running && !engine.status().error.empty(),
+          "A rejected device reports an error and stays offline");
 
     rawBackend->setFailAll(true);
     check(!engine.reconfigureDevice("", 256),
@@ -2962,7 +3013,7 @@ void testAuditRegressions(const lab::Kit& kit) {
         cfg.bufferSize = 256;
         cfg.outputGainDb = -12.0f;
         cfg.limiterEnabled = false;
-        check(engine.reconfigureAudio(cfg),
+        check(engine.reconfigureAudio(cfg, lab::audio::AudioEngine::Change::SelectDevice),
               "reconfigureAudio must recover and prepare engine after failed initial start");
         check(!engine.limiterEnabled(), "reconfigureAudio must apply limiterEnabled");
         check(std::abs(engine.outputGainDb() - (-12.0f)) < 1e-4f,
@@ -2998,7 +3049,7 @@ int main(int argc, char** argv) {
         testDecodedAudioInConsoleEngine(kit);
         testAudioEngineLifecycleAndPlayback(kit);
         testAudioEngineSampleRateSwitch(kit);
-        testAudioEngineDeviceOpenFailureFallback(kit);
+        testAudioEngineDeviceOpenFailure(kit);
         testAudioEngineTopologyShrinkAuditionFallback(kit);
         testAudioEngineCalibrationAndControls(kit);
         testAudioEngineStereoLiveBreakNormalization(kit);

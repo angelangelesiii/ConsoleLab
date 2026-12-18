@@ -614,8 +614,27 @@ struct Desk : visage::ApplicationWindow {
         audioDropdownTotal = 0;
         buttons.clear();
     }
-    void reconfigureAudio(const audio::AudioSettingsConfig& nextCfg, bool forceRestart = false) {
-        const audio::AudioSettingsConfig prevCfg = audioSettings;
+    void holdForOutput(double position) {
+        audioStarted = false;
+        shell.outputOffline = true;
+        shell.outPeakL = shell.outPeakR = 0.f;
+        shell.limiting = false;
+        if (!shell.session.demo) {
+            shell.session.paused = shell.session.playing || shell.session.paused;
+            shell.session.playing = false;
+            shell.session.cursor = position;
+        }
+        cachedAudioStatus = audioEngine.status();
+        if (showAudioSettings)
+            refreshAudioDeviceList();
+        flash("Audio offline. Choose a device in Audio Settings.", 6);
+    }
+    void reconfigureAudio(const audio::AudioSettingsConfig& nextCfg, bool forceRestart = false,
+                          audio::AudioEngine::Change change = audio::AudioEngine::Change::Settings) {
+        if (interactive) {
+            if (const auto at = audioEngine.pollOutputLoss())
+                holdForOutput(*at);
+        }
         const bool driverChanged = nextCfg.driver != audioSettings.driver;
         const bool sameStream = !forceRestart && !driverChanged &&
                                 nextCfg.deviceId == audioSettings.deviceId &&
@@ -640,8 +659,9 @@ struct Desk : visage::ApplicationWindow {
         if (window())
             audioEngine.setOwnerWindow(window()->nativeHandle());
         const bool wasStarted = audioStarted;
-        if (audioEngine.reconfigureAudio(audioSettings)) {
+        if (audioEngine.reconfigureAudio(audioSettings, change)) {
             audioStarted = true;
+            shell.outputOffline = false;
             refreshAudioDeviceList();
             const auto& st = cachedAudioStatus;
             shell.audioSampleRate = st.sampleRate > 0 ? st.sampleRate : audioSettings.sampleRate;
@@ -670,34 +690,12 @@ struct Desk : visage::ApplicationWindow {
                       std::to_string(audioSettings.bufferSize) + " smp)");
             }
         } else {
-            audioStarted = false;
-            refreshAudioDeviceList();
-            const string errMsg =
-                cachedAudioStatus.error.empty() ? string("device error") : cachedAudioStatus.error;
-            if (driverChanged && cachedAudioDevices.empty() && wasStarted &&
-                !prevCfg.driver.empty()) {
-                // No drivers/devices exist for the requested backend — roll back to working driver.
-                const string failedDriver = audioSettings.driver;
-                audioSettings = prevCfg;
-                if (audioEngine.reconfigureAudio(audioSettings)) {
-                    audioStarted = true;
-                    refreshAudioDeviceList();
-                    shell.audioDriverName = audioSettings.driver;
-                    shell.audioSampleRate = cachedAudioStatus.sampleRate > 0
-                                                ? cachedAudioStatus.sampleRate
-                                                : audioSettings.sampleRate;
-                    flash("No " + failedDriver + " devices found — restored " + audioSettings.driver,
-                          4);
-                    return;
-                }
-            } else if (driverChanged && !cachedAudioDevices.empty() && showAudioSettings) {
-                // Backend has installed devices (e.g. ASIO drivers) — let the user pick one immediately.
+            holdForOutput(shell.session.cursor);
+            if (driverChanged && showAudioSettings) {
                 audioDropdown = AudioDropdown::Device;
                 audioDropdownScroll = 0;
-                flash("Choose an " + audioSettings.driver + " device from the list", 4);
-                return;
-            }
-            flash("Audio unavailable: " + errMsg, 5);
+            } else if (!cachedAudioStatus.error.empty())
+                flash("Audio unavailable: " + cachedAudioStatus.error, 5);
         }
     }
     void flash(string msg, double duration = 2) {
@@ -1320,9 +1318,12 @@ struct Desk : visage::ApplicationWindow {
             syncAudioSessionIfChanged();
             bool audioRunning = false;
             if (audioStarted) {
-                if (audioEngine.consumeBackendResetRequest()) {
+                if (const auto at = audioEngine.pollOutputLoss())
+                    holdForOutput(*at);
+                else if (audioEngine.consumeBackendResetRequest())
                     reconfigureAudio(audioSettings, true);
-                }
+            }
+            if (audioStarted) {
                 auto tel = audioEngine.pollTelemetry();
                 cachedAudioStatus = audioEngine.status();
                 const auto& st = cachedAudioStatus;
@@ -1364,9 +1365,8 @@ struct Desk : visage::ApplicationWindow {
                     shell.clipped = tel.outputClipped;
                 }
             }
-            const bool audioDriving = audioStarted && !shell.session.demo && audioRunning;
             if (previousTick > 0) {
-                if (!audioDriving)
+                if (shell.session.demo || !interactive)
                     shell.session.advance(dt);
                 shell.transportView.tick(dt);
             }
@@ -1419,6 +1419,7 @@ struct Desk : visage::ApplicationWindow {
         audioEngine.setLimiterEnabled(audioSettings.limiterEnabled);
         audioStarted = audioEngine.start(kit.spec, board, controls, audioSettings.deviceId,
                                          audioSettings.bufferSize);
+        shell.outputOffline = !audioStarted;
         {
             cachedAudioStatus = audioEngine.status();
             const auto& st = cachedAudioStatus;
@@ -2194,7 +2195,8 @@ struct Desk : visage::ApplicationWindow {
             return;
         }
         if (action == "audio:testtone") {
-            audioEngine.setTestTone(!audioEngine.testToneEnabled());
+            if (!shell.outputOffline)
+                audioEngine.setTestTone(!audioEngine.testToneEnabled());
             return;
         }
         if (action.starts_with("audio:driver:")) {
@@ -2208,7 +2210,7 @@ struct Desk : visage::ApplicationWindow {
             audioDropdown = AudioDropdown::None;
             auto next = audioSettings;
             next.deviceId = action.substr(10);
-            reconfigureAudio(next);
+            reconfigureAudio(next, false, audio::AudioEngine::Change::SelectDevice);
             return;
         }
         if (action.starts_with("audio:buf:")) {
@@ -2483,8 +2485,10 @@ struct Desk : visage::ApplicationWindow {
                         18.f, dim);
             buttons.emplace_back(closeBtn, "audio:close");
 
-            paint.label(c, "Adjust the audio settings to your setup.", labelX + (mw - 40.f) * .5f,
-                        my + 46.f, mw - 40.f, 12.5f, 0xff9fa6b0, false, true);
+            paint.label(c, shell.outputOffline ? "Select an output device, then press Play in the transport."
+                                               : "Adjust the audio settings to your setup.",
+                        labelX + (mw - 40.f) * .5f, my + 46.f, mw - 40.f, 12.5f,
+                        shell.outputOffline ? honey : 0xff9fa6b0, false, true);
 
             auto formatLatency = [](unsigned bs, unsigned sr) -> string {
                 unsigned rate = sr > 0 ? sr : 48000u;
@@ -2537,6 +2541,8 @@ struct Desk : visage::ApplicationWindow {
                 activeDevLabel = cachedAudioDevices.front().name;
             }
 
+            if (shell.outputOffline)
+                activeDevLabel = "Choose a device…";
             const unsigned activeSr =
                 audioSettings.sampleRate > 0 ? audioSettings.sampleRate
                                              : (st.sampleRate > 0 ? st.sampleRate : 48000u);
@@ -2657,14 +2663,15 @@ struct Desk : visage::ApplicationWindow {
             }
             const bool toneOn = audioEngine.testToneEnabled();
             Rect testBtn{ctrlX + 44.f, my + 388.f, 140.f, 26.f};
-            const bool testHov = testBtn.contains(stage.mouse.x, stage.mouse.y);
+            const bool testHov = !shell.outputOffline && testBtn.contains(stage.mouse.x, stage.mouse.y);
             c.setColor(toneOn ? 0xff226688 : (testHov ? 0xff3d424a : 0xff2e3239));
             c.roundedRectangle(testBtn.x, testBtn.y, testBtn.w, testBtn.h, 4.f);
             c.setColor(toneOn ? 0xff4fd2ff : 0xff484d56);
             c.roundedRectangleBorder(testBtn.x, testBtn.y, testBtn.w, testBtn.h, 4.f, 1.f);
             paint.label(c, toneOn ? "Stop" : "Play", testBtn.x + testBtn.w * .5f, testBtn.y + 13.f,
-                        testBtn.w - 12.f, 13.5f, ink);
-            buttons.emplace_back(testBtn, "audio:testtone");
+                        testBtn.w - 12.f, 13.5f, shell.outputOffline ? dim : ink);
+            if (!shell.outputOffline)
+                buttons.emplace_back(testBtn, "audio:testtone");
 
             // Footer divider + Safety Limiter toggle + status/xruns + blue OK button.
             c.setColor(0xff2c3037);
@@ -2681,7 +2688,7 @@ struct Desk : visage::ApplicationWindow {
             buttons.emplace_back(limBtn, "audio:limiter");
 
             const string stateTxt =
-                (st.running ? "Running" : (!st.error.empty() ? "Offline" : "Ready")) +
+                (shell.outputOffline ? "Offline" : st.running ? "Running" : "Ready") +
                 string(" · ") + std::to_string(st.xrunCount) + " xruns";
             paint.label(c, stateTxt, mx + 152.f + 98.f, my + 444.f, 194.f, 12.f,
                         st.running ? 0xff8dc4e6 : 0xff8a919c, false, true);
@@ -2767,7 +2774,7 @@ struct Desk : visage::ApplicationWindow {
                     items.emplace_back("audio:dev:" + d.id, d.name);
                 if (items.empty())
                     items.emplace_back("", "No ASIO drivers installed");
-                drawDropdownList(deviceRect, items, "audio:dev:" + audioSettings.deviceId);
+                drawDropdownList(deviceRect, items, shell.outputOffline ? "" : "audio:dev:" + audioSettings.deviceId);
             } else if (audioDropdown == AudioDropdown::Buffer) {
                 std::vector<unsigned> sizes = st.supportedBufferSizes;
                 if (sizes.empty())
@@ -4101,6 +4108,33 @@ struct Desk : visage::ApplicationWindow {
                       "Escape closes Audio Settings modal and stops Test Audio");
                 check(!audioEngine.status().running,
                       "Headless review never opens OS audio device");
+                {
+                    const bool wasDemo = s.demo, wasPlaying = s.playing, wasPaused = s.paused;
+                    const double heldCursor = s.cursor;
+                    s.demo = false;
+                    s.playing = true;
+                    holdForOutput(83.);
+                    tracks.keyPress(visage::KeyEvent(Key::Space, 0, true));
+                    repaint(*this);
+                    check(showAudioSettings && !s.playing && s.paused && s.cursor == 83.,
+                          "Offline Tracks playback opens Audio Settings at the held cursor");
+                    check(std::none_of(buttons.begin(), buttons.end(), [](const auto& b) {
+                              return b.second == "audio:testtone";
+                          }), "Offline output cannot start a test tone");
+                    shot(*this, "audio-offline");
+                    closeAudioSettings();
+                    ui::Shell demoShell;
+                    demoShell.outputOffline = true;
+                    demoShell.session = Session::example();
+                    demoShell.transport(A::Play);
+                    check(demoShell.session.playing, "Silent demo remains available offline");
+                    s.demo = wasDemo;
+                    s.playing = wasPlaying;
+                    s.paused = wasPaused;
+                    s.cursor = heldCursor;
+                    shell.outputOffline = false;
+                    noticeUntil = 0;
+                }
                 // Regression HIGH-05: Reset board zeroes faders while preserving aux/fx master sendUnity.
                 {
                     controls["ch1.level"] = unity;

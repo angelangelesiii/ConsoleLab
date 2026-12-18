@@ -707,6 +707,8 @@ string Shell::outputGainLabel() const {
     return buf;
 }
 string Shell::audioInfoLine() const {
+    if (outputOffline && !session.demo)
+        return "Audio offline · Play to choose device";
     char rateBuf[24];
     if (audioSampleRate % 1000u == 0)
         std::snprintf(rateBuf, sizeof(rateBuf), "%u kHz", audioSampleRate / 1000u);
@@ -750,6 +752,11 @@ bool Shell::transport(A a) {
         session.playing = session.paused = false;
         break;
     case A::Play:
+        if (outputOffline && !session.demo) {
+            if (onSessionAction)
+                onSessionAction(A::AudioSettings);
+            return true;
+        }
         if (!session.playing) {
             session.play();
             break;

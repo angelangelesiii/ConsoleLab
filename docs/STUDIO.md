@@ -50,6 +50,10 @@ The orange mark identifies the app and `.clsession` documents. Ordinary ZIP file
 - On macOS, open `build/ConsoleLab.app` or copy it to Applications. The app advertises the session type to Finder.
 - On Linux, run `python3 tools/register-session-linux.py` from the repository in your desktop session. It uses `update-mime-database`, `update-desktop-database` and `xdg-mime`. An optional executable path selects a different build.
 
+### If the audio interface disconnects
+
+Playback pauses in both windows. Press Play to open **Audio Settings**, or open it from **Edit**. Choose a working device, even if you reconnected the same interface. You can explicitly choose **System Default** where available. Close the dialog and press Play when ready to resume. Changing the buffer, switching drivers or plugging the interface back in cannot start playback by itself.
+
 ## Source Cloud
 
 There is one movable output per audio channel. Each colored playback tag carries a play triangle, track number and name. A stereo track creates separate L and R sources. A live tag has a white dot and a red background. New sessions start empty (0 playback tracks, 0 simulated live inputs); add live inputs in `F2` or load the Night Session example (`File → Load example`) for 5 demo tracks and 10 simulated live inputs. No audio input device is opened.

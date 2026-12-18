@@ -5,6 +5,7 @@
 #include <future>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -21,6 +22,7 @@ namespace lab::audio {
 
 class AudioEngine {
   public:
+    enum class Change { Settings, SelectDevice };
     explicit AudioEngine(std::unique_ptr<AudioBackend> backend = nullptr);
     ~AudioEngine();
 
@@ -31,7 +33,9 @@ class AudioEngine {
                const std::string& deviceId = "", unsigned bufferSize = 256);
     void stop();
     bool reconfigureDevice(const std::string& deviceId, unsigned bufferSize);
-    bool reconfigureAudio(const AudioSettingsConfig& config);
+    bool reconfigureAudio(const AudioSettingsConfig& config, Change change = Change::Settings);
+    // Control thread only. On loss, quiesce the device and return the last rendered time.
+    std::optional<double> pollOutputLoss();
 
     std::vector<std::string> availableDrivers() const;
     std::vector<AudioDeviceInfo> outputDevices() const;
@@ -105,8 +109,8 @@ class AudioEngine {
         std::vector<std::pair<const DecodedAudio*, std::shared_ptr<const DecodedAudio>>> clips;
     };
 
-    bool openBackendWithFallback(const std::string& deviceId, unsigned sampleRate,
-                                 unsigned bufferSize, int outputPairIndex);
+    bool openOutput(const std::string& deviceId, unsigned sampleRate, unsigned bufferSize,
+                    int outputPairIndex);
     void joinResampleJob(bool harvestIfMatching);
     void publishSessionAndPatch(
         const Layout& patchLayout,
@@ -121,6 +125,7 @@ class AudioEngine {
 
     std::atomic<bool> audioProcessingEnabled_{false};
     std::atomic<uint64_t> audioBlockCount_{0};
+    bool selectionRequired_ = false;
 
     unsigned activeSampleRate_ = 48000;
     unsigned activeBufferSize_ = 256;

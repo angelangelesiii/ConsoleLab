@@ -33,6 +33,7 @@ class AsioBackend final : public AudioBackend {
                int outputPairIndex, AudioCallback callback) override;
     void stop() override;
     AudioStatus status() const override;
+    bool outputLost() const noexcept override;
     void resetXruns() override;
     bool supportsControlPanel() const override { return true; }
     bool openControlPanel(void* parentHwnd = nullptr) override;
