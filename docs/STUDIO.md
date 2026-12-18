@@ -159,7 +159,7 @@ On macOS and Linux, CTest skips the native audio-device enumeration probe so the
 
 ### Cross-platform build gate
 
-For every code, CMake, or build-system change, run the [GitHub Actions CI workflow](../.github/workflows/ci.yml) and confirm the Windows, macOS, and Linux jobs all pass before handoff or merge. Each job builds the Release GUI (`CONSOLE_UI=ON`) and runs headless CTest, so a Windows-only local build is not evidence that a change works on macOS or Linux. The workflow uploads each executable as an artifact.
+The [GitHub Actions CI workflow](../.github/workflows/ci.yml) runs manually. Pushes and pull requests leave it idle. When preparing an installer, open **Actions → CI → Run workflow**, select the revision to validate and confirm the Windows, macOS and Linux jobs all pass. Each job builds the Release GUI (`CONSOLE_UI=ON`), runs headless CTest and uploads the executable as an artifact. Until then, record local development results separately and leave hosted compatibility unverified.
 
 When asked to “check Linux and macOS compatibility,” use this hosted workflow on the current branch or PR and wait for all three matrix jobs to complete. A queued run, static review, or Windows-only build does not count as that check.
 

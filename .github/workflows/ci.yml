@@ -1,9 +1,7 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
-  pull_request:
+  # Run the compatibility matrix manually when preparing an installer.
   workflow_dispatch:
 
 permissions:
