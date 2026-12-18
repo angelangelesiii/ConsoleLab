@@ -293,7 +293,8 @@ void checkSnapshotHandoff(const lab::Kit& kit) {
           "the matching replacement patch did not restore its signal");
 }
 
-void runRate(ConsoleEngine& engine, const lab::Kit& kit, unsigned rate, size_t configuredPeriod) {
+void runRate(ConsoleEngine& engine, const lab::Kit& kit, unsigned rate, size_t configuredPeriod,
+             bool processing = true) {
     auto spec = kit.spec;
     spec.inputs = spec.presets.rbegin()->first;
     spec.counts = {spec.inputs, 0};
@@ -322,10 +323,23 @@ void runRate(ConsoleEngine& engine, const lab::Kit& kit, unsigned rate, size_t c
             values[id + "." + lab::auxName(aux)] = lab::sendUnity;
         }
         values[id + ".fx"] = lab::sendUnity;
+        if (processing) {
+            values[id + ".cut"] = 1.f;
+            values[id + ".hi"] = .6f;
+            values[id + ".mid"] = .35f;
+            values[id + ".low"] = .57f;
+            if (!layout.strips[i].stereo)
+                values[id + ".comp"] = .58f;
+        }
         const auto trackId = static_cast<lab::TrackId>(i + 1);
         session->tracks.push_back({trackId, 1.0f, true, 1, {{0, rate, reader}}});
         patch->strips[i].line = {static_cast<int>(i), 0, 1.0f, false, false, true};
     }
+    values["fx.level"] = lab::sendUnity;
+    values["return.level"] = lab::unity;
+    values["return.main"] = processing ? 1.f : 0.f;
+    for (size_t i = 0; processing && i < spec.bands.size(); ++i)
+        values["geq" + std::to_string(i)] = (i % 2 == 0) ? .6f : .4f;
     const auto graph = compileGraph(spec, layout, values, rate, configuredPeriod);
     engine.prepare(graph, rate, configuredPeriod);
     engine.setSessionAndPatch(session, patch);
@@ -367,6 +381,13 @@ void runRate(ConsoleEngine& engine, const lab::Kit& kit, unsigned rate, size_t c
         }
         if (block % 29 == 0) {
             engine.setParam(static_cast<uint32_t>(mute), block % 58 == 0 ? 1.0f : 0.0f);
+        }
+        if (block % 47 == 0) {
+            const auto program = (block / 47) % spec.effects.size();
+            engine.setParam(static_cast<uint32_t>(graph->fxReturn.select),
+                            float(program) / float(spec.effects.size() - 1));
+            engine.setParam(static_cast<uint32_t>(graph->master.route), float(program % 2));
+            engine.setParam(static_cast<uint32_t>(graph->strips.front().freq), float(program % 2));
         }
         if (block % 79 == 0) {
             const auto seek = loopIn + static_cast<int64_t>(block) * 13 % (loopOut - loopIn);
@@ -411,7 +432,8 @@ void runRate(ConsoleEngine& engine, const lab::Kit& kit, unsigned rate, size_t c
 
     std::sort(deadlinePercent.begin(), deadlinePercent.end());
     std::sort(configuredDeadlinePercent.begin(), configuredDeadlinePercent.end());
-    std::cout << rate << " Hz, " << configuredPeriod << " configured frames, " << blocks
+    std::cout << (processing ? "Active " : "Neutral ") << rate << " Hz, " << configuredPeriod
+              << " configured frames, " << blocks
               << " callbacks, " << totalFrames << " frames, mixed p50/p95/p99 deadline use "
               << deadlinePercent[(blocks - 1) * 50 / 100] << "%/"
               << deadlinePercent[(blocks - 1) * 95 / 100] << "%/"
@@ -432,6 +454,7 @@ int main(int argc, char** argv) {
         ConsoleEngine engine;
         std::cout << std::fixed << std::setprecision(2);
         runRate(engine, kit, 44100, 128);
+        runRate(engine, kit, 48000, 256, false);
         runRate(engine, kit, 48000, 256);
         runRate(engine, kit, 88200, 512);
         runRate(engine, kit, 96000, 1024);

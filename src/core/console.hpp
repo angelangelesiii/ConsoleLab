@@ -94,13 +94,30 @@ struct Layout {
 };
 Layout compose(const Spec&, const Theme&);
 void restore(Values& fresh, const Values& previous);
+struct MonitorSource {
+    enum class Kind { Main, Channel, Aux, Group, Fx, Return, Master };
+    Kind kind = Kind::Main;
+    size_t index = 0, count = 0;
+    void add(Kind source, size_t position = 0) noexcept {
+        if (kind == Kind::Channel && source != Kind::Channel)
+            return;
+        if (source == Kind::Channel && kind != source)
+            count = 0;
+        kind = source;
+        index = position;
+        ++count;
+    }
+    string label(const Layout& layout) const;
+};
 struct Snapshot {
     Values lamps;
     bool listening = false, afl = false;
+    MonitorSource monitor;
 };
 class TapTempo {
   public:
     void tap(double seconds);
+    float tappedValue(const Program& program, float previous) const;
     bool lit(double seconds) const;
 
   private:

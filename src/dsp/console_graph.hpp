@@ -13,6 +13,7 @@
 #include "core/stage.hpp"
 #include "dsp/rt_primitives.hpp"
 #include "dsp/channel.hpp"
+#include "dsp/stereo_fx.hpp"
 
 namespace lab::dsp {
 
@@ -253,6 +254,10 @@ struct SubState {
 };
 
 struct FxReturnState {
+    StereoFx processor;
+    size_t tailFrames = 0;
+    int program = -1;
+    float parameter = -1.f;
     LinearRamp fxMuteGain;
     LinearRamp fxAflGain;
     LinearRamp retMuteGain;

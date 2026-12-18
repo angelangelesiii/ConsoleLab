@@ -181,6 +181,8 @@ void selectAuditionSample(AuditionTarget target, const ConsoleGraph& g, size_t k
 ConsoleEngine::ConsoleEngine() {
     outputGain_.reset(1.0f);
     playGain_.reset(0.0f);
+    tailGain_.reset(1.f);
+    clearingTails_ = false;
     auditionFade_.reset(1.0f);
     const uint32_t packed = packAudition(currentAudition_);
     desiredAudition_.store(packed, std::memory_order_relaxed);
@@ -422,6 +424,8 @@ void ConsoleEngine::drainCommands(ConsoleGraph* graph, uint64_t activeGraphGen,
         const bool validLoop = looping_ && (loopOut_ > loopIn_);
 
         if (tcmd.playing) {
+            clearingTails_ = false;
+            tailGain_.setTarget(1.f, sampleRate_, 5.f);
             if (!requestedPlaying_) {
                 if (tcmd.doSeek) {
                     seekWithXfade(clampFrame(tcmd.seekFrame));
@@ -449,6 +453,10 @@ void ConsoleEngine::drainCommands(ConsoleGraph* graph, uint64_t activeGraphGen,
                 playingActive_ = true;
             }
         } else {
+            if (tcmd.doSeek) {
+                clearingTails_ = true;
+                tailGain_.setTarget(0.f, sampleRate_, 5.f);
+            }
             if (requestedPlaying_ || playingActive_) {
                 playGain_.setTarget(0.0f, sampleRate_, 5.0f);
                 if (tcmd.doSeek) {
@@ -967,7 +975,7 @@ void ConsoleEngine::processSubBlock(ConsoleGraph& g, const AudioSessionSnapshot*
             telemetry.reductionDb[i] = st.channel.reductionDb();
     }
 
-    // 2. FX Master & Dry FX Return (never feeds back into fxBus).
+    // 2. Dry FX master and independent stereo wet return. Never feed the return into fxBus.
     {
         const auto& fxr = g.fxReturn;
         auto& st = g.fxReturnState;
@@ -985,6 +993,43 @@ void ConsoleEngine::processSubBlock(ConsoleGraph& g, const AudioSessionSnapshot*
         for (size_t a = 0; a < auxCount && fxSettled; ++a)
             if (!paramSettled(g, fxr.retAux[a]))
                 fxSettled = false;
+
+        const auto audible = [](const LinearRamp& ramp) {
+            return ramp.active() || ramp.current() > 0;
+        };
+        bool routed = audible(st.retMainAssign) || audible(st.retAflGain);
+        for (size_t grp = 0; grp < groupCount; ++grp)
+            routed |= audible(st.retSubAssign[grp]);
+        for (size_t a = 0; a < auxCount; ++a)
+            routed |= g.target(fxr.retAux[a]) > 0 || !paramSettled(g, fxr.retAux[a]);
+        const bool enabled = routed && audible(st.retMuteGain) &&
+                             (g.target(fxr.retLevel) > 0 || !paramSettled(g, fxr.retLevel));
+        const int program = g.spec.program(g.target(fxr.select));
+        const auto& effect = g.spec.effects[static_cast<size_t>(program)];
+        const float value = std::lerp(effect.low, effect.high, g.target(fxr.value, .5f));
+        if (program != st.program || value != st.parameter) {
+            st.program = program;
+            st.parameter = value;
+            st.processor.setProgram(program, value);
+        }
+        if (!enabled && st.tailFrames) {
+            st.processor.clear();
+            st.tailFrames = 0;
+        }
+        // A quiet interval must span even the longest delay before declaring the tail silent.
+        const auto hold = static_cast<size_t>(1.25 * g.sampleRate);
+        const auto wet = [&](float send, float gain, float& left, float& right) {
+            left = right = 0;
+            if (!enabled || (st.tailFrames == 0 && send == 0))
+                return;
+            st.processor.process(send, left, right);
+            if (send != 0 || std::max(std::abs(left), std::abs(right)) > 1.e-6f)
+                st.tailFrames = hold;
+            else if (--st.tailFrames == 0)
+                st.processor.clear();
+            left *= gain;
+            right *= gain;
+        };
 
         if (fxSettled) {
             const float fxGain =
@@ -1009,13 +1054,10 @@ void ConsoleEngine::processSubBlock(ConsoleGraph& g, const AudioSessionSnapshot*
                     g.aflBusL[k] += fxS * fxAfl;
                     g.aflBusR[k] += fxS * fxAfl;
                 }
-                const float rL = fxS * retGain;
-                const float rR = rL;
-                g.retL[k] = rL;
-                g.retR[k] = rR;
-                const float absR = std::abs(rL);
-                retPeakL = std::max(retPeakL, absR);
-                retPeakR = std::max(retPeakR, absR);
+                wet(fxS, retGain, g.retL[k], g.retR[k]);
+                const float rL = g.retL[k], rR = g.retR[k];
+                retPeakL = std::max(retPeakL, std::abs(rL));
+                retPeakR = std::max(retPeakR, std::abs(rR));
                 if (retAfl > 0.0f) {
                     g.aflBusL[k] += rL * retAfl;
                     g.aflBusR[k] += rR * retAfl;
@@ -1032,7 +1074,7 @@ void ConsoleEngine::processSubBlock(ConsoleGraph& g, const AudioSessionSnapshot*
                 }
                 for (size_t a = 0; a < auxCount; ++a) {
                     if (retAuxVal[a] > 0.0f) {
-                        g.auxBus[a][k] += rL * retAuxVal[a];
+                        g.auxBus[a][k] += .5f * (rL + rR) * retAuxVal[a];
                     }
                 }
             }
@@ -1052,10 +1094,8 @@ void ConsoleEngine::processSubBlock(ConsoleGraph& g, const AudioSessionSnapshot*
 
                 const float retGain =
                     st.retMuteGain.next() * faderTaper(paramAt(g, fxr.retLevel, unity, 0));
-                const float rL = fxS * retGain;
-                const float rR = fxS * retGain;
-                g.retL[k] = rL;
-                g.retR[k] = rR;
+                wet(fxS, retGain, g.retL[k], g.retR[k]);
+                const float rL = g.retL[k], rR = g.retR[k];
                 retPeakL = std::max(retPeakL, std::abs(rL));
                 retPeakR = std::max(retPeakR, std::abs(rR));
 
@@ -1359,6 +1399,27 @@ void ConsoleEngine::processSubBlock(ConsoleGraph& g, const AudioSessionSnapshot*
         telemetry.phonesR = phonesPkR;
     }
 
+    // Stop-and-rewind must also fade stored energy. Pausing or reaching the end
+    // of a clip leaves reverb and echo tails free to decay naturally.
+    if (tailGain_.active() || tailGain_.current() == 0.f) {
+        for (size_t k = 0; k < n; ++k) {
+            const float fade = tailGain_.next();
+            outL[k] *= fade;
+            outR[k] *= fade;
+        }
+        if (clearingTails_ && !tailGain_.active()) {
+            g.fxReturnState.processor.clear();
+            g.fxReturnState.tailFrames = 0;
+            for (auto& strip : g.stripStates)
+                strip.channel.clearHistory();
+            for (auto& band : g.masterState.mainEq)
+                band.clearHistory();
+            for (auto& band : g.masterState.auxEq)
+                band.clearHistory();
+            clearingTails_ = false;
+        }
+    }
+
     // 6. Calibrated -18 dBFS Test Tone (straight to hardware output before safety limiter & meters).
     testTone_.addStereo(outL, outR, n);
 
@@ -1432,6 +1493,25 @@ void ConsoleEngine::process(float* outL, float* outR, size_t frames) noexcept {
 
     telemetry.pflActive = graph->anyPflActive || (graph->masterState.pflMonitorMix.current() > 0.0f);
     telemetry.aflActive = graph->anyAflActive || (graph->masterState.aflMonitorMix.current() > 0.0f);
+    using Kind = MonitorSource::Kind;
+    if (graph->anyPflActive) {
+        for (size_t i = 0; i < graph->stripStates.size(); ++i)
+            if (graph->stripStates[i].pflGain.target() > 0)
+                telemetry.monitor.add(Kind::Channel, i);
+    } else if (graph->anyAflActive) {
+        for (size_t i = 0; i < graph->auxStates.size(); ++i)
+            if (graph->auxStates[i].aflGain.target() > 0)
+                telemetry.monitor.add(Kind::Aux, i);
+        for (size_t i = 0; i < graph->subStates.size(); ++i)
+            if (graph->subStates[i].aflGain.target() > 0)
+                telemetry.monitor.add(Kind::Group, i);
+        if (graph->fxReturnState.fxAflGain.target() > 0)
+            telemetry.monitor.add(Kind::Fx);
+        if (graph->fxReturnState.retAflGain.target() > 0)
+            telemetry.monitor.add(Kind::Return);
+        if (graph->masterState.mainAflGain.target() > 0)
+            telemetry.monitor.add(Kind::Master);
+    }
     telemetry.outputClipped = outputClipLatched_.load(std::memory_order_relaxed);
     telemetry.playheadFrame = playheadFrame_;
     telemetry.playing = playingActive_;

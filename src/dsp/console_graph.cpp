@@ -324,6 +324,7 @@ std::shared_ptr<ConsoleGraph> compileGraph(const Spec& spec, const Layout& layou
     {
         auto& fxr = g->fxReturn;
         auto& st = g->fxReturnState;
+        st.processor.prepare(g->sampleRate);
         fxr.fxLevel = g->findParam("fx.level");
         fxr.select = g->findParam("fx.select");
         fxr.value = g->findParam("fx.value");

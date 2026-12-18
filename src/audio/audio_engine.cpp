@@ -682,6 +682,7 @@ Snapshot AudioEngine::toUiSnapshot(const Spec& spec, const Layout& layout, const
     lamps["R"] = lastTelemetry_.monitorR;
     out.listening = lastTelemetry_.pflActive;
     out.afl = lastTelemetry_.aflActive;
+    out.monitor = lastTelemetry_.monitor;
 
     lamps["room.l"] = lastTelemetry_.roomL;
     lamps["room.r"] = lastTelemetry_.roomR;

@@ -877,6 +877,7 @@ void testFullRoutingTruthTable(const lab::Kit& kit) {
         };
         const auto near = [](float a, float b) { return std::abs(a - b) < .002f; };
         auto tel = read();
+        check(tel.monitor.label(board) == "PFL · CH 1", "Live monitor source names the PFL channel");
         check(near(tel.mainL, .399f) && near(tel.auxSig[0], .2f) && near(tel.monitorL, .2f),
               "GEQ on MAIN must leave AUX and PFL flat");
         setParamById(engine, *graph, "geq.main", 0.f);
@@ -894,6 +895,14 @@ void testFullRoutingTruthTable(const lab::Kit& kit) {
         setParamById(engine, *graph, "ch1.comp", 1.f);
         tel = read();
         check(tel.reductionDb[0] > 6.f, "Gain reduction follows the compressor before EQ");
+        setParamById(engine, *graph, "aux1.afl", 1.f);
+        setParamById(engine, *graph, "ch2.pfl", 1.f);
+        check(read().monitor.label(board) == "PFL · 2 channels", "Multiple PFL overrides AFL");
+        setParamById(engine, *graph, "ch1.pfl", 0.f);
+        setParamById(engine, *graph, "ch2.pfl", 0.f);
+        check(read().monitor.label(board) == "AFL · AUX 1", "Resume AFL after clearing PFL");
+        setParamById(engine, *graph, "aux1.afl", 0.f);
+        check(read().monitor.label(board) == "MAIN", "Resume MAIN after clearing AFL");
     }
 
     // 1. Pre/Post AUX sends under channel mute & fader 0.
@@ -1041,12 +1050,14 @@ void testFullRoutingTruthTable(const lab::Kit& kit) {
               "SubA mute must silence both sub legs and MAIN contribution");
     }
 
-    // 5. Dry FX path (ch1.fx -> fx.level -> return.level -> return.main / return.subA / return.aux3) with zero feedback.
+    // 5. FX OUT stays dry. Only the delayed wet signal reaches return destinations.
     {
         auto v = quietDeskDefaults(board);
         v["ch1.mic"] = 0.0f;
         v["ch1.gain"] = lab::lineGainUnityPos;
         v["ch1.fx"] = lab::sendUnity;
+        v["fx.select"] = 8.f / float(kit.spec.effects.size() - 1); // Slapback
+        v["fx.value"] = 0.f;
         v["fx.level"] = lab::sendUnity;
         v["return.level"] = lab::unity;
         v["return.main"] = 1.0f;
@@ -1067,11 +1078,19 @@ void testFullRoutingTruthTable(const lab::Kit& kit) {
         engine.setTransport(true, 0, true, false, 0, 0);
 
         pumpBlocks(engine, outL, outR, 4);
-        const auto tel = engine.readTelemetry();
-        check(std::abs(tel.fxSig - 0.2f) < 1e-3f && std::abs(tel.returnL - 0.2f) < 1e-3f &&
-                  std::abs(tel.mainL - 0.2f) < 1e-3f && tel.subL[0] < 1e-6f &&
-                  std::abs(tel.subR[0] - 0.2f) < 1e-3f && std::abs(tel.auxSig[2] - 0.2f) < 1e-3f,
-              "Dry FX send->return path must feed main/sub/aux accurately without feedback");
+        auto tel = engine.readTelemetry();
+        check(std::abs(tel.fxSig - .2f) < 1e-3f && tel.returnL == 0 && tel.mainL == 0,
+              "FX OUT precedes the first repeat without dry leakage");
+        pumpBlocks(engine, outL, outR, 10);
+        tel = engine.readTelemetry();
+        check(tel.returnL > .05f && tel.returnR > .05f && tel.mainL == tel.returnL &&
+                  tel.subL[0] == 0 && tel.subR[0] == tel.returnR && tel.auxSig[2] > .01f &&
+                  std::abs(tel.fxSig - .2f) < 1e-3f, "Wet stereo return routes without feedback");
+        setParamById(engine, *graph, "return.mute", 1);
+        pumpBlocks(engine, outL, outR, 4);
+        tel = engine.readTelemetry();
+        check(tel.mainL == 0 && tel.returnR == 0 && tel.fxSig > .1f,
+              "Return mute leaves dry FX output active");
     }
 
     // 6. PFL > AFL > MAIN priority, MAIN untouched, and room/phones local controls.

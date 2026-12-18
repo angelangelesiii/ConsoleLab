@@ -34,6 +34,34 @@ float sendGain(float position) {
     return (position / sendUnity) * std::pow(10.f, slope * (position - sendUnity));
 }
 
+string MonitorSource::label(const Layout& layout) const {
+    if (kind == Kind::Channel) {
+        if (count > 1)
+            return "PFL · " + std::to_string(count) + " channels";
+        return index < layout.strips.size() ? "PFL · CH " + layout.strips[index].number : "PFL";
+    }
+    if (count > 1)
+        return "AFL · " + std::to_string(count) + " buses";
+    switch (kind) {
+    case Kind::Aux: return "AFL · AUX " + std::to_string(index + 1);
+    case Kind::Group: return "AFL · SUB " + std::to_string(index * 2 + 1) + "-" + std::to_string(index * 2 + 2);
+    case Kind::Fx: return "AFL · FX";
+    case Kind::Return: return "AFL · FX RETURN";
+    case Kind::Master: return "AFL · MAIN";
+    default: return "MAIN";
+    }
+}
+
+float TapTempo::tappedValue(const Program& program, float previous) const {
+    if (period <= 0 || (program.parameter != "Time" && program.parameter != "Rate"))
+        return previous;
+    float physical = float(program.unit == "Hz" ? 1. / period : period * 1000.);
+    // Keep a rhythmic subdivision when the tapped beat exceeds the delay range.
+    while (physical > program.high && physical * .5f >= program.low)
+        physical *= .5f;
+    return clamp((physical - program.low) / (program.high - program.low));
+}
+
 void TapTempo::tap(double seconds) {
     double dt = seconds - last;
     if (last < 0) {
@@ -124,6 +152,7 @@ Snapshot simulate(const Spec& s, const Layout& layout, const Values& v, double t
             input.scaled(trim * amp(tone - reduction + comp * 4) * (get("polarity") ? -1.f : 1.f));
         if (get("pfl")) {
             out.listening = true;
+            out.monitor.add(MonitorSource::Kind::Channel, size_t(index - 1));
             solo.add(pre);
         }
         Stereo post = pre.scaled(get("mute") ? 0.f : taper(get("level")));
@@ -145,11 +174,12 @@ Snapshot simulate(const Spec& s, const Layout& layout, const Values& v, double t
         lamp[id + ".l"] = std::abs(signal.l);
         lamp[id + ".r"] = std::abs(signal.r);
     };
-    auto listen = [&](const string& id, Stereo signal) {
+    auto listen = [&](const string& id, Stereo signal, MonitorSource::Kind kind, size_t position = 0) {
         lamp[id + ".sig"] = signal.peak();
         measure(id, signal);
         if (read(id + ".afl")) {
             out.afl = true;
+            out.monitor.add(kind, position);
             after.add(signal);
         }
     };
@@ -158,21 +188,21 @@ Snapshot simulate(const Spec& s, const Layout& layout, const Values& v, double t
         return read(id + ".mute") ? 0.f : (rotary ? sendGain(pos) : taper(pos));
     };
     fx *= level("fx", true);
-    listen("fx", {fx, fx});
+    listen("fx", {fx, fx}, MonitorSource::Kind::Fx);
     // Illustrate a stereo wet return without any audio buffers or feedback to the FX bus.
     float preset = float(s.program(read("fx.select")));
     float value = read("fx.value");
     float wet = fx * (.18f + .42f * value) * (.88f + .12f * std::cos(preset));
     Stereo ret = Stereo{wet, wet * (.87f + .12f * std::sin(preset + value))}.scaled(level("return"));
-    listen("return", ret);
+    listen("return", ret, MonitorSource::Kind::Return);
     assign("return", ret);
     for (int a = 0; a < s.aux; ++a) {
         string id = auxName(a);
         float amount = (ret.l + ret.r) * .5f * sendGain(read("return." + id));
         buses[id].add({amount, amount});
     }
-    for (auto& g : s.groups) {
-        string id = "sub" + g;
+    for (size_t group = 0; group < s.groups.size(); ++group) {
+        string id = "sub" + s.groups[group];
         Stereo sub = buses[id];
         if (read(id + ".mute"))
             sub = {};
@@ -180,7 +210,7 @@ Snapshot simulate(const Spec& s, const Layout& layout, const Values& v, double t
             sub.l *= taper(read(id + ".left.level"));
             sub.r *= taper(read(id + ".right.level"));
         }
-        listen(id, sub);
+        listen(id, sub, MonitorSource::Kind::Group, group);
         if (read(id + ".main"))
             buses["main"].add(sub);
     }
@@ -195,10 +225,10 @@ Snapshot simulate(const Spec& s, const Layout& layout, const Values& v, double t
     for (int a = 0; a < s.aux; ++a) {
         string id = auxName(a);
         float filter = !onMain && a < 2 ? equalizer : 1;
-        listen(id, buses[id].scaled(level(id, true) * filter));
+        listen(id, buses[id].scaled(level(id, true) * filter), MonitorSource::Kind::Aux, size_t(a));
     }
     auto main = buses["main"].scaled(level("main") * (onMain ? equalizer : 1.f));
-    listen("main", main);
+    listen("main", main, MonitorSource::Kind::Master);
     Stereo monitor = out.listening ? solo : out.afl ? after : main;
     lamp["L"] = std::abs(monitor.l);
     lamp["R"] = std::abs(monitor.r);

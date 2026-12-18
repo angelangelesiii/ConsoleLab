@@ -49,6 +49,7 @@ struct TelemetryFrame {
     float phonesR = 0.0f;
 
     bool pflActive = false;
+    MonitorSource monitor;
     bool aflActive = false;
     float outPeakL = 0.0f;
     float outPeakR = 0.0f;
@@ -231,6 +232,8 @@ class ConsoleEngine {
     int64_t loopIn_ = 0;
     int64_t loopOut_ = 0;
     LinearRamp playGain_;
+    LinearRamp tailGain_;
+    bool clearingTails_ = false;
     bool pendingStopSeek_ = false;
     int64_t pendingStopFrame_ = 0;
     int64_t xfadeOldFrame_ = 0;
