@@ -112,7 +112,7 @@ Layout compose(const Spec& s, const Theme& t) {
             if (eq != "none") {
                 const float eqMarkX = x + p * .86f;
                 knob(id + ".hi", "HIGH", "eq", cx, high, .5f, .5f);
-                text("12kHz", eqMarkX, high - 10.1f, 10.f, t.scale);
+                text("12kHz", eqMarkX, high - 10.1f, 9.f, t.scale);
                 add(Part::Symbol, eqMarkX, high - 4.25f, 8.6f, 5.2f, "eq.highShelf", "");
                 if (eq == "sweep")
                     knob(id + ".freq", "MID FREQ", "freq", cx, midStart, .5f, .5f);
@@ -121,7 +121,7 @@ Layout compose(const Spec& s, const Theme& t) {
                 const float midIconY = eq == "sweep" ? (midStart + midY) * .5f : (high + midY) * .5f;
                 add(Part::Symbol, eqMarkX, midIconY, 9.f, 5.6f, "eq.midBell", "");
                 knob(id + ".low", "LOW", "eq", cx, low, .5f, .5f);
-                text("80Hz", eqMarkX, low - 10.1f, 10.f, t.scale);
+                text("80Hz", eqMarkX, low - 10.1f, 9.f, t.scale);
                 add(Part::Symbol, eqMarkX, low - 4.25f, 8.6f, 5.2f, "eq.lowShelf", "");
             }
             line(x + p / 2, (low + sends) * .5f, p - 2);
@@ -198,12 +198,15 @@ Layout compose(const Spec& s, const Theme& t) {
         text(name, center, heading, pairWidth - 2, 5.7f);
         muteKey(id, center);
         l.columns.push_back(bx);
+        Layout::FaderPair pair;
         for (int side : {0, 1}) {
             const float axis = bx + 13 + side * separation;
             const string channel = num(2 * i + side + 1) + (side ? " R" : " L");
             track(axis, id + (side ? ".right" : ".left"), "SUB " + channel, "subFader", unity);
+            (side ? pair.right : pair.left) = int(l.items.size()) - 1;
             text(channel, axis, end + 17, separation, 4.5f);
         }
+        l.linkedFaders.push_back(pair);
         key(id + ".main", "MAIN", keys, top + .20f * t.travel, 11, 0, 0);
         aflKey(id, keys);
     }

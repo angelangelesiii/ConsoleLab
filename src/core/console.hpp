@@ -100,6 +100,9 @@ struct Layout {
     Rect fxHelp{};
     std::vector<float> columns;
     std::vector<Item> items;
+    struct FaderPair { int left = -1, right = -1; };
+    std::vector<FaderPair> linkedFaders;
+    FaderPair linkAt(float x, float y, const Values& controls, float zoom) const;
     std::vector<Strip> strips;
     Values defaults(bool zero = false) const;
     int hit(float x, float y) const;

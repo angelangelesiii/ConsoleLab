@@ -221,6 +221,22 @@ Values Layout::defaults(bool zero) const {
             require(v.emplace(it.id, zero ? it.reset : it.initial).second, "Duplicate control " + it.id);
     return v;
 }
+Layout::FaderPair Layout::linkAt(float x, float y, const Values& controls, float zoom) const {
+    for (const auto& pair : linkedFaders) {
+        const auto& a = items[pair.left];
+        const auto& b = items[pair.right];
+        const float center = (a.box.x + a.box.w + b.box.x) * .5f;
+        // Keep the gap usable when zoomed out without taking over either cap center.
+        const float half = std::clamp(3.f / zoom, (b.box.x - a.box.x - a.box.w) * .5f, a.box.w * .32f);
+        if (std::abs(x - center) > half)
+            continue;
+        const float topA = a.box.y + a.box.h * (1 - controls.at(a.id));
+        const float topB = b.box.y + b.box.h * (1 - controls.at(b.id));
+        if (y >= std::min(topA, topB) - 11.5f && y <= std::max(topA, topB) + 11.5f)
+            return pair;
+    }
+    return {};
+}
 int Layout::hit(float x, float y) const {
     for (int i = int(items.size()) - 1; i >= 0; --i) {
         if (!items[i].active())

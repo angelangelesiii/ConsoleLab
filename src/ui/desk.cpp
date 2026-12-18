@@ -121,6 +121,7 @@ struct Desk : visage::ApplicationWindow {
         return visage::ApplicationWindow::hitTest(point);
     }
     void mouseExit(const visage::MouseEvent&) override {
+        linkCursor = false;
         setCursorStyle(visage::MouseCursor::Arrow);
     }
     void mouseMove(const visage::MouseEvent& e) override {
@@ -164,6 +165,7 @@ struct Desk : visage::ApplicationWindow {
         auto p = world(stage.mouse);
         auto r = stage.layout.cloud;
         Cursor icon = Cursor::Arrow;
+        linkCursor = false;
         if (stage.popup != ui::Stage::Popup::None) {
             setCursorStyle(icon);
             return;
@@ -175,6 +177,13 @@ struct Desk : visage::ApplicationWindow {
             icon = Cursor::Drag;
         else if (stage.held)
             icon = Cursor::Crosshair;
+        else if (linked >= 0 || (dragged < 0 && !fxGuide && shell.menu < 0 &&
+                 shell.panel.find(stage.mouse).action == ui::Action::None &&
+                 board.linkAt(p.x - stage.layout.desk.x, p.y - stage.layout.desk.y,
+                              controls, cam.z).left >= 0)) {
+            icon = Cursor::Invisible;
+            linkCursor = true;
+        }
         else if (board.fxHelp.contains(p.x - stage.layout.desk.x, p.y - stage.layout.desk.y) ||
                  (fxGuide && guideClose().contains(stage.mouse.x, stage.mouse.y)))
             icon = Cursor::Pointing;
@@ -486,6 +495,9 @@ struct Desk : visage::ApplicationWindow {
     string tip, notice;
     double hoverUntil = 0;
     int dragged = -1;
+    int linked = -1;
+    bool linkCursor = false;
+    float linkOffset = 0;
     bool space = false, panning = false, showValues = true, fullscreen = false, fixedTime = false;
     bool clearConnections = false;
     bool setup = false, confirm = false, pendingValues = true;
@@ -1879,6 +1891,17 @@ struct Desk : visage::ApplicationWindow {
                 tipUntil = 0;
                 return;
             }
+        const auto pair = board.linkAt(x, y, controls, cam.z);
+        if (pair.left >= 0) {
+            target = cam;
+            dragged = pair.left;
+            linked = pair.right;
+            dragSetting = controls.at(board.items[dragged].id);
+            linkOffset = controls.at(board.items[linked].id) - dragSetting;
+            if (workspace)
+                updateCursor();
+            return;
+        }
         int i = board.hit(x, y);
         if (i < 0)
             return;
@@ -1956,8 +1979,16 @@ struct Desk : visage::ApplicationWindow {
             auto& it = board.items[dragged];
             float travel = it.type == Part::Pot ? 165.f : it.box.h * cam.z;
             dragSetting = clamp(dragSetting + dy * (e.isShiftDown() ? .15f : 1.f) / travel);
+            if (linked >= 0) {
+                dragSetting = std::clamp(dragSetting, std::max(0.f, -linkOffset),
+                                         std::min(1.f, 1.f - linkOffset));
+                adjust(board.items[linked], clamp(dragSetting + linkOffset));
+            }
             adjust(it, dragSetting);
             describe(it, p);
+            if (linked >= 0)
+                tip += "   /   " + board.items[linked].label + "   " +
+                       readout(board.items[linked], controls.at(board.items[linked].id), kit.spec, controls);
         }
         last = p;
         redraw();
@@ -1972,9 +2003,9 @@ struct Desk : visage::ApplicationWindow {
         if (auto tapIt = controls.find("fx.tap"); tapIt != controls.end())
             tapIt->second = 0;
         panning = false;
+        linked = dragged = -1;
         if (workspace)
             updateCursor();
-        dragged = -1;
     }
     void focusChanged(bool focus, bool) override {
         if (!focus) {
@@ -1992,7 +2023,8 @@ struct Desk : visage::ApplicationWindow {
                 tapIt->second = 0;
             panning = space = false;
             navigating.fill(false);
-            dragged = -1;
+            linked = dragged = -1;
+            linkCursor = false;
         }
     }
     bool mouseWheel(const Mouse& e) override {
@@ -3315,6 +3347,20 @@ struct Desk : visage::ApplicationWindow {
             c.batchInDrawOrder(false);
         }
         overlays(c);
+        if (linkCursor && workspace) {
+            const float x = stage.mouse.x, y = stage.mouse.y;
+            c.batchInDrawOrder(true);
+            for (float edge : {1.5f, 0.f}) {
+                c.setColor(edge ? 0xff101114 : 0xfffff3d6);
+                for (float side : {-1.f, 1.f}) {
+                    c.roundedRectangleBorder(x + side * 5 - 7 - edge, y - 4 - edge,
+                                             14 + 2 * edge, 8 + 2 * edge, 4 + edge, 2 + 2 * edge);
+                    c.triangle(x - 5 - edge, y + side * (8 - edge), x + 5 + edge, y + side * (8 - edge),
+                               x, y + side * (14 + edge));
+                }
+            }
+            c.batchInDrawOrder(false);
+        }
         if (help || replaceExample) {
             float x = width() / 2.f, y = height() / 2.f;
             c.setColor(0x86000000);
@@ -3521,8 +3567,8 @@ struct Desk : visage::ApplicationWindow {
         check(std::none_of(shell.panel.zones.begin(), shell.panel.zones.end(),
                            [](const auto& z) { return z.action == A::Seek; }),
               "No seek target in collapsed transport");
-        check(std::abs(shell.meterRect.w - 20.f - 61.f * .8f) <= .5f && shell.outButtonRect.w > 0,
-              "Collapsed transport shortens the 61-unit level bars by 20 percent");
+        check(std::abs(shell.meterRect.w - 20.f - 61.f * .64f) <= .5f && shell.outButtonRect.w > 0,
+              "Collapsed transport shortens the 61-unit level bars by a further 20 percent");
         shell.outPeakL = shell.outPeakR = 0.f;
         click(shell.panel, A::Pause);
         check(s.paused && !s.playing, "Pause on compact deck");
@@ -3538,7 +3584,7 @@ struct Desk : visage::ApplicationWindow {
             bool smooth = true;
             for (int step = 1; step <= 10; ++step) {
                 shell.transportView.amount = float(step) / 10.f;
-                const float expected = std::lerp(expanded, 474.f, shell.transportView.amount);
+                const float expected = std::lerp(expanded, 464.f, shell.transportView.amount);
                 smooth &= std::abs(shell.barWidth(float(width())) - expected) <= .5f;
             }
             shell.transportView = animation;
@@ -4136,6 +4182,33 @@ struct Desk : visage::ApplicationWindow {
             };
             check(stage.bay.cables.empty(), "Workspace starts unpatched");
             {
+                const auto pair = board.linkedFaders.front();
+                const auto& a = board.items[pair.left];
+                const auto& b2 = board.items[pair.right];
+                const float oldL = controls.at(a.id), oldR = controls.at(b2.id);
+                controls[a.id] = .4f;
+                controls[b2.id] = .55f;
+                const float cx = layout.desk.x + (a.box.x + a.box.w + b2.box.x) * .5f;
+                const float cy = layout.desk.y + a.box.y + .525f * a.box.h;
+                cam = target = {cx, cy, 4.5f};
+                Mouse move;
+                move.position = screen(cx, cy);
+                mouseMove(move);
+                check(linkCursor, "Link cursor in the gap between split subgroup faders");
+                shot(*this, "linked-faders");
+                gesture(move.position, false, 0, -.2f * a.box.h);
+                check(std::abs(controls[a.id] - .6f) < .001f &&
+                          std::abs(controls[b2.id] - .75f) < .001f && linked < 0,
+                      "Paired drag preserves the split and releases together");
+                gesture(screen(cx, cy - .2f * a.box.h), false, 0, -a.box.h);
+                check(std::abs(controls[a.id] - .85f) < .001f && controls[b2.id] == 1.f,
+                      "Paired drag stops when the first fader reaches its limit");
+                controls[a.id] = oldL;
+                controls[b2.id] = oldR;
+                preset(5, true);
+                updateCursor();
+            }
+            {
                 const auto sel = controls["fx.select"];
                 controls["fx.select"] = .6f;
                 preset(4, true);
@@ -4445,8 +4518,8 @@ struct Desk : visage::ApplicationWindow {
                           tag + ": Display, Output button, Tracks, and Collapse non-overlapping");
                 };
                 assertTransportLayout("1080p");
-                check(std::abs(shell.meterRect.w - 56.f - 161.f * .8f) <= .5f,
-                      "Full transport shortens the 161-unit level bars by 20 percent");
+                check(std::abs(shell.meterRect.w - 56.f - 161.f * .64f) <= .5f,
+                      "Full transport shortens the 161-unit level bars by a further 20 percent");
                 shell.phase = 1.25;
                 shell.outPeakL = 0.90f;
                 shell.outPeakR = 0.56f;
@@ -4734,8 +4807,8 @@ struct Desk : visage::ApplicationWindow {
             check(shell.meterRect.w > 120.f && shell.outButtonRect.w > 0 &&
                       shell.barRect.x >= 0 && shell.barRect.x + shell.barRect.w <= width(),
                   "Unified transport fits minimum window");
-            check(std::abs(shell.meterRect.w - 56.f - 153.f * .8f) <= .5f,
-                  "Minimum window shortens the 153-unit level bars by 20 percent");
+            check(std::abs(shell.meterRect.w - 56.f - 153.f * .64f) <= .5f,
+                  "Minimum window shortens the 153-unit level bars by a further 20 percent");
             {
                 auto findZone = [&](A act) -> const ui::Hit* {
                     for (const auto& z : shell.panel.zones)

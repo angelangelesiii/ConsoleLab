@@ -704,12 +704,12 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
                     segment(a + w * .29f, peak, a + w * .36f, b + h * .42f);
                     segment(a + w * .36f, b + h * .42f, a + w * .44f, b + h * .69f);
                     segment(a + w * .44f, b + h * .69f, a + w * .51f, base);
-                    segment(a + w * .49f, base, a + w * .59f, b + h * .71f);
-                    segment(a + w * .59f, b + h * .71f, a + w * .66f, b + h * .35f);
-                    segment(a + w * .66f, b + h * .35f, a + w * .71f, peak);
-                    segment(a + w * .71f, peak, a + w * .76f, b + h * .35f);
-                    segment(a + w * .76f, b + h * .35f, a + w * .83f, b + h * .71f);
-                    segment(a + w * .83f, b + h * .71f, a + w * .95f, base);
+                    segment(a + w * .56f, base, a + w * .62f, b + h * .71f);
+                    segment(a + w * .62f, b + h * .71f, a + w * .67f, b + h * .35f);
+                    segment(a + w * .67f, b + h * .35f, a + w * .71f, peak);
+                    segment(a + w * .71f, peak, a + w * .75f, b + h * .35f);
+                    segment(a + w * .75f, b + h * .35f, a + w * .8f, b + h * .71f);
+                    segment(a + w * .8f, b + h * .71f, a + w * .87f, base);
                 }
             } else {
                 // Side profiles of the cap seated in the bezel and standing above it.
