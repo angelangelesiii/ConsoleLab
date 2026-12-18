@@ -48,3 +48,6 @@ Desktop.ini
 *.bak
 *.swp
 *~
+
+# Locally generated GUI prototype screenshots and self-test output
+/prototypes/gui-spike/screenshots/
