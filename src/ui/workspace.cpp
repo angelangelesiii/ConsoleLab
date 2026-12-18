@@ -655,15 +655,16 @@ const std::array<std::vector<Command>, 5> menus{
      {{"Console setup", "F2", A::Setup},
       {"Audio settings…", "", A::AudioSettings},
       {"Zero board…", "R", A::Reset}},
-     {{"Full console", "1", A::Camera, 1},
-      {"Four strips", "2", A::Camera, 2},
-      {"Faders", "3", A::Camera, 3},
-      {"Masters", "4", A::Camera, 4},
-      {"Full workspace", "5", A::Camera, 5},
+     {{"Full console", "", A::Camera, 1},
+      {"Four strips", "", A::Camera, 2},
+      {"Faders", "", A::Camera, 3},
+      {"Masters", "", A::Camera, 4},
+      {"Full workspace", "`", A::Camera, 5},
       {"Source Cloud", "6", A::Camera, 6},
       {"Tracks", "F3", A::Tracks},
       {"Dark mode", "", A::Theme},
       {"Dot grid", "", A::Grid},
+      {"Smooth navigation", "", A::SmoothNavigation},
       {"Readouts", "T", A::Values},
       {"Fullscreen", "F11", A::Fullscreen}},
      {{"Return to start", "Home", A::Home},
@@ -972,6 +973,7 @@ void Shell::draw(Canvas& c, Paint& paint, float w, float h, bool showTracks, boo
         if (hot)
             d.fill(r, 0xff494949, 4);
         bool enabled = (item.action == A::Theme && dark) || (item.action == A::Grid && grid) ||
+                       (item.action == A::SmoothNavigation && smoothNavigation) ||
                        (item.action == A::Values && values) || (item.action == A::Tracks && showTracks) ||
                        (item.action == A::Loop && session.cycling);
         if (enabled) {

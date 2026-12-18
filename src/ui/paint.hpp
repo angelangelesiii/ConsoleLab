@@ -60,6 +60,9 @@ struct Paint {
     std::map<string, string> names;
     string editing, draft;
     void load(const Kit&, bool force);
+    float labelWidth(Canvas& c, const std::u32string& text, int size) {
+        return fontAt(size, false, false).withDpiScale(c.dpiScale()).stringWidth(text);
+    }
     static void glass(Canvas&, Rect, float scale, float radius);
     void label(Canvas&, const string&, float x, float y, float w, float fs, unsigned color,
                bool tape = false, bool alignLeft = false, bool fit = false);

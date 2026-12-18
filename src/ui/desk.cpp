@@ -278,10 +278,12 @@ struct Desk : visage::ApplicationWindow {
                                                : "Safety limiter OFF");
             break;
         case A::Tracks:
-            if (tracks.isShowing())
-                tracks.hide();
-            else
-                tracks.open();
+            tracks.open();
+            break;
+        case A::SmoothNavigation:
+            shell.smoothNavigation = !shell.smoothNavigation;
+            if (!shell.smoothNavigation)
+                cam = target;
             break;
         case A::Theme:
             shell.dark = !shell.dark;
@@ -424,7 +426,7 @@ struct Desk : visage::ApplicationWindow {
             target.x = dx + std::clamp(target.x - dx, std::min(half - 5, l.w / 2),
                                        std::max(l.w - half + 8, l.w / 2));
         }
-        if (jump)
+        if (jump || !shell.smoothNavigation)
             cam = target;
         view = which;
     }
@@ -434,6 +436,43 @@ struct Desk : visage::ApplicationWindow {
     }
     visage::EventTimer timer;
     using Key = visage::KeyCode;
+    static constexpr std::array navigationKeys{Key::W, Key::A, Key::S, Key::D, Key::Q, Key::E};
+    std::array<bool, navigationKeys.size()> navigating{};
+    static constexpr float normalZoom = 2.5f; // 90 logical pixels per standard 36 mm channel.
+    void zoomAtPointer(float factor) {
+        auto p = stage.mouse;
+        if (p.x <= 0 || p.y <= 0 || p.x >= width() || p.y >= height())
+            p = {width() / 2, height() / 2};
+        target.zoom(p.x - width() * .5f, p.y - height() * .5f, factor);
+        view = 0;
+        if (!shell.smoothNavigation)
+            cam = target;
+    }
+    void navigate(float dt) {
+        if (receivesTextInput() || setup || confirm || help || replaceExample || showAudioSettings ||
+            unsavedModal || missingMediaModal || stage.popup != ui::Stage::Popup::None ||
+            shell.menu >= 0 || shell.outputPopupOpen || dragged >= 0 || stage.held ||
+            stage.drag != ui::Stage::Drag::None || panning)
+            navigating.fill(false);
+        const auto [up, left, down, right, out, in] = navigating;
+        const float dx = float(right - left), dy = float(down - up);
+        if (in != out)
+            zoomAtPointer(std::exp2(dt * (in ? 1.25f : -1.25f)));
+        if (dx || dy) {
+            const float step = 620.f * dt / (target.z * std::hypot(dx, dy));
+            target.x += dx * step;
+            target.y += dy * step;
+            view = 0;
+        }
+        // Ease translation in screen coordinates so the point under the cursor stays fixed.
+        const float k = shell.smoothNavigation ? -std::expm1(-18.f * dt) : 1.f;
+        const float z = std::lerp(cam.z, target.z, k);
+        cam = {std::lerp(cam.x * cam.z, target.x * target.z, k) / z,
+               std::lerp(cam.y * cam.z, target.y * target.z, k) / z, z};
+        if (std::abs(cam.z - target.z) < .0001f && std::abs(cam.x - target.x) < .001f &&
+            std::abs(cam.y - target.y) < .001f)
+            cam = target;
+    }
     using Mouse = visage::MouseEvent;
     using Point = visage::Point;
     Clock::time_point start = Clock::now();
@@ -1475,14 +1514,7 @@ struct Desk : visage::ApplicationWindow {
         if (dirtyAt && t >= dirtyAt && !setup && !confirm && !showAudioSettings && dragged < 0 &&
             !receivesTextInput())
             reload(false);
-        const float k = 1.f - std::exp(-18.f * float(std::max(0.001, dt)));
-        // Interpolating the screen translation keeps the zoom anchor stationary.
-        float z = std::max(1e-4f, std::lerp(cam.z, target.z, k));
-        cam = {std::lerp(cam.x * cam.z, target.x * target.z, k) / z,
-               std::lerp(cam.y * cam.z, target.y * target.z, k) / z, z};
-        if (std::abs(cam.z - target.z) < .0001f && std::abs(cam.x - target.x) < .001f &&
-            std::abs(cam.y - target.y) < .001f)
-            cam = target;
+        navigate(float(dt));
         redraw();
     }
     void begin() {
@@ -1888,9 +1920,10 @@ struct Desk : visage::ApplicationWindow {
         }
         float dy = last.y - p.y;
         if (panning) {
-            cam.x += (last.x - p.x) / cam.z;
-            cam.y += dy / cam.z;
-            target = cam;
+            target.x += (last.x - p.x) / target.z;
+            target.y += dy / target.z;
+            if (!workspace || !shell.smoothNavigation)
+                cam = target;
         } else if (dragged >= 0) {
             auto& it = board.items[dragged];
             float travel = it.type == Part::Pot ? 165.f : it.box.h * cam.z;
@@ -1930,6 +1963,7 @@ struct Desk : visage::ApplicationWindow {
             if (auto tapIt = controls.find("fx.tap"); tapIt != controls.end())
                 tapIt->second = 0;
             panning = space = false;
+            navigating.fill(false);
             dragged = -1;
         }
     }
@@ -1973,12 +2007,16 @@ struct Desk : visage::ApplicationWindow {
         if (setup || confirm || help || replaceExample || shell.menu >= 0 || shell.outputPopupOpen ||
             dragged >= 0 || panning)
             return false;
-        target.zoom(e.position.x - width() / 2.f, e.position.y - height() / 2.f,
-                    std::pow(1.145f, std::clamp(e.wheel_delta_y, -6.f, 6.f)));
-        view = 0;
+        stage.mouse = e.position;
+        zoomAtPointer(std::pow(1.145f, std::clamp(e.wheel_delta_y, -6.f, 6.f)));
         return true;
     }
     bool keyRelease(const visage::KeyEvent& e) override {
+        for (size_t i = 0; i < navigationKeys.size(); ++i)
+            if (navigationKeys[i] == e.keyCode() && navigating[i]) {
+                navigating[i] = false;
+                return true;
+            }
         if (e.keyCode() != Key::Space)
             return false;
         if (workspace && space && !spaceMoved) {
@@ -2196,6 +2234,23 @@ struct Desk : visage::ApplicationWindow {
         }
         if (setup || confirm)
             return true;
+        if (workspace && !e.isMainModifier() && !e.isCtrlDown() && !e.isAltDown() &&
+            dragged < 0 && !panning && stage.drag == ui::Stage::Drag::None && !stage.held) {
+            if (k == Key::Grave) {
+                preset(5);
+                return true;
+            }
+            if (k >= Key::Number1 && k <= Key::Number5) {
+                target = cam;
+                zoomAtPointer(normalZoom * (1 + int(k) - int(Key::Number1)) / cam.z);
+                return true;
+            }
+            for (size_t i = 0; i < navigationKeys.size(); ++i)
+                if (navigationKeys[i] == k) {
+                    navigating[i] = true;
+                    return true;
+                }
+        }
         if (k == Key::Space) {
             spaceMoved = e.isCtrlDown() || e.isMainModifier();
             space = true;
@@ -2216,7 +2271,8 @@ struct Desk : visage::ApplicationWindow {
         } else if (k == Key::T) {
             showValues = !showValues;
             flash(showValues ? "Readouts on" : "Readouts off");
-        } else if (k >= Key::Number1 && k <= (workspace ? Key::Number6 : Key::Number4))
+        } else if ((workspace && k == Key::Number6) ||
+                   (!workspace && k >= Key::Number1 && k <= Key::Number4))
             preset(1 + int(k) - int(Key::Number1));
         else
             return false;
@@ -3043,16 +3099,52 @@ struct Desk : visage::ApplicationWindow {
                 auto fade = [&](unsigned color) {
                     return (color & 0xffffffu) | (unsigned(a * (color >> 24)) << 24);
                 };
-                float span = std::clamp(float(message.size()) * 7.7f + 42, 180.f,
-                                        std::min(655.f, float(width() - 36)));
-                float left = 18, y = float(height()) - 38;
-                if (workspace && width() - shell.barWidth(float(width())) < span + 52)
-                    y -= 77;
-                box(left + span * .5f, y + 2, span + 2, 36, fade(0x77000000));
-                box(left + span * .5f, y, span, 34, fade(0xf11b1f23));
+                // Keep the bottom edge fixed, even as the transport expands and collapses.
+                const float left = 12.f;
+                const float available = width() - (workspace ? shell.barWidth(float(width())) + 38 : 24);
+                if (available < 60)
+                    return;
+                auto firstLine = visage::String::convertToUtf32(message);
+                const int size = available < 260 ? 13 : 15;
+                auto measure = [&](const std::u32string& line) { return paint.labelWidth(c, line, size); };
+                const float span = std::min(available, std::clamp(measure(firstLine) + 30, 160.f, 655.f));
+                const float room = span - 26;
+                auto fit = [&](const std::u32string& line, float limit) {
+                    size_t lo = 0, hi = line.size();
+                    while (lo < hi) {
+                        const size_t mid = (lo + hi + 1) / 2;
+                        if (measure(line.substr(0, mid)) <= limit)
+                            lo = mid;
+                        else
+                            hi = mid - 1;
+                    }
+                    return lo;
+                };
+                std::u32string second;
+                if (measure(firstLine) > room) {
+                    size_t split = fit(firstLine, room);
+                    const auto spaceAt = firstLine.rfind(U' ', split);
+                    if (spaceAt != string::npos && spaceAt > split / 2)
+                        split = spaceAt;
+                    second = firstLine.substr(split);
+                    second.erase(0, second.find_first_not_of(U' '));
+                    firstLine.resize(split);
+                    if (measure(second) > room)
+                        second = second.substr(0, fit(second, room - measure(U"…"))) + U"…";
+                }
+                const float h = second.empty() ? 34.f : 50.f;
+                const float y = height() - 20 - h * .5f;
+                box(left + span * .5f, y + 2, span + 2, h + 2, fade(0x77000000));
+                box(left + span * .5f, y, span, h, fade(0xf11b1f23));
                 c.setColor(fade(lit ? honey : 0xff99b3ca));
                 c.roundedRectangle(left + 8, y - 8, 3, 16, 1.5f);
-                paint.label(c, message, left + span * .5f + 4, y, span - 30, 15, fade(ink), false, true);
+                auto line = [&](const std::u32string& value, float cy) {
+                    paint.label(c, visage::String::convertToUtf8(value), left + span * .5f + 4,
+                                cy, room, float(size), fade(ink), false, true);
+                };
+                line(firstLine, second.empty() ? y : y - 8);
+                if (!second.empty())
+                    line(second, y + 8);
             }
         }
     }
@@ -3161,9 +3253,9 @@ struct Desk : visage::ApplicationWindow {
             } else {
                 int i = 0;
                 for (auto line :
-                     {"1–4  Desk     5  Workspace     6  Sources     F2  Setup     F3  Tracks",
+                     {"`  Fit all     1–5  Zoom 100–500%     6  Sources     F2  Setup     F3  Tracks",
                       "Ctrl + N  New     Ctrl + O  Open     Ctrl + S  Save     Ctrl + Shift + S  Save As",
-                      "Space   Play or pause      /      Ctrl + Space + drag   Pan",
+                      "WASD or Space + drag   Pan     Q / E   Zoom     Space   Play / pause",
                       "K   Stop      /      L   Loop      /      Home   Return to start",
                       "Ctrl + I   Import audio      /      F11   Fullscreen",
                       "T   Readouts      /      R   Zero board      /      F5   Reload"}) {
@@ -3263,6 +3355,40 @@ struct Desk : visage::ApplicationWindow {
             if (!ok)
                 throw std::runtime_error(msg);
         };
+        {
+            auto key = [&](Key k) { keyPress(visage::KeyEvent(k, 0, true)); };
+            auto releaseKey = [&](Key k) { keyRelease(visage::KeyEvent(k, 0, false)); };
+            stage.mouse = {419.f, 317.f};
+            const auto anchor = world(stage.mouse);
+            const float start = cam.z;
+            key(Key::Number3);
+            navigate(.016f);
+            check(cam.z > start && cam.z < target.z && target.z == normalZoom * 3 &&
+                      std::abs(world(stage.mouse).x - anchor.x) < .001f &&
+                      std::abs(world(stage.mouse).y - anchor.y) < .001f,
+                  "Zoom presets ease around the pointer");
+            command({{}, A::SmoothNavigation});
+            for (Key k : {Key::Number1, Key::Number5}) {
+                key(k);
+                const float before = cam.x;
+                key(Key::D);
+                navigate(.1f);
+                releaseKey(Key::D);
+                check(std::abs((cam.x - before) * cam.z - 62.f) < .01f && cam.x == target.x,
+                      "D moves the same screen distance with easing off");
+            }
+            key(Key::Q);
+            navigate(.1f);
+            releaseKey(Key::Q);
+            check(cam.z < 5 * normalZoom, "Hold Q to zoom out");
+            key(Key::E);
+            navigate(.1f);
+            releaseKey(Key::E);
+            check(std::abs(cam.z - 5 * normalZoom) < .001f, "Hold E to zoom in");
+            key(Key::Grave);
+            check(view == 5 && cam.z == start, "Backtick fits all devices");
+            command({{}, A::SmoothNavigation});
+        }
         auto click = [&](ui::Panel& panel, A action, int index = -1, float drag = 0) {
             bool main = &panel == &shell.panel;
             auto it = std::find_if(panel.zones.rbegin(), panel.zones.rend(),
@@ -4625,6 +4751,11 @@ struct Desk : visage::ApplicationWindow {
                 repaint(*this);
                 check(shell.menu == 0 && shell.recentSubmenuOpen && shell.recentMenuRect.w > 0,
                       "File -> Open recent flyout submenu opens with saved session");
+                const auto trigger = shell.recentTriggerRect, flyout = shell.recentMenuRect;
+                for (float x = trigger.x + 12; x <= flyout.x + 20; x += 1)
+                    shell.move({x, trigger.y + 12});
+                shell.move({flyout.x + 24, flyout.y + 12});
+                check(shell.recentSubmenuOpen, "Pointer crosses into the Open recent flyout");
                 shot(*this, "file-menu");
                 keyPress(visage::KeyEvent(Key::Escape, 0, true));
                 repaint(*this);

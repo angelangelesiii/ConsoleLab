@@ -88,6 +88,7 @@ enum class Action {
     Rename,
     Color,
     Grid,
+    SmoothNavigation,
     Scroll
 };
 struct Hit {
@@ -126,6 +127,7 @@ struct Shell {
     bool recentSubmenuOpen = false;
     Rect fileMenuRect{}, recentTriggerRect{}, recentMenuRect{};
     bool dark = false, grid = true, follow = true;
+    bool smoothNavigation = true;
     int menu = -1;
     string displaySessionTitle() const { return sessionTitle + (sessionDirty ? " *" : ""); }
     unsigned audioSampleRate = 48000;
