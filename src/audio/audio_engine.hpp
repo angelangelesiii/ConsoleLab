@@ -3,7 +3,6 @@
 #include <atomic>
 #include <cstdint>
 #include <future>
-#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -23,7 +22,8 @@ namespace lab::audio {
 class AudioEngine {
   public:
     enum class Change { Settings, SelectDevice };
-    explicit AudioEngine(std::unique_ptr<AudioBackend> backend = nullptr);
+    explicit AudioEngine(std::unique_ptr<AudioBackend> backend = nullptr,
+                         size_t conversionBudget = defaultAudioMemoryBudget);
     ~AudioEngine();
 
     AudioEngine(const AudioEngine&) = delete;
@@ -100,18 +100,21 @@ class AudioEngine {
 
     struct ResampleCacheEntry {
         std::weak_ptr<const DecodedAudio> sourceToken;
-        std::map<unsigned, std::shared_ptr<const DecodedAudio>> byRate;
+        std::shared_ptr<const DecodedAudio> converted;
+        bool failed = false;
     };
 
     struct ResampleJobResult {
         uint64_t jobGen = 0;
         unsigned sampleRate = 48000;
+        std::string error;
         std::vector<std::pair<const DecodedAudio*, std::shared_ptr<const DecodedAudio>>> clips;
     };
 
     bool openOutput(const std::string& deviceId, unsigned sampleRate, unsigned bufferSize,
                     int outputPairIndex);
     void joinResampleJob(bool harvestIfMatching);
+    size_t conversionSpace() const noexcept;
     void publishSessionAndPatch(
         const Layout& patchLayout,
         std::vector<std::pair<const DecodedAudio*, std::shared_ptr<const DecodedAudio>>>*
@@ -143,6 +146,7 @@ class AudioEngine {
     PatchBay lastPatchBay_{};
     Layout lastPatchLayout_{};
     std::unordered_map<const DecodedAudio*, ResampleCacheEntry> resampleCache_;
+    size_t conversionBudget_;
 
     uint64_t resampleJobGen_ = 0;
     std::future<ResampleJobResult> resampleFuture_;

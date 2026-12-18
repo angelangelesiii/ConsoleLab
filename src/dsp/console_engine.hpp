@@ -71,6 +71,9 @@ class SnapshotSlot {
         uint64_t gen = 0;
     };
 
+    static_assert(std::atomic<const Entry*>::is_always_lock_free);
+    static_assert(std::atomic<uint64_t>::is_always_lock_free);
+
     void reset(std::shared_ptr<T> initial) {
         std::lock_guard<std::mutex> lock(uiMutex_);
         entries_.clear();
@@ -135,6 +138,11 @@ class SnapshotSlot {
 class ConsoleEngine {
   public:
     static constexpr size_t maxTrackChannels = 256;
+
+    static_assert(std::atomic<uint32_t>::is_always_lock_free);
+    static_assert(std::atomic<uint8_t>::is_always_lock_free);
+    static_assert(std::atomic<float>::is_always_lock_free);
+    static_assert(std::atomic<bool>::is_always_lock_free);
 
     ConsoleEngine();
     ~ConsoleEngine();

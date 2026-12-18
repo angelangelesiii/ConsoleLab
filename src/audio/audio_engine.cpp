@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <exception>
+#include <unordered_set>
 #include <utility>
 
 namespace lab::audio {
@@ -19,8 +20,9 @@ int64_t secondsToFrames(double seconds, unsigned sampleRate) noexcept {
 
 } // namespace
 
-AudioEngine::AudioEngine(std::unique_ptr<AudioBackend> backend)
-    : backend_(backend ? std::move(backend) : createDefaultAudioBackend()) {}
+AudioEngine::AudioEngine(std::unique_ptr<AudioBackend> backend, size_t conversionBudget)
+    : backend_(backend ? std::move(backend) : createDefaultAudioBackend()),
+      conversionBudget_(conversionBudget) {}
 
 AudioEngine::~AudioEngine() {
     stop();
@@ -58,28 +60,40 @@ void AudioEngine::joinResampleJob(bool harvestIfMatching) {
     if (harvestIfMatching && result.jobGen == resampleJobGen_ &&
         result.sampleRate == activeSampleRate_) {
         for (auto& [key, resampled] : result.clips) {
-            if (!resampled) {
-                continue;
-            }
             auto it = resampleCache_.find(key);
             if (it != resampleCache_.end() && !it->second.sourceToken.expired()) {
-                it->second.byRate[result.sampleRate] = std::move(resampled);
+                it->second.failed = !resampled;
+                if (!resampled)
+                    fallbackWarning_ = result.error;
+                it->second.converted = std::move(resampled);
             }
         }
     }
+}
+
+size_t AudioEngine::conversionSpace() const noexcept {
+    size_t remaining = conversionBudget_;
+    for (const auto& [id, entry] : resampleCache_) {
+        if (entry.converted)
+            remaining -= std::min(remaining, entry.converted->memoryBytes());
+    }
+    return remaining;
 }
 
 void AudioEngine::publishSessionAndPatch(
     const Layout& patchLayout,
     std::vector<std::pair<const DecodedAudio*, std::shared_ptr<const DecodedAudio>>>* missingOut,
     bool allowSyncResample) {
-    for (auto it = resampleCache_.begin(); it != resampleCache_.end();) {
-        if (it->second.sourceToken.expired()) {
-            it = resampleCache_.erase(it);
-        } else {
-            ++it;
-        }
-    }
+    // Retain only current-session conversions. Other snapshots own their own readers.
+    std::unordered_set<const DecodedAudio*> needed;
+    for (const auto& track : lastSession_.tracks)
+        for (const auto& clip : track.clips)
+            if (clip.audio && clip.audio->targetSampleRate != activeSampleRate_)
+                needed.insert(clip.audio.get());
+    std::erase_if(resampleCache_, [&](const auto& item) {
+        return !needed.contains(item.first) || item.second.sourceToken.expired();
+    });
+    size_t remaining = conversionSpace();
 
     auto sessionSnap = std::make_shared<dsp::AudioSessionSnapshot>();
     sessionSnap->sampleRate = static_cast<double>(activeSampleRate_);
@@ -109,12 +123,12 @@ void AudioEngine::publishSessionAndPatch(
                 auto& entry = resampleCache_[srcAudio.get()];
                 if (entry.sourceToken.lock().get() != srcAudio.get()) {
                     entry.sourceToken = srcAudio;
-                    entry.byRate.clear();
+                    entry.converted.reset();
+                    entry.failed = false;
                 }
 
-                if (const auto rateIt = entry.byRate.find(activeSampleRate_);
-                    rateIt != entry.byRate.end()) {
-                    reader = rateIt->second;
+                if (entry.converted || entry.failed) {
+                    reader = entry.converted;
                 } else if (missingOut != nullptr) {
                     const bool alreadyQueued = std::any_of(
                         missingOut->begin(), missingOut->end(),
@@ -124,10 +138,12 @@ void AudioEngine::publishSessionAndPatch(
                     }
                 } else if (allowSyncResample) {
                     try {
-                        auto resampled = resampleDecodedAudio(*srcAudio, activeSampleRate_);
-                        entry.byRate[activeSampleRate_] = resampled;
+                        auto resampled = resampleDecodedAudio(*srcAudio, activeSampleRate_, remaining);
+                        remaining -= resampled->memoryBytes();
+                        entry.converted = resampled;
                         reader = std::move(resampled);
                     } catch (const std::exception& e) {
+                        entry.failed = true;
                         const std::string warn =
                             std::string("Audio resample failed: ") + e.what();
                         if (fallbackWarning_.empty()) {
@@ -167,6 +183,7 @@ void AudioEngine::publishSessionAndPatch(
     sessionSnap->durationFrames = std::max(maxClipEndFrame, sessionDurFrames);
 
     auto patchSnap = std::make_shared<dsp::PatchSnapshot>();
+    patchSnap->stripIds.reserve(patchLayout.strips.size());
     patchSnap->strips.resize(patchLayout.strips.size());
 
     auto resolveSocket = [&](const std::string& socketId) -> dsp::ResolvedFeed {
@@ -202,6 +219,7 @@ void AudioEngine::publishSessionAndPatch(
 
     for (size_t i = 0; i < patchLayout.strips.size(); ++i) {
         const auto& strip = patchLayout.strips[i];
+        patchSnap->stripIds.push_back(strip.id);
         patchSnap->strips[i].xlr = resolveSocket(strip.id + ".xlr");
         patchSnap->strips[i].line = resolveSocket(strip.id + ".line");
         if (strip.stereo) {
@@ -221,7 +239,8 @@ void AudioEngine::kickOffAsyncResample(
     const unsigned targetRate = activeSampleRate_;
     resampleFuture_ = std::async(
         std::launch::async,
-        [jobGen, targetRate, sources = std::move(missing)]() -> ResampleJobResult {
+        [jobGen, targetRate, remaining = conversionSpace(), sources = std::move(missing)]()
+            mutable -> ResampleJobResult {
             ResampleJobResult res;
             res.jobGen = jobGen;
             res.sampleRate = targetRate;
@@ -231,10 +250,12 @@ void AudioEngine::kickOffAsyncResample(
                     continue;
                 }
                 try {
-                    auto resampled = resampleDecodedAudio(*src, targetRate);
+                    auto resampled = resampleDecodedAudio(*src, targetRate, remaining);
+                    remaining -= resampled->memoryBytes();
                     res.clips.emplace_back(key, std::move(resampled));
-                } catch (...) {
-                    // Leave failed clip silent rather than terminating the worker thread.
+                } catch (const std::exception& e) {
+                    res.error = std::string("Audio resample failed: ") + e.what();
+                    res.clips.emplace_back(key, nullptr);
                 }
             }
             return res;
@@ -258,6 +279,7 @@ bool AudioEngine::start(const Spec& spec, const Layout& layout, const Values& va
     selectionRequired_ = !opened;
     const AudioStatus st = backend_->status();
 
+    resampleCache_.clear();
     activeSampleRate_ = (opened && st.sampleRate > 0) ? st.sampleRate : 48000u;
     activeBufferSize_ = (opened && st.bufferSize > 0) ? st.bufferSize
                                                       : (bufferSize > 0 ? bufferSize : 256u);
@@ -368,6 +390,8 @@ bool AudioEngine::reconfigureAudio(const AudioSettingsConfig& config, Change cha
     // Reset fades, queued commands and limiter history before unmuting a new output.
     if (selectionRequired_ || newSampleRate != prevSampleRate ||
         newBufferSize != activeBufferSize_ || !engine_.isPrepared()) {
+        if (newSampleRate != prevSampleRate)
+            resampleCache_.clear();
         activeSampleRate_ = newSampleRate;
         activeBufferSize_ = newBufferSize;
 
@@ -596,7 +620,10 @@ dsp::TelemetryFrame AudioEngine::pollTelemetry() {
         resampleFuture_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         joinResampleJob(true);
         if (hasSession_) {
-            publishSessionAndPatch(lastPatchLayout_, nullptr, /*allowSyncResample=*/false);
+            // An edit may have added another source while the worker was busy.
+            decltype(ResampleJobResult::clips) pending;
+            publishSessionAndPatch(lastPatchLayout_, &pending, false);
+            kickOffAsyncResample(std::move(pending));
         }
     }
 

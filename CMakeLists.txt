@@ -97,6 +97,11 @@ if(BUILD_TESTING)
   target_link_libraries(check_audio_engine PRIVATE console_audio)
   strict(check_audio_engine)
   add_test(NAME audio_engine COMMAND check_audio_engine "${CMAKE_CURRENT_SOURCE_DIR}/studio")
+  find_package(Threads REQUIRED)
+  add_executable(check_audio_stress tests/audio_stress.cpp)
+  target_link_libraries(check_audio_stress PRIVATE console_dsp Threads::Threads)
+  strict(check_audio_stress)
+  add_test(NAME audio_stress COMMAND check_audio_stress "${CMAKE_CURRENT_SOURCE_DIR}/studio")
   if(NOT WIN32)
     # Headless POSIX tests exercise the engine through NullAudioBackend without
     # querying host audio services that may not exist on CI runners.

@@ -2706,8 +2706,50 @@ void testAudioEngineResampleFailureSafety(const lab::Kit& kit) {
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
     check(!engine.isResampling(), "Async resample job must finish");
-    check(engine.status().error.empty(),
-          "pollTelemetry() must not synchronously retry failed async resample clips");
+    check(engine.status().error.find("Audio resample failed") != std::string::npos,
+          "A failed async conversion must report the reason without retrying on every tick");
+}
+
+void testConversionBudget(const lab::Kit& kit) {
+    const auto board = lab::compose(kit.spec, kit.theme);
+    const auto wav = makeStereoWav16(48000, 4800, 440., 0.25f, 440., 0.25f);
+    const auto a = lab::audio::decodeAudioMemory(wav.data(), wav.size(), "one", 48000);
+    const auto b = lab::audio::decodeAudioMemory(wav.data(), wav.size(), "two", 48000);
+    // Room for one conversion to 96 kHz, including filter padding, but never two.
+    for (const bool synchronous : {false, true}) {
+        auto backend = std::make_unique<NullAudioBackend>();
+        backend->setDeviceConfig(96000, 256);
+        lab::audio::AudioEngine engine(std::move(backend), 85000);
+        check(engine.start(kit.spec, board, quietDeskDefaults(board)), "Conversion budget device");
+        lab::Session session;
+        lab::SourceRegistry registry;
+        lab::PatchBay bay;
+        auto sync = [&] {
+            registry.sync(session, 0);
+            engine.syncSessionAndPatch(session, registry, bay, board, synchronous);
+        };
+        auto finish = [&] {
+            for (int i = 0; engine.isResampling() && i < 500; ++i) {
+                (void)engine.pollTelemetry();
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            check(!engine.isResampling(), "Background conversion must settle");
+        };
+        session.append({a.track, a.track});
+        sync();
+        if (synchronous)
+            check(engine.status().error.empty(), "Duplicate clips share one conversion");
+        // Edit while the background result has not yet been collected.
+        session.append({b.track});
+        sync();
+        finish();
+        check(engine.status().error.find("memory budget") != std::string::npos,
+              "Distinct clips must share a single conversion budget");
+        lab::audio::AudioSettingsConfig config;
+        config.sampleRate = 48000;
+        check(engine.reconfigureAudio(config) && engine.status().error.empty() &&
+                  !engine.isResampling(), "Returning to native audio drops stale conversions");
+    }
 }
 
 void testTestToneGenerator() {
@@ -3055,6 +3097,7 @@ int main(int argc, char** argv) {
         testAudioEngineStereoLiveBreakNormalization(kit);
         testAudioEngineNanOutputGainPreservesUnity(kit);
         testAudioEngineResampleFailureSafety(kit);
+        testConversionBudget(kit);
         testTestToneGenerator();
         testConsoleEngineTestTone(kit);
         testAsioSampleFormatPacking();

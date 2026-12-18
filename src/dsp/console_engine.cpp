@@ -91,7 +91,11 @@ void readTrackSegment(const AudioTrackRef& track, unsigned channel, int64_t fram
         const size_t got = clip.reader->read(channel, localFrame, clipTemp, ovCount);
         const size_t valid = std::min(got, ovCount);
         for (size_t i = 0; i < valid; ++i) {
-            dst[dstOff + i] += clipTemp[i] * track.linearGain;
+            const float sum = dst[dstOff + i] + clipTemp[i] * track.linearGain;
+            // Preserve the contributions of other clips when a sample or gain is invalid.
+            if (std::isfinite(sum)) {
+                dst[dstOff + i] = sum;
+            }
         }
     }
 }
@@ -344,7 +348,7 @@ void ConsoleEngine::drainCommands(ConsoleGraph* graph, uint64_t activeGraphGen,
         }
         if (!blockedFutureParam) {
             ParamCmd cmd{};
-            while (paramQueue_.pop(cmd)) {
+            for (size_t i = 0; i < paramQueue_.capacity() && paramQueue_.pop(cmd); ++i) {
                 if (cmd.graphGen < activeGraphGen) {
                     continue;
                 }
@@ -410,7 +414,7 @@ void ConsoleEngine::drainCommands(ConsoleGraph* graph, uint64_t activeGraphGen,
     };
 
     TransportCmd tcmd{};
-    while (transportQueue_.pop(tcmd)) {
+    for (size_t i = 0; i < transportQueue_.capacity() && transportQueue_.pop(tcmd); ++i) {
         looping_ = tcmd.looping;
         loopIn_ = std::max<int64_t>(0, tcmd.loopIn);
         loopOut_ = std::max(loopIn_, tcmd.loopOut);
@@ -475,21 +479,18 @@ void ConsoleEngine::readTracksSubBlock(const AudioSessionSnapshot* session, size
 
     size_t flatCount = 0;
     size_t srcIdx = 0;
-    const size_t trackCount = session->tracks.size();
+    const size_t trackCount = std::min(session->tracks.size(), maxTrackChannels);
     for (size_t t = 0; t < trackCount; ++t) {
         const auto& tr = session->tracks[t];
-        if (t < maxTrackChannels) {
-            trackChanOffsets_[t] = static_cast<uint16_t>(flatCount);
-        }
-        for (unsigned c = 0; c < tr.channels; ++c) {
+        trackChanOffsets_[t] = static_cast<uint16_t>(flatCount);
+        const size_t channels = std::min<size_t>(tr.channels, maxTrackChannels - flatCount);
+        for (unsigned c = 0; c < channels; ++c) {
             if (srcIdx < TelemetryFrame::maxSources) {
                 telemetry.sourceIds[srcIdx] = SourceId{tr.id, c};
                 ++srcIdx;
             }
-            if (flatCount < maxTrackChannels) {
-                std::fill_n(trackScratch_[flatCount].data(), n, 0.0f);
-                ++flatCount;
-            }
+            std::fill_n(trackScratch_[flatCount].data(), n, 0.0f);
+            ++flatCount;
         }
     }
     activeTrackChanCount_ = flatCount;
@@ -498,6 +499,16 @@ void ConsoleEngine::readTracksSubBlock(const AudioSessionSnapshot* session, size
     if (!playingActive_) {
         return;
     }
+
+    auto stopAtEnd = [this, session] {
+        playingActive_ = false;
+        requestedPlaying_ = false;
+        // The end of the session can arrive before a requested stop ramp finishes.
+        playheadFrame_ = pendingStopSeek_ ? pendingStopFrame_
+                                         : std::max<int64_t>(0, session->durationFrames);
+        pendingStopSeek_ = false;
+        xfadeRemaining_ = 0;
+    };
 
     size_t pos = 0;
     while (pos < n) {
@@ -526,9 +537,7 @@ void ConsoleEngine::readTracksSubBlock(const AudioSessionSnapshot* session, size
             playheadFrame_ = loopIn_;
         } else if (!validLoop &&
                    (session->durationFrames <= 0 || playheadFrame_ >= session->durationFrames)) {
-            playingActive_ = false;
-            requestedPlaying_ = false;
-            playheadFrame_ = std::max<int64_t>(0, session->durationFrames);
+            stopAtEnd();
             break;
         }
 
@@ -562,7 +571,7 @@ void ConsoleEngine::readTracksSubBlock(const AudioSessionSnapshot* session, size
 
         for (size_t t = 0; t < trackCount; ++t) {
             const auto& tr = session->tracks[t];
-            if (!tr.active || tr.linearGain == 0.0f || t >= maxTrackChannels) {
+            if (!tr.active || tr.linearGain == 0.0f) {
                 continue;
             }
             const size_t baseChan = trackChanOffsets_[t];
@@ -625,9 +634,7 @@ void ConsoleEngine::readTracksSubBlock(const AudioSessionSnapshot* session, size
             playheadFrame_ = loopIn_;
         } else if (!validLoop &&
                    (session->durationFrames <= 0 || playheadFrame_ >= session->durationFrames)) {
-            playingActive_ = false;
-            requestedPlaying_ = false;
-            playheadFrame_ = std::max<int64_t>(0, session->durationFrames);
+            stopAtEnd();
             break;
         }
     }
@@ -1370,6 +1377,12 @@ void ConsoleEngine::process(float* outL, float* outR, size_t frames) noexcept {
     const SessionPatchSnapshot* spSnap = spEntry ? spEntry->raw : nullptr;
     const AudioSessionSnapshot* session = spSnap ? spSnap->session.get() : nullptr;
     const PatchSnapshot* patch = spSnap ? spSnap->patch.get() : nullptr;
+    // Topology and patch edits publish independently. A stale strip index can
+    // refer to a different input after the mono/stereo split changes.
+    if (patch != nullptr && graph != nullptr && !patch->stripIds.empty() &&
+        patch->stripIds != graph->stripIds) {
+        patch = nullptr;
+    }
 
     drainCommands(graph, activeGraphGen, session);
 

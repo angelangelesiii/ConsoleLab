@@ -126,6 +126,8 @@ struct StripPatch {
 
 struct PatchSnapshot {
     std::vector<StripPatch> strips;
+    // IDs from the layout that defines the order of strips above.
+    std::vector<std::string> stripIds;
 };
 
 struct StripIndices {
@@ -282,6 +284,7 @@ struct ConsoleGraph {
     std::vector<ParamBinding> paramBindings;
 
     std::vector<StripIndices> strips;
+    std::vector<std::string> stripIds;
     std::vector<StripState> stripStates;
     std::vector<AuxIndices> auxes;
     std::vector<AuxState> auxStates;

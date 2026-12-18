@@ -8,6 +8,12 @@ The optional native Tracks window and the desk share a single session and playhe
 
 Each clip keeps signed peak bins for one independent trace per source channel. The reader targets one bin per millisecond, capped at 500,000 bins per trace, one million across channels and at the frame count. It reduces complete groups of eight recursively on the import worker. The view queries each visible pixel interval with coarse blocks in the middle and finer bins at either edge. The meter simulation uses absolute extrema at the playhead. Waveforms remain illustrative below bin resolution. Changing zoom never reopens a source file.
 
+## Audio thread and resampling
+
+The callback processes at most one queue capacity of each command type per block. It skips nonfinite clip contributions and checks the ordered strip IDs on a patch against the active graph. During a layout transition, mismatched inputs stay silent until the matching patch arrives. Retired snapshots are reclaimed on the control thread.
+
+Each distinct source shares one conversion at the active rate across all clips. The conversion cache has a 2 GiB aggregate PCM budget, separate from the source decode budget. Changing sample rate drops old cache entries. Live snapshots retain their readers until safe reclamation, so this is not a process memory limit. An edit made during conversion is picked up after the current worker finishes. Failed conversions stay silent and report an error.
+
 ## Source identity and coordinates
 
 The session assigns a monotonically increasing track ID on import, independent of row number. The source registry uses the ID and zero-based channel to identify each output. Track ID zero is reserved for simulated live channels. The reader retains channel count independently of the waveform trace count. Update the session revision on import, rename, color change and removal. A registry refresh preserves electrical settings for matching IDs. Loading the example resets the registry.

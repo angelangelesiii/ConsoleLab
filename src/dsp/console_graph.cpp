@@ -212,10 +212,12 @@ std::shared_ptr<ConsoleGraph> compileGraph(const Spec& spec, const Layout& layou
     const size_t groupCount = std::min(spec.groups.size(), ConsoleGraph::maxGroups);
 
     g->strips.resize(layout.strips.size());
+    g->stripIds.reserve(layout.strips.size());
     g->stripStates.resize(layout.strips.size());
     for (size_t i = 0; i < layout.strips.size(); ++i) {
         const auto& strip = layout.strips[i];
         const std::string& id = strip.id;
+        g->stripIds.push_back(id);
         auto& si = g->strips[i];
         auto& st = g->stripStates[i];
         const uint16_t owner = static_cast<uint16_t>(i);
