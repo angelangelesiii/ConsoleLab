@@ -8,7 +8,67 @@
 #include <fstream>
 #include <numbers>
 #include <stdexcept>
+#include <unordered_map>
 namespace lab {
+namespace {
+struct TickDirection {
+    float x, y;
+};
+
+TickDirection tickDirection(float radians) {
+    return {std::sin(radians), -std::cos(radians)};
+}
+
+std::array<TickDirection, 32> tickDirections(int count, bool send) {
+    std::array<TickDirection, 32> directions{};
+    for (int j = 0; j <= count; ++j) {
+        const float fraction = send && j == 8 ? sendUnity : float(j) / count;
+        directions[j] = tickDirection((fraction - .5f) * 1.5f * std::numbers::pi_v<float>);
+    }
+    return directions;
+}
+
+// Canvas owns each packed brush until it clears this region. Reuse the solid
+// brushes during one desk draw, where the canvas origin and scale stay fixed.
+class SolidColors {
+  public:
+    explicit SolidColors(Canvas& canvas) : canvas_(canvas) {}
+    void set(unsigned color) {
+        auto [it, inserted] = colors_.try_emplace(color);
+        auto& entry = it->second;
+        auto& state = *canvas_.state();
+        if (inserted) {
+            canvas_.setColor(color);
+            entry = {state.set_brush, state.brush};
+        } else if (state.brush != entry.packed) {
+            state.set_brush = entry.brush;
+            state.brush = entry.packed;
+        }
+    }
+
+  private:
+    struct Entry {
+        visage::Brush brush;
+        const visage::PackedBrush* packed = nullptr;
+    };
+    Canvas& canvas_;
+    std::unordered_map<unsigned, Entry> colors_;
+};
+
+void drawSprite(Canvas& c, const Sheet& sheet, float x, float y, float scale, int frame) {
+    const auto& a = sheet.asset;
+    const float w = a.width * scale;
+    const auto& levels = sheet.cells.at(frame);
+    size_t m = 0;
+    while (m + 1 < levels.size() && levels[m].size > 1.62f * c.dpiScale() * w)
+        ++m;
+    const auto& tile = levels[m];
+    visage::Image src(tile.rgba.data(), int(tile.rgba.size()), tile.size, tile.size);
+    src.raw = true;
+    c.sprite(src, x + a.x * scale - w * .5f, y + a.y * scale - w * .5f, w, w);
+}
+} // namespace
+
 Tile Tile::smaller() const {
     int d = size / 2;
     Tile small{d, std::vector<unsigned char>(d * d * 4)};
@@ -87,7 +147,20 @@ void Paint::load(const Kit& k, bool force) {
         if (!next.contains(id) || next.at(id) != sheet)
             retired.push_back(sheet);
     images.swap(next);
+    legendZoom = -1.f;
 }
+visage::Font& Paint::fontAt(int size, bool tape, bool fallback) {
+    auto& cache = !tape ? fonts : fallback ? fallbackHand : hand;
+    auto& data = !tape ? font : fallback ? fallbackMarker : marker;
+    auto it = cache.find(size);
+    if (it == cache.end()) {
+        if (cache.size() >= 96)
+            cache.clear();
+        it = cache.try_emplace(size, float(size), data.data(), int(data.size())).first;
+    }
+    return it->second;
+}
+
 void Paint::label(Canvas& c, const string& str, float x, float y, float w, float size, unsigned color,
                   bool tape, bool alignLeft) {
     if (size < 2.3f || w <= 0)
@@ -97,39 +170,19 @@ void Paint::label(Canvas& c, const string& str, float x, float y, float w, float
     const auto text = measure ? visage::String::convertToUtf32(str) : std::u32string{};
     const bool fallback =
         tape && std::any_of(text.begin(), text.end(), [](char32_t ch) { return ch > 0x024f; });
-    auto& cache = !tape ? fonts : fallback ? fallbackHand : hand;
-    auto& data = !tape ? font : fallback ? fallbackMarker : marker;
-    auto it = cache.find(key);
-    if (it == cache.end()) {
-        if (cache.size() >= 96)
-            cache.clear();
-        it = cache.try_emplace(key, float(key), data.data(), int(data.size())).first;
-    }
     if (measure) {
         // Fit the actual marker strokes, including wide letters, to the writing area.
-        const float length = it->second.withDpiScale(c.dpiScale()).stringWidth(text);
-        if (length > w) {
+        const float length = fontAt(key, tape, fallback).withDpiScale(c.dpiScale()).stringWidth(text);
+        if (length > w)
             key = std::max(3, int(key * w / length));
-            it = cache.try_emplace(key, float(key), data.data(), int(data.size())).first;
-        }
     }
     c.setColor(color);
-    c.text(str, it->second, alignLeft ? visage::Font::kLeft : visage::Font::kCenter, x - w * .5f, y - key,
-           w, float(2 * key));
+    c.text(str, fontAt(key, tape, fallback), alignLeft ? visage::Font::kLeft : visage::Font::kCenter,
+           x - w * .5f, y - key, w, float(2 * key));
 }
 void Paint::sprite(Canvas& c, const string& id, float x, float y, float scale, int frame, unsigned tint) {
-    const auto& sheet = *images.at(id);
-    const auto& a = sheet.asset;
-    float w = a.width * scale;
-    const auto& levels = sheet.cells.at(frame);
-    size_t m = 0;
-    while (m + 1 < levels.size() && levels[m].size > 1.62f * c.dpiScale() * w)
-        ++m;
-    auto& tile = levels[m];
-    visage::Image src(tile.rgba.data(), int(tile.rgba.size()), tile.size, tile.size);
-    src.raw = true;
     c.setColor(tint);
-    c.sprite(src, x + a.x * scale - w * .5f, y + a.y * scale - w * .5f, w, w);
+    drawSprite(c, *images.at(id), x, y, scale, frame);
 }
 void Paint::glass(Canvas& c, Rect r, float scale, float radius) {
     c.setColor(visage::Brush::vertical(visage::Color(0xac47494d), visage::Color(0x88323338)));
@@ -171,10 +224,32 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
     };
     const float pulse = time < 0 ? .85f : .5f + .5f * std::sin(float(time) * 3.8f);
     const float z = cam.z, p = l.pitch;
+    if (legendZoom != z) {
+        legendText.clear();
+        legendZoom = z;
+    }
     float left = cam.x - width / (2 * z), top = cam.y - height / (2 * z);
     float right = left + width / z, bottom = top + height / z;
+    static const string panLegend = "PAN";
+    static const auto faderMarks = [] {
+        std::array<string, marks.size()> labels;
+        for (size_t i = 0; i + 1 < marks.size(); ++i)
+            labels[i] = (marks[i] > 0 ? "+" : "") + num(int(marks[i]));
+        labels.back() = "−∞";
+        return labels;
+    }();
+    static const auto meterMarks = [] {
+        std::array<string, meterDb.size()> labels;
+        for (size_t i = 0; i < meterDb.size(); ++i)
+            labels[i] = (meterDb[i] > 0 ? "+" : "") + num(meterDb[i]);
+        return labels;
+    }();
+    std::array<string, 5> frequencies;
+    for (size_t i = 0; i < frequencies.size(); ++i)
+        frequencies[i] = frequencyLabel(float(kit.spec.midHz[i]));
+    SolidColors solids(c);
     auto rect = [&](float x, float y, float w, float h, unsigned col, float radius = 0) {
-        c.setColor(col);
+        solids.set(col);
         if (radius > 0)
             c.roundedRectangle((x - left) * z, (y - top) * z, w * z, h * z, radius * z);
         else
@@ -195,9 +270,16 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
         letters.push_back({std::move(str), x, y, w, size, col ? col : t.labels, alignLeft});
     };
     auto image = [&](const string& id, float x, float y, float scale = 1, int frame = 0,
-                     unsigned tint = 0xffffffff) { sprites.push_back({id, x, y, scale, frame, tint}); };
+                     unsigned tint = 0xffffffff) {
+        sprites.push_back({images.at(id).get(), x, y, scale, frame, tint});
+    };
+    auto sheetSprite = [&](const Sheet& sheet, float x, float y, float scale, int frame,
+                           unsigned color) {
+        solids.set(color);
+        drawSprite(c, sheet, (x - left) * z, (y - top) * z, z * scale, frame);
+    };
     auto sprite = [&](const string& id, float x, float y, float scale, int frame, unsigned color) {
-        this->sprite(c, id, (x - left) * z, (y - top) * z, z * scale, frame, color);
+        sheetSprite(*images.at(id), x, y, scale, frame, color);
     };
     // One shared, smoothly decaying optical halo. Tint on the GPU per emitter.
     auto halo = [&](float x, float y, float diameter, unsigned color) {
@@ -215,7 +297,7 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
         }();
         visage::Image src(mask.data(), int(mask.size()), 64, 64);
         src.raw = true;
-        c.setColor(color);
+        solids.set(color);
         c.sprite(src, (x - left - diameter / 2) * z, (y - top - diameter / 2) * z, diameter * z,
                  diameter * z);
     };
@@ -257,7 +339,7 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
             }();
             visage::Image texture(dots.data(), int(dots.size()), 256, 256);
             texture.raw = true;
-            c.setColor(0xffffffff);
+            solids.set(0xffffffff);
             for (float y = 0; y < height; y += 256)
                 for (float x = 0; x < width; x += 256)
                     c.sprite(texture, x, y, 256.f, 256.f);
@@ -272,7 +354,7 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
             for (int i = -7; i <= 7; ++i) {
                 float x = (l.w * .5f + i * 4.6f - left - 1.25f) * z,
                       y = (grip.y + 9 + j * 4.3f - top - 1.25f) * z;
-                c.setColor(0xb0000000);
+                solids.set(0xb0000000);
                 c.circle(x + .3f * z, y + .65f * z, 2.65f * z);
                 c.setColor(visage::Brush::vertical(visage::Color(0xffdae0e5), visage::Color(0xff555b61)));
                 c.circle(x, y, 2.5f * z);
@@ -281,7 +363,7 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
         label(c, "OPTIONS", (optsCenterX - 6 - left) * z, (opts.y + 10.6f - top) * z, 69 * z,
               12 * z, 0xffe1e6ec);
         float arrowX = (optsCenterX + 30 - left) * z, arrowY = (opts.y + 11 - top) * z;
-        c.setColor(0xffd3d8df);
+        solids.set(0xffd3d8df);
         c.triangle(arrowX - 4 * z, arrowY + 2 * z, arrowX + 4 * z, arrowY + 2 * z, arrowX,
                    arrowY - 2 * z);
         for (float spread : {16.f, 11.f, 6.5f, 2.8f}) {
@@ -290,7 +372,7 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
                  l.h + 20 + 2 * sp, 0x18000000, 3 + sp);
         }
     } else {
-        c.setColor(0xff18191b);
+        solids.set(0xff18191b);
         c.fill(0, 0, width, height);
     }
     float side = t.wood;
@@ -304,7 +386,7 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
         wood.raw = true;
         c.saveState();
         c.trimClampBounds((bx - left) * z, (-top - 9) * z, side * z, (l.h + 18) * z);
-        c.setColor(0xffffffff);
+        solids.set(0xffffffff);
         c.sprite(wood, (bx - left - side * (i ? 4.f : 1.f)) * z, (-9 - top) * z, side * 7 * z,
                  (l.h + 18) * z);
         c.restoreState();
@@ -397,8 +479,13 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
         piece(end - edge, end, end - d / 2);
     }
     // Draw the tick rings as one pass underneath all potentiometers.
+    static const auto standardTicks = tickDirections(10, false);
+    static const auto frequencyTicks = tickDirections(8, false);
+    static const auto sendTicks = tickDirections(10, true);
+    const int selectorCount = int(kit.spec.effects.size()) - 1;
+    const auto selectorTicks = tickDirections(selectorCount, false);
     unsigned tickInk = t.labels;
-    c.setColor(tickInk);
+    solids.set(tickInk);
     for (const auto& it : l.items) {
         if (it.type != Part::Pot)
             continue;
@@ -409,18 +496,21 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
         const unsigned color = panel.contains(x, y) ? fxInk : t.labels;
         if (color != tickInk) {
             tickInk = color;
-            c.setColor(tickInk);
+            solids.set(tickInk);
         }
-        int count = it.id == "fx.select" ? int(kit.spec.effects.size()) - 1 : it.skin == "freq" ? 8 : 10;
+        const bool selector = it.id == "fx.select", frequency = it.skin == "freq";
+        const int count = selector ? selectorCount : frequency ? 8 : 10;
         const bool send = it.isSend();
+        const auto& directions = selector        ? selectorTicks
+                                 : frequency     ? frequencyTicks
+                                 : send          ? sendTicks
+                                                 : standardTicks;
         for (int j = 0; j <= count; ++j) {
             const bool zero = send && j == 8;
             const bool major = zero || (!send && j * 2 == count);
             if (w * z < 24.f && count == 10 && j != 0 && j != 2 && j != 5 && j != 8 && j != 10)
                 continue;
-            float fraction = zero ? sendUnity : float(j) / count;
-            float rad = (fraction - .5f) * 1.5f * std::numbers::pi_v<float>;
-            float dx = std::sin(rad), dy = -std::cos(rad);
+            const auto [dx, dy] = directions[j];
             float from = r + .25f, to = r + (major ? 2.2f : 1.56f);
             c.segment((x - left + dx * from) * z, (y - top + dy * from) * z, (x - left + dx * to) * z,
                       (y - top + dy * to) * z, std::max(.66f, (major ? .45f : .28f) * z), false);
@@ -473,7 +563,7 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
                 c.svg(mark, (a - left) * z, (b - top) * z);
             } else if (it.id == "headphones") {
                 // A vector headband and padded earcups, independent of the font.
-                c.setColor(t.labels);
+                solids.set(t.labels);
                 for (int j = 0; j < 16; ++j) {
                     const float step = std::numbers::pi_v<float> / 16.f;
                     const float u = j * step, v2 = u + step;
@@ -516,7 +606,8 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
             float r = w * .5f;
             const bool aux = it.skin == "aux";
             bool master = x > l.master;
-            string low = "−∞", high = "+10";
+            const char* low = "−∞";
+            const char* high = "+10";
             if (it.skin == "eq") {
                 low = "−15";
                 high = "+15";
@@ -537,9 +628,10 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
                 low = "0";
                 high = "10";
             }
-            auto title = it.label;
-            if (title == "BAL" && readState(it.id.substr(0, it.id.find('.')) + ".mic") != 0.f)
-                title = "PAN";
+            const string& title = it.label == "BAL" &&
+                                          readState(it.id.substr(0, it.id.find('.')) + ".mic") != 0.f
+                                      ? panLegend
+                                      : it.label;
             bool eq = it.skin == "freq" || it.skin == "eq";
             if (eq && !master) {
                 const float start = a + r - p * t.knobX + 1.25f;
@@ -547,11 +639,15 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
                 ink(title, start + space * .5f, y - 8.65f, space, t.legend, 0, true);
             }
             if (it.skin == "freq") {
-                for (int j = 0; j < 5; j++) {
-                    float rad = (j - 2) * .375f * std::numbers::pi_v<float>;
-                    float dx = std::sin(rad), dy = -std::cos(rad);
-                    ink(frequencyLabel(float(kit.spec.midHz[j])), x + dx * 13.5f, y + dy * 12, 10,
-                        t.scale);
+                static const auto directions = [] {
+                    std::array<TickDirection, 5> values;
+                    for (int j = 0; j < 5; ++j)
+                        values[j] = tickDirection((j - 2) * .375f * std::numbers::pi_v<float>);
+                    return values;
+                }();
+                for (size_t j = 0; j < directions.size(); ++j) {
+                    const auto [dx, dy] = directions[j];
+                    ink(frequencies[j], x + dx * 13.5f, y + dy * 12, 10, t.scale);
                 }
             } else if (it.id == "fx.select" || it.id == "fx.value" || it.id == "room" ||
                        it.id == "phones") {
@@ -607,11 +703,9 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
             for (size_t i = 0; i < marks.size(); i++) {
                 float ty = b + (1 - positions[i]) * h;
                 bool zero = positions[i] == unity;
-                string name =
-                    i + 1 == marks.size() ? "−∞" : (marks[i] > 0 ? "+" : "") + num(int(marks[i]));
                 float tick = zero ? 4.5f : 3.65f;
                 rect(x + (mirror ? 1.7f : -1.7f - tick), ty - .16f, tick, zero ? .54f : .29f, t.labels);
-                ink(name, x + (mirror ? 9.2f : -9.2f), ty, 6.85f, t.scale * 1.13f);
+                ink(faderMarks[i], x + (mirror ? 9.2f : -9.2f), ty, 6.85f, t.scale * 1.13f);
             }
             rect(x - 1.47f, b - 1.18f, 2.94f, h + 2.76f, 0x68eae9df, 1.47f);
             rect(x - 1.46f, b - 1.52f, 2.92f, h + 2.92f, 0xff0a0908, 1.46f);
@@ -652,7 +746,7 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
                 for (int j = 0; j < 7; ++j) {
                     auto [x1, y1, x2, y2] = bars[j];
                     auto stroke = [&](float thickness, unsigned color) {
-                        c.setColor(color);
+                        solids.set(color);
                         c.segment((cx + (x1 - y1 * .07f) * scale - left) * z, (y + y1 * scale - top) * z,
                                   (cx + (x2 - y2 * .07f) * scale - left) * z, (y + y2 * scale - top) * z,
                                   thickness * scale * z, true);
@@ -691,8 +785,7 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
                 for (int j = 0; j < int(meterDb.size()); ++j) {
                     const float yy = b + 13.8f + j * 5.58f;
                     if (sideIndex < 0)
-                        ink(meterDb[j] > 0 ? "+" + num(meterDb[j]) : num(meterDb[j]), x, yy, 12,
-                            3.3f);
+                        ink(meterMarks[j], x, yy, 12, 3.3f);
                     const float glow = stepGlow(meterGlow[sIdx][size_t(j)], j >= dark ? 1.f : 0.f);
                     const bool red = meterDb[j] >= 15, amber = meterDb[j] >= 3;
                     if (glow < .999f)
@@ -723,22 +816,23 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
         }
         }
     }
-    for (auto& i : sprites) {
-        sprite(i.id, i.x, i.y, i.scale, i.frame, i.tint);
-        if (i.id == "redLed")
+    const auto* redLed = images.at("redLed").get();
+    for (const auto& i : sprites) {
+        sheetSprite(*i.sheet, i.x, i.y, i.scale, i.frame, i.tint);
+        if (i.sheet == redLed)
             halo(i.x, i.y - .16f, 7.f * i.scale, alpha(0xffebbc, .86f * (i.tint >> 24) / 255));
     }
     for (const auto& g : auditionGlows) {
         const float cx = (g.x - left) * z, cy = (g.y - top) * z;
         const float outerD = (g.xlr ? 21.2f : 12.6f) * z;
         const float innerD = (g.xlr ? 18.8f : 10.6f) * z;
-        c.setColor(alpha(0x38cbff, .22f + .26f * pulse));
+        solids.set(alpha(0x38cbff, .22f + .26f * pulse));
         c.ring(cx - outerD * .5f, cy - outerD * .5f, outerD, std::max(2.2f, (g.xlr ? 2.8f : 2.4f) * z));
-        c.setColor(alpha(0xa6f2ff, .55f + .42f * pulse));
+        solids.set(alpha(0xa6f2ff, .55f + .42f * pulse));
         c.ring(cx - innerD * .5f, cy - innerD * .5f, innerD, std::max(1.25f, (g.xlr ? .95f : .85f) * z));
     }
     // Match the label ink, stem width and moving face of neighboring switches.
-    c.setColor(buttonInk);
+    solids.set(buttonInk);
     const float stroke = std::max(.62f, .103f * t.legend * z);
     for (const auto& mark : marksToPrint) {
         const float x = (mark.x - left) * z, y = (mark.y - top) * z;
@@ -756,9 +850,25 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
             return a.color == 0xff222127;
         return a.size < b.size;
     });
-    for (auto& i : letters)
-        label(c, i.str, (i.x - left) * z, (i.y - top) * z, i.w * z, i.size * z, i.color,
-              i.color == 0xff222127, i.alignLeft);
+    for (const auto& i : letters) {
+        const float w = i.w * z, size = i.size * z;
+        if (i.str.empty() || size < 2.3f || w <= 0)
+            continue;
+        const float x = (i.x - left) * z, y = (i.y - top) * z;
+        const int key = std::max(3, int(std::round(size)));
+        const bool tape = i.color == 0xff222127;
+        if (tape || (i.alignLeft && key > 3 && i.str.size() >= 8)) {
+            label(c, i.str, x, y, w, size, i.color, tape, i.alignLeft);
+            continue;
+        }
+        auto& runs = legendText[key][i.alignLeft];
+        auto text = runs.find(i.str);
+        if (text == runs.end())
+            text = runs.try_emplace(i.str, visage::String(i.str), fontAt(key, false, false),
+                                    i.alignLeft ? visage::Font::kLeft : visage::Font::kCenter).first;
+        solids.set(i.color);
+        c.text(&text->second, x - w * .5f, y - key, w, float(2 * key));
+    }
     c.batchInDrawOrder(false);
 }
 } // namespace lab

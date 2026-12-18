@@ -20,10 +20,12 @@ struct Sheet {
 struct Paint {
     bool workspace = false, grid = true;
     AuditionTarget audition{AuditionBus::Main, AuditionLegs::Stereo};
-    std::map<string, std::shared_ptr<Sheet>> images;
+    std::map<string, std::shared_ptr<Sheet>, std::less<>> images;
     std::vector<std::shared_ptr<Sheet>> retired;
     std::vector<unsigned char> font, marker, fallbackMarker;
     std::map<int, visage::Font> fonts, hand, fallbackHand;
+    std::map<int, std::array<std::map<string, visage::Text, std::less<>>, 2>> legendText;
+    float legendZoom = -1.f;
     visage::Svg wordmark, fxBrand, appIcon;
     std::vector<float> itemGlow, peakGlow;
     std::array<std::array<float, 12>, 2> meterGlow{};
@@ -37,7 +39,7 @@ struct Paint {
         bool alignLeft;
     };
     struct SpriteCmd {
-        string id;
+        const Sheet* sheet;
         float x, y, scale;
         int frame;
         unsigned tint;
@@ -64,5 +66,8 @@ struct Paint {
                 unsigned tint = 0xffffffff);
     void draw(Canvas&, float width, float height, const Camera&, const Kit&, const Layout&, const Values&,
               const Snapshot&, double time);
+
+  private:
+    visage::Font& fontAt(int size, bool tape, bool fallback);
 };
 } // namespace lab
