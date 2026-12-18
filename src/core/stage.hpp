@@ -91,6 +91,7 @@ struct WorkspaceLayout {
     static constexpr Location socketOffset{cellWidth * .5f + 5, 34};
     static Rect grabTab(float width) { return {width * .5f - 42, -28, 84, 18}; }
     static Rect optionsTab(float width, float height) { return {width - 98, height + 11, 98, 22}; }
+    static Rect boardNameTab(float height) { return {0, height + 11, 176, 22}; }
     Location desk{};
     Rect cloud{};
     std::map<SourceId, Location> positions;

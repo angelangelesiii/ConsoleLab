@@ -27,6 +27,7 @@ struct Stage {
         ShowSource,
         ShowAll,
         Set,
+        RenameBoard,
         Group,
         AuditionChoice
     };
@@ -47,6 +48,7 @@ struct Stage {
     Rect menu{}, level{};
     PatchBay bay;
     std::optional<std::pair<GroupSet, bool>> command;
+    bool renameBoardCommand = false;
     std::optional<std::pair<std::vector<SourceId>, unsigned>> colorCommand;
     bool hiddenChanged = false;
     string auditionSocket;

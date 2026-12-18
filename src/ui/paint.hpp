@@ -61,9 +61,11 @@ struct Paint {
     void load(const Kit&, bool force);
     static void glass(Canvas&, Rect, float scale, float radius);
     void label(Canvas&, const string&, float x, float y, float w, float fs, unsigned color,
-               bool tape = false, bool alignLeft = false);
+               bool tape = false, bool alignLeft = false, bool fit = false);
     void sprite(Canvas&, const string&, float x, float y, float scale, int frame = 0,
                 unsigned tint = 0xffffffff);
+    void drawAuditionOverlay(Canvas&, float width, float height, bool dark, const string& deviceName,
+                             const string& portName, const string& sourceBadge, AuditionTarget target);
     void draw(Canvas&, float width, float height, const Camera&, const Kit&, const Layout&, const Values&,
               const Snapshot&, double time);
 

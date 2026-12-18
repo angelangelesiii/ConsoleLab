@@ -118,6 +118,8 @@ struct Shell {
     double phase = 0;
     Panel panel;
     Session session = Session::empty();
+    string boardId = kDefaultBoardId;
+    string boardName = kDefaultBoardName;
     string sessionTitle = "Untitled";
     bool sessionDirty = false;
     std::vector<RecentEntry> recentSessions;

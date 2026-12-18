@@ -109,6 +109,10 @@ Keep the application controls independent of the millimeter hardware and its Cyc
 
 ### Moving and patching the workspace
 
+Keep the [audition display](reference/audition-pfl.png) fixed below the upper-left title bar. Pair the cyan status light and rendered jacks with a readable port label, device name and source. When listening to the control room or phones, the source follows the monitor mix. Highlight the selected physical sockets with a brighter two-ring cyan glow. The compact display keeps the same information in small windows. Menus draw above it.
+
+The lower-left name tab uses the same desk transform as the lower-right OPTIONS tab. [Rename console](reference/options.png) opens the same editor as clicking the name. Keep its hit area aligned while zooming.
+
 Use the existing plate and millimeter coordinates for both grips and hit regions. Keep the raised dots on walnut. Draw the two translucent tabs after the grid and before the desk shadow, using the same gradient and rim as the cloud. Expose an 18 mm dotted handle above the rear rail and a 22 mm OPTIONS tab below the front rail. The visible rectangles drive hit tests and framing. Dynamic and condenser glyphs have distinct silhouettes. Avoid covering the tag text.
 
 Compare the native [patched inputs](reference/patch.png), [traced lead](reference/trace.png) and [side layout](reference/side.png). Route insulated leads around the cheeks and into the back rail. Use rounded sampled curves with nested opaque jacket tones, a soft offset shadow, a colored collar and a seated Cycles plug. Use the same path for hover detection. Raise the highlighted lead and illuminate its ends. Keep transient readouts in the lower left and clear the transport at narrow widths. Avoid floating labels at the pointer.

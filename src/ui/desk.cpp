@@ -11,6 +11,7 @@
 #include "workspace.hpp"
 #include "stage.hpp"
 #include <chrono>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -55,8 +56,12 @@ struct Desk : visage::ApplicationWindow {
     int pendingLive = 0;
     std::optional<fs::path> currentSessionPath;
     uint64_t savedSessionFingerprint = 0;
+    bool boardNameEditing = false, selectBoardName = false;
+    string boardNameDraft;
     RecentSessions recentSessions;
     fs::path recentConfigPath;
+    fs::path legacyNoticeConfigPath;
+    bool legacyNoticeSeen = false;
     bool unsavedModal = false, missingMediaModal = false, forceClosing = false;
     PendingSessionAction pendingAction = PendingSessionAction::None;
     fs::path pendingRecentPath;
@@ -77,6 +82,12 @@ struct Desk : visage::ApplicationWindow {
     std::function<std::optional<fs::path>(void*)> browseFolderDialogFn;
     Location world(visage::Point p) const {
         return {cam.x + (p.x - width() * .5f) / cam.z, cam.y + (p.y - height() * .5f) / cam.z};
+    }
+    Rect boardNameTabScreen() const {
+        const Rect local = WorkspaceLayout::boardNameTab(board.h);
+        return {width() * .5f + (stage.layout.desk.x + local.x - cam.x) * cam.z,
+                height() * .5f + (stage.layout.desk.y + local.y - cam.y) * cam.z,
+                local.w * cam.z, local.h * cam.z};
     }
     ui::Tracks tracks{shell, paint, stage.registry};
     audio::AudioSettingsConfig audioSettings;
@@ -174,6 +185,8 @@ struct Desk : visage::ApplicationWindow {
                 icon = Cursor::Pointing;
         } else if (WorkspaceLayout::optionsTab(board.w, board.h)
                        .contains(p.x - stage.layout.desk.x, p.y - stage.layout.desk.y))
+            icon = Cursor::Pointing;
+        else if (!stage.held && boardNameTabScreen().contains(stage.mouse.x, stage.mouse.y))
             icon = Cursor::Pointing;
         else if (stage.handle(p, board, kit.theme.wood))
             icon = Cursor::Drag;
@@ -705,10 +718,44 @@ struct Desk : visage::ApplicationWindow {
         notice = std::move(msg);
         noticeUntil = now() + duration;
     }
+    void beginBoardNameEdit() {
+        stage.dismiss();
+        shell.menu = -1;
+        shell.outputPopupOpen = false;
+        boardNameDraft = shell.boardName;
+        boardNameEditing = true;
+        selectBoardName = true;
+        tipUntil = 0;
+        requestKeyboardFocus();
+        redraw();
+    }
+    void finishBoardNameEdit(bool save) {
+        if (!boardNameEditing)
+            return;
+        if (save) {
+            string name = boardNameDraft;
+            while (!name.empty() && std::isspace(static_cast<unsigned char>(name.front())))
+                name.erase(name.begin());
+            while (!name.empty() && std::isspace(static_cast<unsigned char>(name.back())))
+                name.pop_back();
+            if (name.empty())
+                name = kDefaultBoardName;
+            const bool changed = name != shell.boardName;
+            shell.boardName = std::move(name);
+            if (changed) {
+                updateSessionTitle();
+                flash("Console renamed to " + shell.boardName);
+            }
+        }
+        boardNameEditing = false;
+        boardNameDraft.clear();
+        redraw();
+    }
     uint64_t currentSessionFingerprint() const {
         return computeSessionStateFingerprint(kit.spec, controls, paint.names, audition,
                                               shell.session, stage.registry, stage.bay,
-                                              stage.layout, stage.live);
+                                              stage.layout, stage.live, shell.boardName,
+                                              shell.boardId);
     }
     bool isSessionDirty() const { return currentSessionFingerprint() != savedSessionFingerprint; }
     void updateSessionTitle() {
@@ -728,6 +775,20 @@ struct Desk : visage::ApplicationWindow {
         updateSessionTitle();
     }
     void syncRecentMenu() { shell.recentSessions = recentSessions.entries; }
+    bool firstLegacyOpen() {
+        if (legacyNoticeSeen)
+            return false;
+        legacyNoticeSeen = true;
+        if (legacyNoticeConfigPath.empty())
+            legacyNoticeConfigPath = platform::userConfigDirectory() / "processing-v2.seen";
+        std::error_code ec;
+        if (fs::is_regular_file(legacyNoticeConfigPath, ec))
+            return false;
+        // A read-only settings directory must never prevent opening a lesson.
+        fs::create_directories(legacyNoticeConfigPath.parent_path(), ec);
+        std::ofstream(legacyNoticeConfigPath) << "2\n";
+        return true;
+    }
     void loadRecentSessions() {
         if (recentConfigPath.empty())
             recentConfigPath = platform::userConfigDirectory() / "recent_sessions.json";
@@ -770,7 +831,8 @@ struct Desk : visage::ApplicationWindow {
         try {
             const SessionDocument doc = captureSessionDocument(
                 kit.spec, controls, paint.names, audition, shell.session, stage.registry,
-                stage.bay, stage.layout, stage.live, cam, view, dest);
+                stage.bay, stage.layout, stage.live, cam, view, dest, shell.boardName,
+                shell.boardId);
             writeSessionFile(dest, doc);
             currentSessionPath = dest;
             recordRecentSession(dest);
@@ -818,7 +880,7 @@ struct Desk : visage::ApplicationWindow {
                         throw std::runtime_error("Relink offline audio on " + track.name + " first");
             auto doc = captureSessionDocument(kit.spec, controls, paint.names, audition, shell.session,
                                               stage.registry, stage.bay, stage.layout, stage.live,
-                                              cam, view, {});
+                                              cam, view, {}, shell.boardName, shell.boardId);
             packageAction = action;
             packageJob = std::async(std::launch::async, [doc = std::move(doc), destination, action] {
                 if (action == A::SaveBundle)
@@ -858,6 +920,8 @@ struct Desk : visage::ApplicationWindow {
     }
     void resetWorkspaceToSession(Session nextSession, int nextLive) {
         tracks.cancelImport();
+        shell.boardId = kDefaultBoardId;
+        shell.boardName = kDefaultBoardName;
         try {
             Kit fresh = readKit(root);
             if (fresh.spec.inputs != kit.spec.inputs || fresh.spec.counts != kit.spec.counts ||
@@ -963,6 +1027,8 @@ struct Desk : visage::ApplicationWindow {
         freshVals["fx.tap"] = 0.f;
         controls = std::move(freshVals);
 
+        shell.boardId = doc.boardId.empty() ? kDefaultBoardId : doc.boardId;
+        shell.boardName = doc.boardName.empty() ? kDefaultBoardName : doc.boardName;
         paint.names = doc.scribbleNames;
         setAudition(doc.audition);
 
@@ -1127,12 +1193,15 @@ struct Desk : visage::ApplicationWindow {
         }
 
         string msg = "Opened " + pathToUtf8(job.file.stem());
+        const bool explainProcessing = doc.loadedFromLegacy && firstLegacyOpen();
+        if (explainProcessing)
+            msg = "Saved EQ, compression and effects are now audible. This session may sound different.";
         if (offlineClips > 0)
             msg += " (" + std::to_string(offlineClips) +
                    (offlineClips == 1 ? " clip offline)" : " clips offline)");
         else if (job.relinkedAny)
             msg += " (relinked — press Ctrl+S to save)";
-        flash(msg, offlineClips > 0 || job.relinkedAny ? 4.5 : 2.5);
+        flash(msg, explainProcessing ? 7.0 : offlineClips > 0 || job.relinkedAny ? 4.5 : 2.5);
     }
     void pollSessionLoad() {
         if (!sessionLoadJob.valid() ||
@@ -1491,10 +1560,32 @@ struct Desk : visage::ApplicationWindow {
         paint.editing.clear();
         redraw();
     }
-    bool receivesTextInput() override { return !paint.editing.empty(); }
+    bool receivesTextInput() override { return boardNameEditing || !paint.editing.empty(); }
     void textInput(const string& str) override {
         if (!receivesTextInput())
             return;
+        if (boardNameEditing) {
+            if (selectBoardName && !str.empty()) {
+                boardNameDraft.clear();
+                selectBoardName = false;
+            }
+            auto charCount = [&]() {
+                size_t count = 0;
+                for (unsigned char ch : boardNameDraft)
+                    if ((ch & 192) != 128)
+                        ++count;
+                return count;
+            };
+            for (unsigned char ch : str) {
+                if (ch < 32 || ch == 127)
+                    continue;
+                if ((ch & 192) != 128 && charCount() >= 48)
+                    break;
+                boardNameDraft += char(ch);
+            }
+            redraw();
+            return;
+        }
         auto currentLineChars = [&]() {
             size_t nl = paint.draft.rfind('\n');
             size_t from = nl == string::npos ? 0 : nl + 1;
@@ -1515,6 +1606,7 @@ struct Desk : visage::ApplicationWindow {
     }
     void mouseDown(const Mouse& e) override {
         finishName(true);
+        finishBoardNameEdit(true);
         requestKeyboardFocus();
         auto p = e.position;
         last = p;
@@ -1553,6 +1645,11 @@ struct Desk : visage::ApplicationWindow {
             }
             if (stage.popup != ui::Stage::Popup::None) {
                 stage.down(e, world(p), board, kit.theme.wood);
+                if (stage.renameBoardCommand) {
+                    stage.renameBoardCommand = false;
+                    beginBoardNameEdit();
+                    return;
+                }
                 if (stage.command) {
                     auto [action, up] = *stage.command;
                     stage.command.reset();
@@ -1614,6 +1711,11 @@ struct Desk : visage::ApplicationWindow {
                 if (stage.popup == ui::Stage::Popup::None && (view == 5 || view == 6))
                     preset(view);
                 redraw();
+                return;
+            }
+            if (e.isLeftButton() && !stage.held && shell.menu < 0 && !shell.outputPopupOpen &&
+                boardNameTabScreen().contains(p.x, p.y)) {
+                beginBoardNameEdit();
                 return;
             }
             if (e.shouldTriggerPopup()) {
@@ -1725,6 +1827,10 @@ struct Desk : visage::ApplicationWindow {
         auto& v = vIt->second;
         if (it.id == "fx.tap") {
             tempo.tap(now());
+            const auto& program = kit.spec.effects[kit.spec.program(controls.at("fx.select"))];
+            auto& value = controls.at("fx.value");
+            value = tempo.tappedValue(program, value);
+            syncAudioControl("fx.value", value);
             v = 1;
         } else if (it.type == Part::Button) {
             v = 1 - v;
@@ -1806,6 +1912,8 @@ struct Desk : visage::ApplicationWindow {
     }
     void focusChanged(bool focus, bool) override {
         if (!focus) {
+            if (boardNameEditing)
+                finishBoardNameEdit(true);
             if (stage.held)
                 stage.finish(false, board);
             stage.dismiss();
@@ -1879,6 +1987,31 @@ struct Desk : visage::ApplicationWindow {
         return true;
     }
     bool keyPress(const visage::KeyEvent& e) override {
+        if (boardNameEditing) {
+            if (e.keyCode() == Key::Escape) {
+                finishBoardNameEdit(false);
+                return true;
+            }
+            if (e.keyCode() == Key::Return || e.keyCode() == Key::KPEnter) {
+                finishBoardNameEdit(true);
+                return true;
+            }
+            if (e.keyCode() == Key::Backspace && !boardNameDraft.empty()) {
+                if (selectBoardName) {
+                    boardNameDraft.clear();
+                    selectBoardName = false;
+                    redraw();
+                    return true;
+                }
+                size_t i = boardNameDraft.size() - 1;
+                while (i && (static_cast<unsigned char>(boardNameDraft[i]) & 192) == 128)
+                    --i;
+                boardNameDraft.resize(i);
+                redraw();
+                return true;
+            }
+            return receivesTextInput();
+        }
         if (receivesTextInput()) {
             if (e.keyCode() == Key::Escape)
                 finishName(false);
@@ -2918,6 +3051,24 @@ struct Desk : visage::ApplicationWindow {
             }
         }
     }
+    void drawBoardNameTab(Canvas& c) {
+        if (!workspace)
+            return;
+        const Rect r = boardNameTabScreen();
+        paint.glass(c, r, 1.f, 6.f);
+        if (boardNameEditing || r.contains(stage.mouse.x, stage.mouse.y)) {
+            c.setColor(boardNameEditing ? 0xbfffbd66 : 0x718d939a);
+            c.roundedRectangleBorder(r.x, r.y, r.w, r.h, 6.f, boardNameEditing ? 1.2f : 1.f);
+        }
+        if (boardNameEditing && selectBoardName) {
+            c.setColor(0x805986ab);
+            c.roundedRectangle(r.x + 4, r.y + 2, r.w - 8, r.h - 4, 3);
+        }
+        const string label = boardNameEditing ? boardNameDraft + (selectBoardName ? "" : " |") : shell.boardName;
+        const unsigned color = boardNameEditing ? 0xffffd28a : 0xffe1e6ec;
+        paint.label(c, label, r.x + r.w * .5f, r.y + r.h * .5f, r.w - 12.f * cam.z,
+                    std::clamp(12.f * cam.z, 4.f, 16.f), color, false, false, true);
+    }
     void draw(Canvas& c) override {
         if (workspace && stage.sync(shell.session, board) && (view == 5 || view == 6))
             preset(view);
@@ -2963,6 +3114,13 @@ struct Desk : visage::ApplicationWindow {
             stage.hardware(c, paint, board, cam, float(width()), float(height()), kit.theme.wood);
             stage.draw(c, paint, cam, float(width()), float(height()));
             stage.wires(c, paint, board, controls, cam, float(width()), float(height()), kit.theme.wood);
+            const bool monitor = audition.bus == AuditionBus::Room || audition.bus == AuditionBus::Phones;
+            const string source = monitor ? s.monitor.label(board)
+                                  : audition.bus == AuditionBus::Main ? "MAIN"
+                                  : audition.bus == AuditionBus::Fx ? "FX SEND" : shell.auditionLabel;
+            paint.drawAuditionOverlay(c, float(width()), float(height()), shell.dark, shell.boardName,
+                                      shell.auditionLabel, source, audition);
+            drawBoardNameTab(c);
             shell.draw(c, paint, float(width()), float(height()), tracks.isShowing(), showValues);
             stage.drawMenu(c, paint, float(width()), float(height()));
             c.batchInDrawOrder(false);
@@ -3800,6 +3958,30 @@ struct Desk : visage::ApplicationWindow {
                 check(stage.popup == ui::Stage::Popup::Console, "Open console options");
             };
             noticeUntil = tipUntil = 0;
+            {
+                const auto tab = boardNameTabScreen();
+                const auto beforeRename = currentSessionFingerprint();
+                gesture({tab.x + tab.w * .5f, tab.y + tab.h * .5f});
+                check(boardNameEditing, "Name tab starts a rename");
+                textInput("FOH");
+                keyPress(visage::KeyEvent(Key::Return, 0, true));
+                check(shell.boardName == "FOH" && beforeRename != currentSessionFingerprint(),
+                      "Name change updates the session");
+                options();
+                field(Field::RenameBoard);
+                check(boardNameEditing, "Options edits the same console name");
+                textInput("Café");
+                shot(*this, "console-rename");
+                keyPress(visage::KeyEvent(Key::Escape, 0, true));
+                check(shell.boardName == "FOH", "Escape cancels a rename");
+                options();
+                field(Field::RenameBoard);
+                keyPress(visage::KeyEvent(Key::Backspace, 0, true));
+                keyPress(visage::KeyEvent(Key::Return, 0, true));
+                check(shell.boardName == kDefaultBoardName && beforeRename == currentSessionFingerprint(),
+                      "Empty name restores the numbered default");
+                noticeUntil = tipUntil = 0;
+            }
             options();
             shot(*this, "options");
             field(Field::Group, 2 * int(GroupSet::InheritNames));
@@ -3947,10 +4129,17 @@ struct Desk : visage::ApplicationWindow {
                 shot(*this, "audition-menu");
                 shot(*this, "audition-jacks");
                 field(Field::AuditionChoice, 1);
+                shot(*this, "audition-mono");
                 check(audition == AuditionTarget{AuditionBus::Main, AuditionLegs::LeftOnly} &&
                           stage.popup == ui::Stage::Popup::None &&
                           notice == "Auditioning MAIN L (Mono)",
                       "Audition menu selects left mono leg");
+                setAudition({AuditionBus::Room, AuditionLegs::Stereo});
+                const float previousPfl = controls.at("ch3.pfl");
+                controls.at("ch3.pfl") = 1;
+                noticeUntil = tipUntil = 0;
+                shot(*this, "audition-pfl");
+                controls.at("ch3.pfl") = previousPfl;
                 modClick(jack("aux4.out"), 0, 1, true);
                 check(stage.popup == ui::Stage::Popup::Audition, "Open non-stereo audition menu");
                 field(Field::AuditionChoice, 0);
@@ -4344,6 +4533,7 @@ struct Desk : visage::ApplicationWindow {
                 fs::create_directories(m1Dir / "stems", ec);
                 fs::create_directories(m1Dir / "moved", ec);
                 recentConfigPath = m1Dir / "recent_sessions.json";
+                legacyNoticeConfigPath = m1Dir / "processing-v2.seen";
                 recentSessions.clear();
                 syncRecentMenu();
 
@@ -4381,6 +4571,8 @@ struct Desk : visage::ApplicationWindow {
                           shell.session.tracks[0].clips[0].sourcePath == stemWav,
                       "Imported clip preserves sourcePath for .clsession");
                 const TrackId vocalTid = shell.session.tracks[0].id;
+                shell.boardName = "Studio FOH";
+                controls["ch1.mid"] = .7f;
                 controls["ch1.gain"] = 0.44f;
                 controls["ch1.main"] = 1.0f;
                 controls["ch1.mic"] = 0.0f;
@@ -4447,7 +4639,8 @@ struct Desk : visage::ApplicationWindow {
                 repaint(*this);
                 check(shell.dark && !shell.grid && audioSettings.bufferSize == 512,
                       "Loading .clsession never overwrites system settings (dark, grid, audio)");
-                check(shell.session.tracks.size() == 1 && !shell.session.tracks[0].clips[0].offline &&
+                check(shell.boardName == "Studio FOH" &&
+                          shell.session.tracks.size() == 1 && !shell.session.tracks[0].clips[0].offline &&
                           std::abs(controls.at("ch1.gain") - 0.44f) < 1e-5f &&
                           controls.at("ch1.main") == 1.0f && paint.names.at("ch1") == "Lead\nVox" &&
                           audition == AuditionTarget{AuditionBus::Room, AuditionLegs::Stereo} &&
@@ -4456,6 +4649,24 @@ struct Desk : visage::ApplicationWindow {
                 shell.dark = false;
                 shell.grid = true;
                 audioSettings.bufferSize = 256;
+
+                const auto legacyPath = m1Dir / "older.clsession";
+                auto oldSession = serializeSessionDocument(readSessionFile(savedFile));
+                oldSession["version"] = 1;
+                oldSession["console"].erase("boardName");
+                oldSession["console"].erase("boardId");
+                std::ofstream(legacyPath, std::ios::binary) << oldSession.dump();
+                for (int pass = 0; pass < 2; ++pass) {
+                    legacyNoticeSeen = false;
+                    openSessionFile(legacyPath, false);
+                    for (int w = 0; w < 200 && sessionLoadJob.valid(); ++w) {
+                        pollSessionLoad();
+                        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                    }
+                    check(shell.boardName == kDefaultBoardName && controls.at("ch1.mid") == .7f &&
+                              (notice.find("now audible") != string::npos) == (pass == 0),
+                          "Legacy controls load with one local notice across repeated opens");
+                }
 
                 const fs::path movedWav = m1Dir / "moved" / "lead_vocal.wav";
                 fs::rename(stemWav, movedWav, ec);

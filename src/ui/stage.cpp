@@ -339,6 +339,7 @@ bool Stage::sync(const Session& s, const Layout& board) {
     return true;
 }
 bool Stage::down(const visage::MouseEvent& e, Location p, const Layout& board, float wood) {
+    renameBoardCommand = false;
     mouse = e.position;
     cursor = p;
     if (popup == Popup::Confirm) {
@@ -363,6 +364,11 @@ bool Stage::down(const visage::MouseEvent& e, Location p, const Layout& board, f
             }
             if (control.field == Field::Group) {
                 command = std::pair{GroupSet(v / 2), bool(v % 2)};
+                dismiss();
+                return true;
+            }
+            if (control.field == Field::RenameBoard) {
+                renameBoardCommand = true;
                 dismiss();
                 return true;
             }
@@ -469,7 +475,9 @@ bool Stage::down(const visage::MouseEvent& e, Location p, const Layout& board, f
             return true;
         }
         if (handle(p, board, wood) || WorkspaceLayout::optionsTab(board.w, board.h)
-                                          .contains(p.x - layout.desk.x, p.y - layout.desk.y))
+                                          .contains(p.x - layout.desk.x, p.y - layout.desk.y) ||
+            WorkspaceLayout::boardNameTab(board.h)
+                .contains(p.x - layout.desk.x, p.y - layout.desk.y))
             return true;
         if (id || !input.empty())
             patch(id.value_or(SourceId{}), input, board);
@@ -937,7 +945,7 @@ void Stage::drawMenu(Canvas& c, Paint& paint, float width, float height) {
     const bool desk = popup == Popup::Console || popup == Popup::Set;
     if (desk) {
         w = popup == Popup::Set ? 334.f : 252.f;
-        h = popup == Popup::Set ? 344.f : 305.f;
+        h = popup == Popup::Set ? 344.f : 338.f;
     }
     // Open beside the source or output jack, leaving the connector visible as its properties change.
     float menuAnchor = menuPoint.x;
@@ -1000,6 +1008,8 @@ void Stage::drawMenu(Canvas& c, Paint& paint, float width, float height) {
             fill({x + 14, y + 214, w - 28, 1}, 0x34ffffff);
             entry(Field::Group, 2 * int(GroupSet::Reset), "Reset board…", 223, true);
             entry(Field::Group, 2 * int(GroupSet::Disconnect), "Clear all connections…", 255, true);
+            fill({x + 14, y + 286, w - 28, 1}, 0x34ffffff);
+            entry(Field::RenameBoard, 0, "Rename console…", 292);
         } else {
             entry(Field::Set, 0, "‹    Set levels", 7);
             label("UNITY", 215, 53, 62, 12, muted);
