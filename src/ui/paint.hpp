@@ -64,8 +64,8 @@ struct Paint {
                bool tape = false, bool alignLeft = false, bool fit = false);
     void sprite(Canvas&, const string&, float x, float y, float scale, int frame = 0,
                 unsigned tint = 0xffffffff);
-    void drawAuditionOverlay(Canvas&, float width, float height, bool dark, const string& deviceName,
-                             const string& portName, const string& sourceBadge, AuditionTarget target);
+    void drawAuditionOverlay(Canvas&, float width, float height, const string& deviceName,
+                             const string& portName, const string& source, AuditionTarget target);
     void draw(Canvas&, float width, float height, const Camera&, const Kit&, const Layout&, const Values&,
               const Snapshot&, double time);
 

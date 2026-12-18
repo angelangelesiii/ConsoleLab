@@ -190,113 +190,86 @@ void Paint::glass(Canvas& c, Rect r, float scale, float radius) {
     c.setColor(0x628d939a);
     c.roundedRectangleBorder(r.x, r.y, r.w, r.h, radius * scale, 1.2f * scale);
 }
-void Paint::drawAuditionOverlay(Canvas& c, float width, float height, bool dark,
-                               const string& deviceName, const string& portName,
-                               const string& sourceBadge, AuditionTarget target) {
+void Paint::drawAuditionOverlay(Canvas& c, float width, float height, const string& deviceName,
+                                const string& portName, const string& source, AuditionTarget target) {
     if (width < 280 || height < 150)
         return;
 
     const bool compact = width < 1200.f || height < 620.f;
-    const float cardHeight = compact ? 86.f : 102.f;
-    const float cardWidth = compact ? 226.f : 356.f;
-    const float x = compact ? 7.f : 16.f, y = 43.f;
     const bool active = target.bus != AuditionBus::None;
-    const unsigned frameEdge = dark ? 0xff777b7e : 0xff8b8e90;
-    const unsigned face = dark ? 0xff24282b : 0xff2c3033;
-    const unsigned inner = dark ? 0xff181b1d : 0xff202426;
-    const unsigned trim = dark ? 0xff555b60 : 0xff656b70;
-    const unsigned ink = 0xfff3f0e8;
-    const unsigned muted = 0xffadb5ba;
-    auto leftText = [&](const string& text, float left, float centerY, float textWidth,
-                        float size, unsigned color) {
-        label(c, text, left + textWidth * .5f, centerY, textWidth, size, color, false, true);
-    };
+    const bool stereo = target.bus == AuditionBus::Main || target.bus == AuditionBus::Room ||
+                        target.bus == AuditionBus::Phones || target.bus == AuditionBus::SubA ||
+                        target.bus == AuditionBus::SubB;
+    const bool pair = stereo && target.legs == AuditionLegs::Stereo;
+    const float right = width - (compact ? 10.f : 18.f);
+    const float spacing = compact ? 31.f : 38.f;
+    const float textRight = active ? right - spacing * (pair ? 2.f : 1.f) - 9.f : right;
+    const float top = compact ? 48.f : 52.f;
+    const float line = compact ? 14.f : 16.f;
 
-    c.setColor(0x50000000);
-    c.roundedRectangle(x + 1.5f, y + 3.f, cardWidth, cardHeight, 8.f);
-    c.setColor(frameEdge);
-    c.roundedRectangle(x, y, cardWidth, cardHeight, 8.f);
-    c.setColor(face);
-    c.roundedRectangle(x + 1.2f, y + 1.2f, cardWidth - 2.4f, cardHeight - 2.4f, 7.f);
-    c.setColor(inner);
-    c.roundedRectangle(x + 4.f, y + 4.f, cardWidth - 8.f, cardHeight - 8.f, 5.f);
-    c.setColor(trim);
-    c.rectangle(x + 9.f, y + 5.f, cardWidth - 18.f, 1.f);
-
-    const float textLeft = x + 13.f;
-    const float textWidth = cardWidth - (compact ? 96.f : 153.f);
-    const float ledX = textLeft;
-    const float ledY = y + 16.f;
-    c.setColor(active ? 0xff52d8f5 : 0xff64696c);
-    c.circle(ledX, ledY, 6.4f);
-    if (active)
-        leftText("AUDITIONING", textLeft + 11.f, ledY, textWidth - 10.f, 11.f, 0xff86eaff);
-    else
-        leftText("AUDITION OFF", textLeft + 11.f, ledY, textWidth - 10.f, 11.f, muted);
-
-    if (active) {
-        if (portName.empty())
-            leftText("OUTPUT", textLeft, y + 36.f, textWidth, 18.f, ink);
-        else
-            leftText(portName, textLeft, y + (compact ? 31.f : 36.f), textWidth, compact ? 14.f : 18.f, ink);
-        if (deviceName.empty())
-            leftText("No device selected", textLeft, y + 57.f, textWidth, 13.f, muted);
-        else
-            leftText(deviceName, textLeft, y + (compact ? 46.f : 57.f), textWidth, compact ? 11.f : 13.f, muted);
-
-        const float badgeY = y + (compact ? 56.f : 69.f);
-        const float badgeWidth = textWidth;
-        c.setColor(0xff101315);
-        c.roundedRectangle(textLeft, badgeY, badgeWidth, 21.f, 3.f);
-        c.setColor(0xff65605a);
-        c.roundedRectangleBorder(textLeft, badgeY, badgeWidth, 21.f, 3.f, .8f);
-        if (!compact)
-            leftText("SOURCE", textLeft + 8.f, badgeY + 10.5f, 48.f, 10.f, 0xffd5b17d);
-        const float inset = compact ? 6.f : 56.f;
-        leftText(sourceBadge, textLeft + inset, badgeY + 10.5f, badgeWidth - inset - 6.f,
-                 12.f, 0xffffdbac);
-    } else {
-        leftText("No output selected", textLeft, y + 38.f, textWidth, 12.f, muted);
-        if (deviceName.empty())
-            leftText("No device selected", textLeft, y + 63.f, textWidth, 13.f, muted);
-        else
-            leftText(deviceName, textLeft, y + 63.f, textWidth, 13.f, muted);
-    }
-
-    const float portBayX = x + cardWidth - (compact ? 76.f : 123.f);
-    const float portBayY = y + 9.f;
-    const float portBayW = compact ? 68.f : 111.f, portBayH = cardHeight - 18.f;
-    c.setColor(0xff111416);
-    c.roundedRectangle(portBayX, portBayY, portBayW, portBayH, 4.f);
-    c.setColor(trim);
-    c.roundedRectangleBorder(portBayX, portBayY, portBayW, portBayH, 4.f, .8f);
-
-    if (active) {
-        const bool stereoBus = target.bus == AuditionBus::Main || target.bus == AuditionBus::Room ||
-                               target.bus == AuditionBus::Phones || target.bus == AuditionBus::SubA ||
-                               target.bus == AuditionBus::SubB;
-        const bool bothLegs = stereoBus && target.legs == AuditionLegs::Stereo;
-        const bool leftLeg = target.legs != AuditionLegs::RightOnly;
-        const bool xlr = target.bus == AuditionBus::Main;
-        const string socketArt = xlr ? "out" : "trs";
-        const float center = portBayX + portBayW * .5f;
-        const float legOffset = compact ? 15.f : 24.f;
-        const float jackY = portBayY + (compact ? 42.f : 50.f);
-        const float scale = (xlr ? 1.65f : 2.35f) * (compact ? .66f : 1.f);
-        if (bothLegs) {
-            label(c, "L", center - legOffset, portBayY + 15.f, 18.f, 12.f, muted);
-            label(c, "R", center + legOffset, portBayY + 15.f, 18.f, 12.f, muted);
-            sprite(c, socketArt, center - legOffset, jackY, scale);
-            sprite(c, socketArt, center + legOffset, jackY, scale);
-        } else {
-            const string leg = stereoBus ? (leftLeg ? "L" : "R") : "MONO";
-            label(c, leg, center, portBayY + 15.f, 48.f, 12.f, muted);
-            sprite(c, socketArt, center, jackY, scale);
+    // Shadow the glyphs themselves so the workspace stays visible between lines.
+    auto text = [&](string value, float edge, float y, float limit, int size, unsigned color,
+                    bool centered = false) {
+        auto& face = fontAt(size, false, false);
+        auto measure = [&](const string& str) {
+            return face.withDpiScale(c.dpiScale()).stringWidth(visage::String::convertToUtf32(str));
+        };
+        float w = measure(value);
+        if (w > limit) {
+            // Keep long UTF-8 device names legible at the same type size.
+            size_t end = 0;
+            while (end < value.size()) {
+                auto next = end + 1;
+                while (next < value.size() && (static_cast<unsigned char>(value[next]) & 0xc0) == 0x80)
+                    ++next;
+                if (measure(value.substr(0, next) + "…") > limit)
+                    break;
+                end = next;
+            }
+            value = value.substr(0, end) + "…";
+            w = measure(value);
         }
+        const float x = std::round(edge - (centered ? w * .5f : w));
+        auto draw = [&](float dx, float dy, unsigned ink) {
+            c.setColor(ink);
+            c.text(value, face, visage::Font::kLeft, x + dx, y - size + dy,
+                   w + 4.f, float(2 * size));
+        };
+        draw(0, 2, 0xad000000);
+        draw(-1, 0, 0xab000000);
+        draw(1, 0, 0xab000000);
+        draw(0, -1, 0x99000000);
+        draw(0, 1, 0xe0000000);
+        draw(0, 0, color);
+    };
+    const float limit = compact ? 137.f : 192.f;
+    text(active ? "AUDITIONING" : "AUDITION OFF", textRight, top, limit, 10,
+         active ? 0xff86eaff : 0xffc1cad0);
+    text(active ? portName : "No output selected", textRight, top + line, limit,
+         compact ? 13 : 16, 0xfffcfaf5);
+    text(deviceName, textRight, top + line * 2, limit, compact ? 11 : 12, 0xffd4dce2);
+    if (!active)
+        return;
+    text("Source · " + source, textRight, top + line * 3, limit, 11, 0xffffdbac);
+
+    const bool xlr = target.bus == AuditionBus::Main;
+    const string art = xlr ? "out" : "trs";
+    const float scale = (xlr ? 1.34f : 2.08f) * (compact ? .81f : 1.f);
+    const float jackY = top + line * 2;
+    auto jack = [&](float x, const string& leg) {
+        text(leg, x, top + 6, spacing, 10, 0xffd4dce2, true);
+        sprite(c, art, x, jackY + 1.5f, scale * 1.13f, 0, 0xab000000);
+        sprite(c, art, x, jackY, scale);
+    };
+    if (pair) {
+        jack(right - spacing * 1.5f, "L");
+        jack(right - spacing * .5f, "R");
     } else {
-        leftText("—", portBayX + 7.f, portBayY + 48.f, portBayW - 14.f, 15.f, 0xff747a7d);
+        const string leg = target.legs == AuditionLegs::RightOnly ? "R" : "L";
+        jack(right - spacing * .5f, stereo ? leg : "MONO");
     }
 }
+
 void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const Kit& kit, const Layout& l,
                  const Values& state, const Snapshot& s, double time) {
     if (!retired.empty()) {
@@ -702,7 +675,7 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
             image(it.skin, x, y, 1);
             if (workspace && socketMatchesAudition(it.id, audition)) {
                 const bool xlr = it.skin == "out";
-                halo(x, y, xlr ? 38.f : 26.f, alpha(0x38c8ff, .34f + .2f * pulse));
+                halo(x, y, xlr ? 59.f : 43.f, alpha(0x19c6ff, .54f + .28f * pulse));
                 auditionGlows.push_back({x, y, xlr});
             }
             break;
@@ -931,11 +904,11 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
     }
     for (const auto& g : auditionGlows) {
         const float cx = (g.x - left) * z, cy = (g.y - top) * z;
-        const float outerD = (g.xlr ? 22.6f : 13.8f) * z;
-        const float innerD = (g.xlr ? 19.2f : 10.9f) * z;
+        const float outerD = (g.xlr ? 25.6f : 16.8f) * z;
+        const float innerD = (g.xlr ? 21.2f : 12.6f) * z;
         solids.set(alpha(0x38cbff, .36f + .25f * pulse));
         c.ring(cx - outerD * .5f, cy - outerD * .5f, outerD,
-               std::max(2.4f, (g.xlr ? 3.1f : 2.7f) * z));
+               std::max(2.8f, (g.xlr ? 3.9f : 3.4f) * z));
         solids.set(alpha(0xc4f5ff, .72f + .23f * pulse));
         c.ring(cx - innerD * .5f, cy - innerD * .5f, innerD,
                std::max(1.3f, (g.xlr ? 1.1f : 1.f) * z));

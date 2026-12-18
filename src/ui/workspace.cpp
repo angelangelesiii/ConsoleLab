@@ -20,6 +20,30 @@ constexpr unsigned white = 0xffffffff, graphite = 0xff242424;
 constexpr float header = 304, loopTop = 98, rulerY = loopTop + 21, lanes = rulerY + 31;
 constexpr float kOutUnityPos = 0.75f;
 constexpr float kOutCurveExp = 2.2f;
+// Keep clock fields and keys at their original sizes. Take the space saved by
+// the two level bars off the left edge of the right-anchored transport.
+struct TransportLayout {
+    float width, pitch, tracksWidth, clockWidth;
+};
+TransportLayout transportSize(float width, bool mini) {
+    const float pitch = mini ? 28.f : std::clamp(std::floor((width - 540.f) / 6.f), 29.f, 35.f);
+    const float tracks = mini ? 30.f : (width >= 760.f ? 78.f : 36.f);
+    const float playback = 6 * pitch + (mini ? 14.f : 18.f);
+    const float buttons = tracks + (mini ? 71.f : 89.f);
+    const float glass = width - playback - buttons;
+    const float timeSpace = glass - std::clamp(glass * .35f, 186.f, 212.f) - 4.f;
+    const float clock = mini ? 112.f : timeSpace >= 402.f ? 401.f : timeSpace >= 286.f ? 289.f : 151.f;
+    // Exclude dividers, L/R labels and CLIP/LIM from the 20% reduction.
+    const float levelWidth = glass - clock - (mini ? 30.f : 63.f);
+    return {width - std::round(levelWidth * .2f), pitch, tracks, clock};
+}
+TransportLayout transportLayout(float windowWidth, float collapse) {
+    const auto full = transportSize(std::clamp(windowWidth - 36.f, 560.f, 1020.f), false);
+    const auto mini = transportSize(486.f, true);
+    auto layout = collapse > .08f ? mini : full;
+    layout.width = std::lerp(full.width, mini.width, collapse);
+    return layout;
+}
 #ifdef __APPLE__
 constexpr float leftPad = 84;
 #else
@@ -374,7 +398,7 @@ struct Draw {
     // A single smoked face for both windows. In the desk transport bar, the right section
     // integrates the continuous stereo loudness meter and audio status line into the same glass.
     void display(Rect r, const Session& s, const string* status, double phase, bool limiterOn,
-                 bool limActive, bool withMeter = false, float peakL = 0.f, float peakR = 0.f,
+                 bool limActive, float clockWidth = 0.f, float peakL = 0.f, float peakR = 0.f,
                  bool clipped = false, const string* audioInfo = nullptr,
                  Rect* meterOut = nullptr) {
         fill({r.x, r.y + 1, r.w, r.h}, 0x80ffffff, 4);
@@ -386,8 +410,8 @@ struct Draw {
         float x = r.x, y = r.y + r.h / 2;
         auto divider = [&](float dx) { fill({x + dx, y - 19, 1, 38}, 0xff284054); };
         if (r.h < 38) {
-            if (withMeter && r.w >= 186.f) {
-                float clockW = 112.f;
+            if (clockWidth > 0 && r.w >= 186.f) {
+                const float clockW = clockWidth;
                 counter({x + 2.f, r.y, clockW, r.h}, s.cursor, 8.2f);
                 fill({x + clockW + 4.f, r.y + 5.f, 1.f, r.h - 10.f}, 0xff284054);
                 Rect miniMeter{x + clockW + 7.f, r.y + 2.f, r.w - clockW - 10.f, r.h - 4.f};
@@ -417,11 +441,9 @@ struct Draw {
         c.triangle(cx, cy + 7, cx, cy + 1, cx - 5, cy + 4);
         counter({x, y - 6, 151, 27}, s.cursor, 10.8f);
 
-        if (withMeter) {
-            float meterW = std::clamp(r.w * 0.35f, 186.f, 212.f);
-            float timeAvail = r.w - meterW - 4.f;
+        if (clockWidth > 0) {
             float next = 151.f;
-            if (timeAvail >= 286.f) {
+            if (clockWidth >= 289.f) {
                 divider(next);
                 for (int i = 0; i < 2; ++i) {
                     float top = y - 22 + 22 * i;
@@ -430,7 +452,7 @@ struct Draw {
                 }
                 next = 289.f;
             }
-            if (timeAvail >= 402.f) {
+            if (clockWidth >= 401.f) {
                 divider(next);
                 label("TOTAL", {x + next, y - 22, 112, 18}, 12, dim);
                 counter({x + next, y - 4, 112, 24}, s.duration(), 7.4f);
@@ -694,8 +716,7 @@ size_t sessionAudioBytes(const Session& s) {
     return total;
 }
 float Shell::barWidth(float windowWidth) const {
-    float full = std::min(1020.f, std::max(560.f, windowWidth - 36.f));
-    return std::lerp(full, 486.f, transportView.amount);
+    return transportLayout(windowWidth, transportView.amount).width;
 }
 string Shell::outputGainLabel() const {
     if (outGainDb <= -95.95f)
@@ -717,8 +738,6 @@ string Shell::audioInfoLine() const {
     string line = rateBuf;
     if (!audioDriverName.empty())
         line += " · " + audioDriverName;
-    if (!auditionLabel.empty())
-        line += " · " + auditionLabel;
     return line;
 }
 void Shell::openOutputPopup() {
@@ -872,7 +891,8 @@ void Shell::draw(Canvas& c, Paint& paint, float w, float h, bool showTracks, boo
                 {std::max(w / 2 - 140, leftPad + 428), 0, 280, 34}, 14,
                 sessionDirty ? 0xffffd89c : 0xffd2d2d2);
     float f = transportView.amount;
-    float width = barWidth(w), height = std::lerp(64.f, 38.f, f);
+    const auto layout = transportLayout(w, f);
+    float width = layout.width, height = std::lerp(64.f, 38.f, f);
     Rect bar{w - width - 18, h - height - 20, width, height};
     barRect = bar;
     panel.add(bar, A::Surface);
@@ -884,9 +904,9 @@ void Shell::draw(Canvas& c, Paint& paint, float w, float h, bool showTracks, boo
     bool small = f > .08f;
     float inset = small ? 7.f : 9.f;
     float collapseW = small ? 24.f : 26.f;
-    float openW = small ? 30.f : (width >= 760.f ? 78.f : 36.f);
+    float openW = layout.tracksWidth;
     float volW = small ? 26.f : 36.f;
-    float pitch = small ? 28.f : std::clamp(std::floor((width - 540.f) / 6.f), 29.f, 35.f);
+    float pitch = layout.pitch;
     d.playback(session, x + inset, cy - (small ? 13 : 18), pitch, small ? 26.f : 36.f);
     float displayX = x + inset + pitch * 6 + (small ? 7.f : 9.f);
     Rect collapse{x + width - collapseW - (small ? 6.f : 8.f), cy - 13, collapseW, 26};
@@ -894,10 +914,10 @@ void Shell::draw(Canvas& c, Paint& paint, float w, float h, bool showTracks, boo
               small ? 26.f : 36.f};
     outButtonRect = {open.x - (small ? 5.f : 6.f) - volW, cy - (small ? 13 : 18), volW,
                      small ? 26.f : 36.f};
-    float screen = std::max(small ? 196.f : 320.f, outButtonRect.x - (small ? 6.f : 8.f) - displayX);
+    float screen = outButtonRect.x - (small ? 6.f : 8.f) - displayX;
     displayRect = {displayX, cy - (small ? 15 : 26), screen, small ? 30.f : 52.f};
     const string info = audioInfoLine();
-    d.display(displayRect, session, nullptr, phase, limiterEnabled, isLimitingActive(), true,
+    d.display(displayRect, session, nullptr, phase, limiterEnabled, isLimitingActive(), layout.clockWidth,
               outPeakL, outPeakR, clipped, &info, &meterRect);
     d.speakerButton(outButtonRect, outputPopupOpen, outGainDb);
     panel.add(open, A::Tracks);

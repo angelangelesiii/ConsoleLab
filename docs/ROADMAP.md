@@ -30,7 +30,7 @@ Audit, profile, test, and harden the existing foundation before layering heavier
 
 ## Milestone 3 — Built-In AM2442 Console DSP (EQ, Compression & FX)
 
-Imported audio now runs through [the built-in processors](STUDIO.md#teaching-with-the-built-in-processors). The upper-left audition display follows the selected output, device name and monitor source. Device names persist in sessions and portable copies.
+Imported audio now runs through [the built-in processors](STUDIO.md#teaching-with-the-built-in-processors). The upper-right audition display follows the selected output, device name and monitor source. Device names persist in sessions and portable copies.
 
 - **Input channel dynamics & filters:**
   - **100 Hz High-Pass Filter (HPF):** Switchable analog-modeled slope per channel strip.
@@ -101,3 +101,9 @@ Prepare ConsoleLab's first public **Alpha** release for audio teachers and stude
   - Smooth `>= 60 FPS` UI on the default workspace and clean legibility at 1080p over video calls.
   - Full clean-room, trademark, and `GPL-3.0-or-later` / `THIRD_PARTY_LICENSES.md` audit passed.
 - **Release artifacts:** Public GitHub Alpha release tag, changelog, quick-start teacher guide, and known-limitations notes.
+
+---
+
+## Future UX Ideas (Unscheduled)
+
+- Reserve the left edge of the workspace for a vertical toolbar with annotation and drawing tools, a device picker and navigation controls.

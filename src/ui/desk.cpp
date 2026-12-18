@@ -3118,7 +3118,7 @@ struct Desk : visage::ApplicationWindow {
             const string source = monitor ? s.monitor.label(board)
                                   : audition.bus == AuditionBus::Main ? "MAIN"
                                   : audition.bus == AuditionBus::Fx ? "FX SEND" : shell.auditionLabel;
-            paint.drawAuditionOverlay(c, float(width()), float(height()), shell.dark, shell.boardName,
+            paint.drawAuditionOverlay(c, float(width()), float(height()), shell.boardName,
                                       shell.auditionLabel, source, audition);
             drawBoardNameTab(c);
             shell.draw(c, paint, float(width()), float(height()), tracks.isShowing(), showValues);
@@ -3298,8 +3298,8 @@ struct Desk : visage::ApplicationWindow {
         check(std::none_of(shell.panel.zones.begin(), shell.panel.zones.end(),
                            [](const auto& z) { return z.action == A::Seek; }),
               "No seek target in collapsed transport");
-        check(shell.meterRect.w > 40.f && shell.meterRect.w < 120.f && shell.outButtonRect.w > 0,
-              "Collapsed transport keeps half-size continuous loudness meter and output button");
+        check(std::abs(shell.meterRect.w - 20.f - 61.f * .8f) <= .5f && shell.outButtonRect.w > 0,
+              "Collapsed transport shortens the 61-unit level bars by 20 percent");
         shell.outPeakL = shell.outPeakR = 0.f;
         click(shell.panel, A::Pause);
         check(s.paused && !s.playing, "Pause on compact deck");
@@ -3309,6 +3309,18 @@ struct Desk : visage::ApplicationWindow {
         click(shell.panel, A::Collapse);
         shell.transportView.tick(.2);
         repaint(*this);
+        {
+            const float expanded = shell.barRect.w;
+            const auto animation = shell.transportView;
+            bool smooth = true;
+            for (int step = 1; step <= 10; ++step) {
+                shell.transportView.amount = float(step) / 10.f;
+                const float expected = std::lerp(expanded, 474.f, shell.transportView.amount);
+                smooth &= std::abs(shell.barWidth(float(width())) - expected) <= .5f;
+            }
+            shell.transportView = animation;
+            check(smooth, "Transport collapse interpolates between the two measured widths");
+        }
         click(shell.panel, A::Menu, 2);
         check(shell.menu == 2, "Open View menu");
         shot(*this, "menu");
@@ -4102,6 +4114,7 @@ struct Desk : visage::ApplicationWindow {
                 check(audition == AuditionTarget{AuditionBus::Main, AuditionLegs::Stereo} &&
                           notice == "Auditioning MAIN L/R",
                       "Ctrl+Click selects MAIN L/R");
+                const auto transportStatus = shell.audioInfoLine();
                 Mouse mv;
                 mv.position = jack("main.l");
                 mouseMove(mv);
@@ -4117,6 +4130,9 @@ struct Desk : visage::ApplicationWindow {
                 check(audition == AuditionTarget{AuditionBus::SubA, AuditionLegs::Stereo} &&
                           paint.audition == audition && notice == "Auditioning SUB 1-2",
                       "Ctrl+Click selects stereo subgroup pair");
+                check(transportStatus == shell.audioInfoLine() &&
+                          transportStatus.find("MAIN") == string::npos,
+                      "Transport status stays independent of the auditioned output");
                 modClick(jack("main.r"), visage::kModifierRegCtrl, 2);
                 check(audition == AuditionTarget{AuditionBus::Main, AuditionLegs::RightOnly} &&
                           paint.audition == audition && notice == "Auditioning MAIN R (Mono)",
@@ -4191,6 +4207,8 @@ struct Desk : visage::ApplicationWindow {
                           tag + ": Display, Output button, Tracks, and Collapse non-overlapping");
                 };
                 assertTransportLayout("1080p");
+                check(std::abs(shell.meterRect.w - 56.f - 161.f * .8f) <= .5f,
+                      "Full transport shortens the 161-unit level bars by 20 percent");
                 shell.phase = 1.25;
                 shell.outPeakL = 0.90f;
                 shell.outPeakR = 0.56f;
@@ -4478,6 +4496,8 @@ struct Desk : visage::ApplicationWindow {
             check(shell.meterRect.w > 120.f && shell.outButtonRect.w > 0 &&
                       shell.barRect.x >= 0 && shell.barRect.x + shell.barRect.w <= width(),
                   "Unified transport fits minimum window");
+            check(std::abs(shell.meterRect.w - 56.f - 153.f * .8f) <= .5f,
+                  "Minimum window shortens the 153-unit level bars by 20 percent");
             {
                 auto findZone = [&](A act) -> const ui::Hit* {
                     for (const auto& z : shell.panel.zones)
