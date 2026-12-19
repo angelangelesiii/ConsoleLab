@@ -14,7 +14,7 @@ All three must load as a compatible set. Use UTF-8 and forward slashes. Test cha
 
 ## Generating a desk
 
-The audio path follows trim, switchable 100 Hz high-pass, optional compressor, EQ and polarity before the PFL and PRE taps. Channel shelves center at 80 Hz and 12 kHz. The mid bell narrows as absolute gain increases. It uses the five sweep anchors or a fixed 2.5 kHz center. Stereo channels share control values and maintain independent histories. Each graphic band holds its width across gain changes. The selected master pair receives graphic EQ before its level and AFL taps.
+The audio path follows trim, switchable 100 Hz high-pass, optional compressor, EQ and polarity before the PFL and PRE taps. Channel EQ bands span ±18 dB with 0 dB at normalized position `.5`. The low and high shelves center at 120 Hz and 12 kHz. Preserve normalized session values, including non-flat positions, so controls recall at the same position under the revised gain calibration. The mid bell narrows as absolute gain increases. It uses the five sweep anchors or a fixed 2.5 kHz center. Stereo channels share control values and maintain independent histories. Each graphic band holds its width across gain changes. The selected master pair receives graphic EQ before its level and AFL taps.
 
 The post-fader FX bus feeds a dry output and the processor in parallel. Only the processed stereo signal enters the return. Return sends to mono buses sum the legs at half gain each. The return cannot feed its own FX send.
 

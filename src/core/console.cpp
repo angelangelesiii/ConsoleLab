@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "console.hpp"
+#include "channel_eq.hpp"
 #include <fstream>
 #include <set>
 #include <stdexcept>
@@ -356,7 +357,9 @@ string readout(const Item& it, float v, const Spec& spec, const Values& state) {
         return frequencyLabel(spec.frequency(v));
     if (it.isSend())
         return v == 0 ? "-∞ dB" : unit(20 * std::log10(sendGain(v)), "%+.1f dB");
-    if (it.skin == "eq" || it.type == Part::Slider)
+    if (it.skin == "eq")
+        return unit(channelEq::gainDb(v), "%+.1f dB");
+    if (it.type == Part::Slider)
         return unit((v - .5f) * 30, "%+.1f dB");
     if (it.skin == "comp")
         return unit(v * 100, "%.0f%%");

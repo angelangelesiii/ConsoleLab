@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "console.hpp"
+#include "channel_eq.hpp"
 
 namespace lab {
 Layout compose(const Spec& s, const Theme& t) {
@@ -112,18 +113,19 @@ Layout compose(const Spec& s, const Theme& t) {
             if (eq != "none") {
                 const float eqMarkX = x + p * .86f;
                 knob(id + ".hi", "HIGH", "eq", cx, high, .5f, .5f);
-                text("12kHz", eqMarkX, high - 10.1f, 9.f, t.scale);
-                add(Part::Symbol, eqMarkX, high - 4.25f, 8.6f, 5.2f, "eq.highShelf", "");
+                constexpr float markWidth = 5.8f, markHeight = 3.6f;
+                text(frequencyLabel(channelEq::highHz), eqMarkX, high - 10.1f, 9.f, t.scale);
+                add(Part::Symbol, eqMarkX, high - 5.7f, markWidth, markHeight, "eq.highShelf", "");
                 if (eq == "sweep")
                     knob(id + ".freq", "MID FREQ", "freq", cx, midStart, .5f, .5f);
                 const float midY = midStart + (eq == "sweep" ? row : .5f * row);
                 knob(id + ".mid", "MID", "eq", cx, midY, .5f, .5f);
                 // Leave clearance below the 8 kHz mark at the end of the frequency sweep.
                 const float midIconY = eq == "sweep" ? midY - 8.5f : (high + midY) * .5f;
-                add(Part::Symbol, eqMarkX, midIconY, 9.f, 5.6f, "eq.midBell", "");
+                add(Part::Symbol, eqMarkX, midIconY, markWidth, markHeight, "eq.midBell", "");
                 knob(id + ".low", "LOW", "eq", cx, low, .5f, .5f);
-                text("80Hz", eqMarkX, low - 10.1f, 9.f, t.scale);
-                add(Part::Symbol, eqMarkX, low - 4.25f, 8.6f, 5.2f, "eq.lowShelf", "");
+                text(frequencyLabel(channelEq::lowHz), eqMarkX, low - 10.1f, 9.f, t.scale);
+                add(Part::Symbol, eqMarkX, low - 5.7f, markWidth, markHeight, "eq.lowShelf", "");
             }
             line(x + p / 2, (low + sends) * .5f, p - 2);
             for (int a = 0; a < s.aux; ++a) {

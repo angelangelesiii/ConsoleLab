@@ -891,7 +891,7 @@ void testFullRoutingTruthTable(const lab::Kit& kit) {
         tel = read();
         check(near(tel.auxSig[0], .2f) && near(tel.auxSig[1], .2f), "AUX bypass");
         setParamById(engine, *graph, "geq.main", 1.f);
-        setParamById(engine, *graph, "ch1.mid", .3f);
+        setParamById(engine, *graph, "ch1.mid", 1.f / 3.f); // −6 dB on the ±18 dB channel EQ
         tel = read();
         check(near(tel.mainL, .1f) && near(tel.monitorL, .1f) && near(tel.auxSig[2], .1f),
               "Strip EQ precedes PFL and PRE sends even with MAIN GEQ bypassed");

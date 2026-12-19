@@ -38,15 +38,22 @@ int main() {
         check(response(rate, {}, 1000) == 0, "Neutral strip must be transparent");
         check(std::abs(response(rate, {.cut = true}, 100) + 3.01f) < .05f &&
               std::abs(response(rate, {.cut = true}, 50) + 12.30f) < .08f, "100 Hz high-pass slope");
-        check(std::abs(response(rate, {.low = 1}, 80) - 7.5f) < .04f &&
-              std::abs(response(rate, {.high = 0}, 12000) + 7.5f) < .04f, "Shelf midpoints");
+        for (float knob : {0.f, .25f, .75f, 1.f}) {
+            const float gain = (knob - .5f) * 36.f;
+            check(std::abs(response(rate, {.low = knob}, 120) - gain / 2) < .04f &&
+                  std::abs(response(rate, {.high = knob}, 12000) - gain / 2) < .04f,
+                  "Channel shelf midpoints at 120 Hz and 12 kHz");
+            check(std::abs(response(rate, {.low = knob}, 12) - gain) < .04f &&
+                  std::abs(response(rate, {.high = knob}, rate * .49f) - gain) < .04f,
+                  "Channel shelf cut and boost reach the calibrated gain");
+        }
         for (float hz : {100.f, 300.f, 1000.f, 2500.f, 3000.f, 8000.f}) {
-            check(std::abs(response(rate, {.mid = 1}, hz, hz) - 15) < .04f &&
-                  std::abs(response(rate, {.mid = 0}, hz, hz) + 15) < .04f, "Bell peak and cut");
+            check(std::abs(response(rate, {.mid = 1}, hz, hz) - 18) < .04f &&
+                  std::abs(response(rate, {.mid = 0}, hz, hz) + 18) < .04f, "Bell peak and cut");
         }
         const auto gentle = response(rate, {.mid = .6f}, 1500);
         const auto strong = response(rate, {.mid = 1.f}, 1500);
-        check(gentle / 3 > strong / 15 && std::abs(strong + response(rate, {.mid = 0}, 1500)) < .05f,
+        check(gentle / 3.6f > strong / 18 && std::abs(strong + response(rate, {.mid = 0}, 1500)) < .05f,
               "Proportional Q and reciprocal cuts");
         OneKnob comp;
         comp.prepare(float(rate));

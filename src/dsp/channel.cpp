@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "dsp/channel.hpp"
+#include "core/channel_eq.hpp"
 #include <algorithm>
 #include <numbers>
 
@@ -149,12 +150,11 @@ void Channel::configure(const ChannelControls& controls, float midHz) noexcept {
     controls_ = controls;
     cut_.configure(ToneBand::Shape::HighPass, rate_, 100.f, controls.cut ? 1.f : 0.f);
     compressor_.set(controls.comp);
-    const auto gain = [](float knob) { return (knob - .5f) * 30.f; };
-    low_.configure(ToneBand::Shape::LowShelf, rate_, 80.f, gain(controls.low));
-    const float mid = gain(controls.mid);
+    low_.configure(ToneBand::Shape::LowShelf, rate_, channelEq::lowHz, channelEq::gainDb(controls.low));
+    const float mid = channelEq::gainDb(controls.mid);
     const float q = .75f + .1f * std::abs(mid);
     mid_.configure(ToneBand::Shape::Bell, rate_, midHz, mid, q);
-    high_.configure(ToneBand::Shape::HighShelf, rate_, 12000.f, gain(controls.high));
+    high_.configure(ToneBand::Shape::HighShelf, rate_, channelEq::highHz, channelEq::gainDb(controls.high));
 }
 
 void Channel::process(float& left, float& right) noexcept {

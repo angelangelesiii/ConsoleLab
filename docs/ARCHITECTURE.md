@@ -44,7 +44,7 @@ The control thread polls loss before handling a reset. The shared transport paus
 
 ## Portable sessions
 
-The UI captures a version 2 `.clsession` snapshot including the console name. Version 1 opens with the numbered default and activates its stored processing settings. A background job resolves source files, maps each distinct stem to one portable name under `Audio/`, and writes a separate folder or ZIP. Both outputs use relative paths only. No samples, filesystem operations or compression enter the audio callback. Collect and export leave the open document and its saved fingerprint alone.
+The UI captures a version 2 `.clsession` snapshot including the console name. Version 1 opens with the numbered default and activates its stored processing settings. Channel EQ values remain normalized in sessions. Existing non-flat positions load unchanged and map to the revised ±18 dB calibration. A background job resolves source files, maps each distinct stem to one portable name under `Audio/`, and writes a separate folder or ZIP. Both outputs use relative paths only. No samples, filesystem operations or compression enter the audio callback. Collect and export leave the open document and its saved fingerprint alone.
 
 Archive import uses miniz to read one root session and its referenced stems into a fresh sibling folder. Only regular files with portable paths are accepted. A failed job removes its own incomplete output. A successful import goes through the normal session loader, decoder and Recent Sessions list. The ZIP remains an independent handoff copy.
 

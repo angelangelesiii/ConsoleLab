@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "paint.hpp"
+#include "core/channel_eq.hpp"
 #include "core/stage.hpp"
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
@@ -665,47 +666,39 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
                     rect(x + ear * 2.65f - .88f, y + .05f, 1.76f, 3.85f, t.labels, .55f);
                 }
             } else if (it.id == "eq.highShelf" || it.id == "eq.lowShelf" || it.id == "eq.midBell") {
-                const float x0 = a + .45f, x1 = a + w - .45f;
-                const float centerY = b + h * .53f;
-                const float lineWidth = std::max(.66f, .24f * z);
-                auto segment = [&](float x1mm, float y1mm, float x2mm, float y2mm) {
-                    c.segment((x1mm - left) * z, (y1mm - top) * z, (x2mm - left) * z,
-                              (y2mm - top) * z, lineWidth, true);
+                solids.set(t.labels);
+                const float lineWidth = std::max(.75f, .35f * z);
+                auto segment = [&](float u, float v1, float u2, float v2) {
+                    c.segment((x + u * w - left) * z, (y + v1 * h - top) * z,
+                              (x + u2 * w - left) * z, (y + v2 * h - top) * z, lineWidth, true);
                 };
-                if (it.id == "eq.highShelf") {
-                    solids.set(0x88f4f1e9);
-                    segment(x0, centerY, x1, centerY);
-                    solids.set(t.labels);
-                    const float yHigh = b + h * .2f;
-                    segment(x0, centerY, a + w * .34f, centerY);
-                    segment(a + w * .34f, centerY, a + w * .47f, b + h * .42f);
-                    segment(a + w * .47f, b + h * .42f, a + w * .59f, yHigh);
-                    segment(a + w * .59f, yHigh, x1, yHigh);
-                } else if (it.id == "eq.lowShelf") {
-                    solids.set(0x88f4f1e9);
-                    segment(x0, centerY, x1, centerY);
-                    solids.set(t.labels);
-                    const float yHigh = b + h * .2f;
-                    segment(x0, yHigh, a + w * .4f, yHigh);
-                    segment(a + w * .4f, yHigh, a + w * .53f, b + h * .42f);
-                    segment(a + w * .53f, b + h * .42f, a + w * .65f, centerY);
-                    segment(a + w * .65f, centerY, x1, centerY);
-                } else {
-                    // One center frequency, with a broad boost over a tighter cut.
-                    solids.set(0x88f4f1e9);
-                    segment(x0, centerY, x1, centerY);
-                    solids.set(t.labels);
+                if (it.id == "eq.midBell") {
+                    // Smooth, concentric boost and cut with different bandwidths.
+                    segment(-.5f, 0, -.43f, 0);
+                    segment(.43f, 0, .5f, 0);
                     for (float sign : {-1.f, 1.f}) {
-                        const float span = sign < 0 ? .48f : .275f;
-                        float lastX = x - span * w, lastY = centerY;
+                        const float span = sign < 0 ? .43f : .28f;
+                        if (sign > 0) {
+                            segment(-.43f, 0, -span, 0);
+                            segment(span, 0, .43f, 0);
+                        }
+                        float prevX = -span, prevY = 0;
                         for (int j = 1; j <= 12; ++j) {
                             const float u = j / 6.f - 1.f;
-                            const float shape = (1 - u * u) / (1 + 3 * u * u);
-                            const float px = x + u * span * w, py = centerY + sign * .41f * h * shape;
-                            segment(lastX, lastY, px, py);
-                            lastX = px;
-                            lastY = py;
+                            const float shape = (1 - u * u) / (1 + 2.2f * u * u);
+                            const float py = sign * .4f * shape;
+                            segment(prevX, prevY, u * span, py);
+                            prevX = u * span;
+                            prevY = py;
                         }
+                    }
+                } else {
+                    // The two branches open toward the affected end of the spectrum.
+                    const float dir = it.id == "eq.highShelf" ? 1.f : -1.f;
+                    segment(-.5f * dir, 0, -.14f * dir, 0);
+                    for (float branch : {-.39f, .39f}) {
+                        segment(-.14f * dir, 0, .15f * dir, branch);
+                        segment(.15f * dir, branch, .5f * dir, branch);
                     }
                 }
             } else {
@@ -742,8 +735,10 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
             const char* low = "−∞";
             const char* high = "+10";
             if (it.skin == "eq") {
-                low = "−15";
-                high = "+15";
+                static const string cut = "−" + num(channelEq::maxGainDb);
+                static const string boost = "+" + num(channelEq::maxGainDb);
+                low = cut.c_str();
+                high = boost.c_str();
             }
             if (it.id.ends_with(".freq")) {
                 low = "100";

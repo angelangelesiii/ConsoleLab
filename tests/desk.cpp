@@ -162,8 +162,19 @@ void checkMaster(const Layout& board, const Spec& spec, const Theme& theme) {
             if (item.type == Part::Button && item.id.ends_with("." + id))
                 check(item.label == groupPair(i), "Numbered assignment");
     }
-    int leftMono = 0, phantom = 0;
+    int leftMono = 0, phantom = 0, lowLabels = 0, highLabels = 0;
     for (const auto& item : board.items) {
+        if (item.type == Part::Text) {
+            lowLabels += item.label == "120Hz";
+            highLabels += item.label == "12kHz";
+        }
+        if (item.skin == "eq" || item.type == Part::Slider) {
+            const bool channel = item.skin == "eq";
+            check(readout(item, 0, spec, {}) == (channel ? "-18.0 dB" : "-15.0 dB") &&
+                      readout(item, .5f, spec, {}) == "+0.0 dB" &&
+                      readout(item, 1, spec, {}) == (channel ? "+18.0 dB" : "+15.0 dB"),
+                  "Independent channel and graphic EQ scales");
+        }
         if (item.label == "L (mono)")
             ++leftMono;
         if (item.type == Part::Lamp && item.id.ends_with(".phantom")) {
@@ -181,6 +192,9 @@ void checkMaster(const Layout& board, const Spec& spec, const Theme& theme) {
                 check(item.initial == sendUnity && item.reset == sendUnity, "Master unity mark");
         }
     }
+    check(lowLabels == highLabels && lowLabels == int(std::count_if(
+              board.items.begin(), board.items.end(), [](const Item& item) { return item.id == "eq.lowShelf"; })),
+          "Each low shelf has a 120 Hz marking and a matching 12 kHz high shelf");
     check(leftMono == spec.counts[1] && phantom == int(board.strips.size()), "Per-input markings");
     if (spec.counts[0])
         check(near(y("ch1.hi") - y("ch1.comp"), theme.compToHigh) &&
