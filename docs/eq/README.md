@@ -6,11 +6,12 @@ Each plot shows how the channel changes the level of a sine wave at each frequen
 | --- | --- |
 | [120 Hz low shelf](low-shelf.png) | Try ±6, ±12 and ±18 dB. The response at 120 Hz is half the selected gain in dB. |
 | [Previous and revised low shelf](old-new.png) | Compare both extremes with the earlier 80 Hz shelf. At 80 Hz, maximum boost rises from 7.5 to 14.0 dB. |
-| [12 kHz high shelf](high-shelf.png) | Listen to how the shelf changes the highest harmonics. |
-| [Proportional Q at 1 kHz](mid-q.png) | Stronger boosts and cuts narrow the bell. At ±6 dB the Q is 1.35. At ±18 dB it reaches 2.55. |
+| [12 kHz high shelf](high-shelf.png) | A +6 dB setting lifts 5 kHz by 0.30 dB and 12 kHz by 3 dB. |
+| [Asymmetric mid bell at 1 kHz](mid-q.png) | The boost widens toward Q 0.80 at +18 dB. The cut narrows toward Q 2.75 at −18 dB. |
 | [Sweeping the mids](mid-sweep.png) | Compare three separate mono settings. Stereo pairs have a fixed 2.5 kHz center. |
 | [Three bands together](three-bands.png) | Boost LOW by 6 dB and HIGH by 4 dB while cutting 350 Hz by 6 dB. |
 | [Low shelf and high-pass filter](high-pass.png) | Compare the 100 Hz high-pass alone, a 9 dB low boost alone and both together. |
+| [High shelf close-up](high-detail.png) | Compare the gentler slope with the previous version from commit `a9461ca`. At full boost, 5 kHz rises by 1.42 dB and 8 kHz by 4.02 dB. The midpoint stays at 12 kHz. |
 
 ## Measurement
 

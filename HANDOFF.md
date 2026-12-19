@@ -1,6 +1,6 @@
 # ConsoleLab handoff
 
-Updated 2026-12-18 · Milestone 3 implemented · Next up is Milestone 4, reusable multi-console architecture.
+Updated 2026-12-19 · Milestone 3 implemented · Next up is Milestone 4, reusable multi-console architecture.
 
 Work directly on `main`. During development, keep compatibility checks manual. A disconnected output pauses the desk and Tracks at their shared playhead. Press Play to choose a device in Audio Settings, then press Play again to resume. See [device recovery](docs/STUDIO.md#if-the-audio-interface-disconnects) and [audio thread boundaries](docs/ARCHITECTURE.md#audio-thread-and-resampling).
 
@@ -14,7 +14,7 @@ The AM2442 is a native C++20 mixing console simulator with a **lock-free, real-t
 
 The upper-right audition display shows the console name, output, jack images and monitor source. Click the lower-left name tab or use **Options → Rename console**. Session version 2 carries the name through saves, bundles and ZIP archives. Opening a version 1 session activates its saved processing and shows a one-time local notice. Save a separate copy for continued use of the original in older builds.
 
-The [channel EQ plots](docs/eq/README.md) cover ±18 dB boosts and cuts with shelves at 120 Hz and 12 kHz. Existing sessions retain their knob positions, so the new scale increases the magnitude of nonzero channel EQ settings by 20%. The seven-band graphic EQ stays at ±15 dB.
+The [channel EQ plots](docs/eq/README.md) cover ±18 dB boosts and cuts with shelves at 120 Hz and 12 kHz. Existing sessions retain their knob positions, so the new scale increases the magnitude of nonzero channel EQ settings by 20%. The seven-band graphic EQ stays at ±15 dB. The mid bell broadens on boost and narrows on cut. The high shelf lifts gently around 5 kHz. TAP blinks on selection at the active repeat time.
 
 The [Hold peaks (3 sec) switch](docs/reference/peak-hold.png) below the meter saves with the lesson and defaults off. The two markers follow the shared meter independently. See [meter timing](docs/ARCHITECTURE.md#audio-thread-and-resampling).
 
@@ -83,9 +83,9 @@ The [effects manual](docs/STUDIO.md#stereo-effects-manual) describes VALUE and T
 
 ## Last verification and open work
 
-- **Windows x64, MSVC 2022, Release.** The build was warning-free. All seven CTests passed. Over 5,120 callbacks, configured-buffer active p95 used 12.29% of the deadline at 44.1 kHz/128, 13.29% at 48 kHz/256, 25.29% at 88.2 kHz/512 and 27.31% at 96 kHz/1024. The neutral 48 kHz/256 case used 5.31%. The mixed-size 96 kHz run reached 96.96% at p99. Keep small buffers on the release profiling list.
-- **240 workspace checks and 42 native desk checks passed.** Tracks reached 276.2 FPS and the workspace with 11 cables reached 93.5 FPS. New cases cover anchored zoom, constant-speed panning, paired faders, the effects guide, independent TAP timing, recent-session flyout travel, device naming and cloud clearance. Window focus across physical desktops still needs a manual check.
-- **Windowless 1080p benchmark.** After compilation finished, the stock desk averaged 88.7 FPS metering, 157.4 FPS zooming and 81.1 FPS dragging. The 32-mono desk averaged 76.3, 133.5 and 64.4 FPS respectively. Its drag p95 CPU submission was 16.94 ms. A concurrent build reduced the first test configuration below 60 FPS.
+- **Windows x64, MSVC 2022, Release.** The build was warning-free. All seven CTests passed. Over 5,120 callbacks, configured-buffer active p95 used 12.44% of the deadline at 44.1 kHz/128, 13.35% at 48 kHz/256, 26.17% at 88.2 kHz/512 and 28.52% at 96 kHz/1024. The neutral 48 kHz/256 case used 5.46%. The mixed-size 96 kHz run reached 122.88% at p99. Profile short callbacks at high rates before release.
+- **249 workspace checks and 43 native desk checks passed.** Tracks reached 244.9 FPS and the workspace with 11 cables reached 99.9 FPS. New cases cover anchored zoom, constant-speed panning, paired faders, the effects guide, independent TAP timing, recent-session flyout travel, device naming and cloud clearance. Window focus across physical desktops still needs a manual check.
+- **Windowless 1080p benchmark.** After compilation finished, the stock desk averaged 76.2 FPS metering, 120.4 FPS zooming and 73.6 FPS dragging. The 32-mono desk averaged 67.9, 115.1 and 64.3 FPS respectively. Its drag p95 CPU submission was 17.32 ms. A previous run during other activity dipped below 60 FPS.
 - **Visual review.** Captured 31 hardware views, peak hold, the 4K desk and workspace, and the 720 × 520 layout. Checked the [EQ curves](docs/reference/view12.png), [lit status](docs/reference/view11.png), [PHONES](docs/reference/audition-phones.png), [link cursor](docs/reference/linked-faders.png), [effects guide](docs/reference/fx-help.png) and [narrow readout](docs/reference/small-readout.png).
 - **Listening review.** Rendered all 16 programs offline. Auditioned the new Chorus and Flanger with synthesized speech, percussion and a sustained chord. Check real stems and physical audio output before release.
 - **Deferred until installer readiness.** All three hosted jobs, physical disconnects and driver switches, integrated graphics during live screen sharing, and Finder and Linux desktop launches remain unverified. Use the [hardware checklist](docs/STUDIO.md#hardware-checklist-for-installer-readiness).

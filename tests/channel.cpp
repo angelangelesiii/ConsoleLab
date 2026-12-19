@@ -51,10 +51,18 @@ int main() {
             check(std::abs(response(rate, {.mid = 1}, hz, hz) - 18) < .04f &&
                   std::abs(response(rate, {.mid = 0}, hz, hz) + 18) < .04f, "Bell peak and cut");
         }
-        const auto gentle = response(rate, {.mid = .6f}, 1500);
-        const auto strong = response(rate, {.mid = 1.f}, 1500);
-        check(gentle / 3.6f > strong / 18 && std::abs(strong + response(rate, {.mid = 0}, 1500)) < .05f,
-              "Proportional Q and reciprocal cuts");
+        const auto boost = response(rate, {.mid = 1.f}, 1500);
+        const auto cut = -response(rate, {.mid = 0.f}, 1500);
+        check(boost > cut * 2 && boost / 18 > response(rate, {.mid = .75f}, 1500) / 9 &&
+                  cut / 18 < -response(rate, {.mid = .25f}, 1500) / 9,
+              "Boosts broaden and cuts narrow as the mid gain moves away from zero");
+        const auto onset = response(rate, {.high = 1.f}, 5000);
+        check(onset > 1.f && onset < 2.5f && response(rate, {.high = 1.f}, 2000) < .5f &&
+                  std::abs(onset + response(rate, {.high = 0.f}, 5000)) < .04f,
+              "High shelf rises gently near 5 kHz with a matching cut");
+        if (rate == 48000)
+            check(std::abs(response(rate, {.high = 2.f / 3.f}, 5000) - .30f) < .03f,
+                  "A 6 dB high boost starts with a subtle lift at 5 kHz");
         OneKnob comp;
         comp.prepare(float(rate));
         check(comp.process(.25f) == .25f, "Compressor bypass");

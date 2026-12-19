@@ -42,12 +42,16 @@ void ToneBand::configure(Shape shape, float rate, float hz, float db, float q) n
             target_.band = k * (a - 1.f);
             target_.low = a * a - 1.f;
             break;
-        case Shape::HighShelf:
+        case Shape::HighShelf: {
+            // Start lifting gently near 5 kHz while retaining the 12 kHz midpoint.
+            constexpr float slope = .75f;
+            k = std::sqrt(2.f + (a + 1.f / a) * (1.f / slope - 1.f));
             g *= std::sqrt(a);
             target_.direct = a * a;
             target_.band = k * a * (1.f - a);
             target_.low = 1.f - a * a;
             break;
+        }
         }
         target_.a1 = 1.f / (1.f + g * (g + k));
         target_.a2 = g * target_.a1;
@@ -152,7 +156,8 @@ void Channel::configure(const ChannelControls& controls, float midHz) noexcept {
     compressor_.set(controls.comp);
     low_.configure(ToneBand::Shape::LowShelf, rate_, channelEq::lowHz, channelEq::gainDb(controls.low));
     const float mid = channelEq::gainDb(controls.mid);
-    const float q = .75f + .1f * std::abs(mid);
+    // Both directions meet at neutral. Boosts widen gently and deeper cuts focus in.
+    const float q = mid >= 0.f ? .95f - mid / 120.f : .95f - mid * .1f;
     mid_.configure(ToneBand::Shape::Bell, rate_, midHz, mid, q);
     high_.configure(ToneBand::Shape::HighShelf, rate_, channelEq::highHz, channelEq::gainDb(controls.high));
 }
