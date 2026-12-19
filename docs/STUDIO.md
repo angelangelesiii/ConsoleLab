@@ -186,6 +186,8 @@ Use the [isolated draft and final export commands](GUI_PROTOTYPE_PIPELINE.md) fr
 
 ## Teaching with the built-in processors
 
+Use the [seven measured EQ plots](eq/README.md) to compare cuts and boosts, sweep the mids and show how a low shelf interacts with the high-pass filter.
+
 1. Import a stem and patch it into LINE. Release MIC, assign the strip to MAIN and play the transport. Select C/ROOM L/R and press the strip’s PFL to hear processing before the fader. The compact upper-right display identifies the device, physical output and signal. PFL wins over AFL, then MAIN resumes. Selected mono legs show one jack. Paired stereo outputs show both jacks. PHONES shows one jack marked STEREO.
 2. Compare the 100 Hz high-pass filter (12 dB per octave) with the 120 Hz low shelf. Channel EQ bands span ±18 dB. Earlier sessions recall the same knob positions, so a previous +5 dB setting now gives +6 dB. Turn COMP clockwise on a mono strip to lower the threshold, increase the ratio and add makeup gain. The amber GR light follows actual reduction. EQ follows compression. The high shelf is at 12 kHz. Small mid changes are broad and stronger changes narrow around the chosen frequency. Stereo mids stay at 2.5 kHz.
 3. Try a boost on the seven-band graphic EQ and switch ROUTE between MAIN and AUX 1/2. BYPASS works in either position. Each band keeps its width as gain changes.
