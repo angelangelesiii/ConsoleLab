@@ -153,13 +153,13 @@ class MeterHold {
 };
 class TapTempo {
   public:
+    void restart(double seconds);
     void tap(double seconds);
     float tappedTime(const Program& program, float previous) const;
     float lamp(const Spec&, const Values&, double seconds) const;
-    bool lit(double seconds) const;
 
   private:
-    double last = -1, period = 0;
+    double start = 0, last = -1, period = 0;
     std::array<double, 4> intervals{};
     int count = 0, next = 0;
 };

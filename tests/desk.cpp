@@ -953,21 +953,26 @@ int main(int argc, char** argv) {
                       devices[1].id != devices[0].id && !renameDevice(devices[2], "reverb 1", devices),
                   "Spawn and rename avoid occupied IDs and names across device families");
         }
-        check(!tempo.lit(0), "Idle tempo");
+        Values clock{{"fx.select", 10.f / 15.f}, {"fx.time", .375f}};
+        auto lit = [&](double seconds) {
+            clock["fx.time"] = tempo.tappedTime(spec.effects[10], clock.at("fx.time"));
+            return tempo.lamp(spec, clock, seconds) == 1.f;
+        };
+        check(lit(0) && !lit(.18) && lit(.375), "Delay blinks without a tap");
         tempo.tap(0);
-        check(tempo.lit(0) && !tempo.lit(.1) && !tempo.lit(.5), "First tap flashes once");
+        check(lit(0) && !lit(.1) && lit(.375), "First tap keeps the current repeat time");
         tempo.tap(.5);
         tempo.tap(.55);
         check(std::abs(tempo.tappedTime(spec.effects[10], .1f) - .5f) < .00001f &&
                   tempo.tappedTime(spec.effects[0], .3f) == .3f,
               "TAP sets stereo delay to 500 ms at 120 BPM and leaves reverb decay alone");
-        check(tempo.lit(.51) && !tempo.lit(.75) && tempo.lit(1) && tempo.lit(4), "120 BPM and debounce");
+        check(lit(.51) && !lit(.75) && lit(1) && lit(4), "120 BPM and debounce");
         tempo.tap(1.02);
-        check(tempo.lit(1.53) && !tempo.lit(1.51), "Average tap intervals");
+        check(lit(1.53) && !lit(1.51), "Average tap intervals");
         tempo.tap(1.32);
-        check(tempo.lit(1.62) && !tempo.lit(1.83), "Tempo change");
+        check(lit(1.62) && !lit(1.83), "Tempo change");
         tempo.tap(5);
-        check(tempo.lit(5) && !tempo.lit(5.3), "Restart tempo after pause");
+        check(lit(5) && !lit(5.15) && lit(5.3), "Keep blinking while restarting the tap sequence");
         tempo.tap(5.5);
         auto demo = compose(spec, k.theme);
         checkMeterHold();
@@ -981,14 +986,21 @@ int main(int argc, char** argv) {
         checkMaster(compose(spec, tight), spec, tight);
         check(std::abs(demo.w - demo.master - 190.f) < .001f, "Default compact master bay");
         auto values = demo.defaults();
+        tempo.restart(6);
         for (size_t i = 0; i < spec.effects.size(); ++i) {
             values["fx.select"] = float(i) / float(spec.effects.size() - 1);
             const bool available = i == 9 || i == 10 || i == 11 || i == 15;
             check(spec.effects[i].acceptsTap() == available &&
                       simulate(spec, demo, values, 6, tempo).lamps.at("fx.beat") == (available ? 1.f : 0) &&
-                      (simulate(spec, demo, values, 6.2, tempo).lamps.at("fx.beat") > 0) == available,
+                      simulate(spec, demo, values, 6.2, tempo).lamps.at("fx.beat") == 0 &&
+                      simulate(spec, demo, values, 6.375, tempo).lamps.at("fx.beat") == (available ? 1.f : 0),
                   "TAP availability and beat lamp follow the selected program");
         }
+        values["fx.select"] = 1;
+        values["fx.time"] = .9f;
+        check(tempo.lamp(spec, values, 6.45) == 1 && tempo.lamp(spec, values, 6.6) == 0,
+              "Echo Plate flashes on its 450 ms subdivision of a saved 900 ms time");
+        values["fx.time"] = .375f;
         values["fx.select"] = 0;
         check(meterDb == std::array<int, 12>{15, 10, 6, 3, 0, -3, -6, -12, -18, -24, -36, -48} &&
                   std::abs(vuReferenceDbfs - (-18.f)) < 1e-5f,

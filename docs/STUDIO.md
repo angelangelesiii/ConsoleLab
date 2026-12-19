@@ -139,7 +139,7 @@ The five MID FREQ marks are 100Hz, 300Hz, 1kHz, 3kHz and 8kHz. Each adjacent pai
 
 Click the circled **?** in the effects bay to open the guide. The highlighted program shows the current VALUE setting and, when available, the delay in milliseconds. Click outside, use × or press Escape to close it.
 
-The **TAP** button adjusts effect speed only when the amber lamp is lit. The first tap flashes immediately. Tap again to set the time between repeats. Nearby intervals are averaged over up to four beats, from 30 to 300 BPM. A gap over two seconds begins a new sequence. Beats beyond a program’s maximum use half the interval or a shorter subdivision. The initial delay is 375 ms. The session saves this time independently of the physical knob position. Zero board clears the tap history. Slapback and other very short echoes use VALUE for precise timing.
+Select Tape Echo, Stereo Delay, Bounce or Echo Plate and **TAP** immediately starts blinking at the current repeat interval. The button and amber lamp go dark between beats. The first tap restarts the pulse. Tap again to set the time between repeats. Nearby intervals are averaged over up to four beats, from 30 to 300 BPM. A gap over two seconds begins a new sequence. Beats beyond a program’s maximum use half the interval or a shorter subdivision. The initial delay is 375 ms. The session saves this time independently of the physical knob position. Zero board clears the tap history. Slapback and other very short echoes use VALUE for precise timing.
 
 | Program | Sound | VALUE | TAP |
 | --- | --- | --- | --- |

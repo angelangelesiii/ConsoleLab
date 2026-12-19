@@ -1086,7 +1086,7 @@ struct Desk : visage::ApplicationWindow {
             return;
         }
 
-        tempo = {};
+        tempo.restart(now());
         Values freshVals = board.defaults();
         paint.meterHold = {};
         restore(freshVals, doc.controls);
@@ -1594,7 +1594,7 @@ struct Desk : visage::ApplicationWindow {
         if (item.id == "fx.select") {
             v = kit.spec.snap(v);
             if (v != controls.at(item.id))
-                tempo = {};
+                tempo.restart(now());
         }
         if (item.isSend() && std::abs(v - sendUnity) < .007f)
             v = sendUnity;
@@ -5299,13 +5299,14 @@ struct Desk : visage::ApplicationWindow {
         expect(changed != position && controls.at("fx.value") == changed,
                "Shared VALUE after reset of SELECT");
         click("fx.tap");
-        expect(!tempo.lit(now()) && !controls.at("fx.tap") && controls.at("fx.value") == changed &&
+        expect(!tempo.lamp(kit.spec, controls, now()) && !controls.at("fx.tap") && controls.at("fx.value") == changed &&
                    controls.at("fx.select") == 0 && tip.empty(),
                "Reverb ignores TAP");
-        controls["fx.select"] = kit.spec.snap(.6f);
+        click("fx.select", 99);
+        expect(tempo.lamp(kit.spec, controls, now()) == 1.f, "Selecting an echo starts TAP before any tap");
         tempo.tap(now() - .5);
         click("fx.tap");
-        expect(tempo.lit(now()) && !controls.at("fx.tap") && controls.at("fx.value") == changed &&
+        expect(tempo.lamp(kit.spec, controls, now()) && !controls.at("fx.tap") && controls.at("fx.value") == changed &&
                    std::abs(controls.at("fx.time") - .5f) < .04f,
                "Momentary TAP changes echo time independently of the knob");
         click("ch1.aux1", (sendUnity - controls.at("ch1.aux1")) * 165);
@@ -5507,6 +5508,7 @@ struct Desk : visage::ApplicationWindow {
                 tempo.tap(.25);
                 tempo.tap(.75);
                 controls["fx.select"] = kit.spec.snap(.6f);
+                controls["fx.time"] = .5f;
                 cam = {board.master + masterWidth * .5f, board.firstSend - 56,
                        std::min(9.3f, 1920 / (masterWidth + 6))};
             }

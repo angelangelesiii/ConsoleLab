@@ -58,12 +58,23 @@ float TapTempo::tappedTime(const Program& program, float previous) const {
     return program.delayMs(float(period)) * .001f;
 }
 
+void TapTempo::restart(double seconds) {
+    *this = {};
+    start = seconds;
+}
+
 float TapTempo::lamp(const Spec& spec, const Values& controls, double seconds) const {
     const auto sel = controls.find("fx.select");
-    if (sel == controls.end() || !spec.effects[spec.program(sel->second)].acceptsTap())
+    if (sel == controls.end())
         return 0;
-    const auto pressed = controls.find("fx.tap");
-    return lit(seconds) || (pressed != controls.end() && pressed->second > .5f) ? 1.f : .50f;
+    const auto& program = spec.effects[spec.program(sel->second)];
+    if (!program.acceptsTap())
+        return 0;
+    // Follow the actual repeat interval, including the program's subdivisions.
+    const auto time = controls.find("fx.time");
+    const double beat = program.delayMs(time == controls.end() ? .375f : time->second) * .001;
+    const double elapsed = seconds - (last >= 0 ? last : start);
+    return elapsed >= 0 && std::fmod(elapsed + 1e-6, beat) < std::min(.085, beat * .45) ? 1.f : 0.f;
 }
 
 void TapTempo::tap(double seconds) {
@@ -87,13 +98,6 @@ void TapTempo::tap(double seconds) {
     period = 0;
     for (int i = 0; i < count; ++i)
         period += intervals[i] / count;
-}
-
-bool TapTempo::lit(double seconds) const {
-    if (last < 0 || seconds < last)
-        return false;
-    double elapsed = seconds - last;
-    return (period ? std::fmod(elapsed + 1e-8, period) : elapsed) < .085;
 }
 
 int meterSegments(float level) {

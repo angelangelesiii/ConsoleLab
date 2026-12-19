@@ -390,7 +390,7 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
         float a = it != s.lamps.end() ? it->second : readState(id);
         bool red = id.ends_with(".mute") || id.ends_with(".phantom");
         bool amber = id.ends_with(".gr") || id == "fx.beat";
-        float power = stepGlow(itemGlow[idx], red || id == "fx.beat" ? a : clamp((a - .008f) * 55));
+        float power = id == "fx.beat" ? a : stepGlow(itemGlow[idx], red ? a : clamp((a - .008f) * 55));
         float hot = red || amber ? 0.f : stepGlow(peakGlow[idx], a > .71f ? 1.f : 0.f);
         unsigned rgb = red || hot > .45f ? 0xff2110 : amber ? 0xffa329 : 0x67ff58;
         if (power > .01f) {
@@ -808,7 +808,7 @@ void Paint::draw(Canvas& c, float width, float height, const Camera& cam, const 
                 if (beat != s.lamps.end())
                     illumination = std::max(v, beat->second);
             }
-            float glow = stepGlow(itemGlow[itemIdx], illumination, true);
+            float glow = it.id == "fx.tap" ? illumination : stepGlow(itemGlow[itemIdx], illumination, true);
             if (glow > .001f) {
                 rect(a - .85f, b - .9f, w + 1.7f, h + 1.8f, alpha(hue, .095f * glow), 1.85f);
                 rect(a - .4f, b - .45f, w + .8f, h + .9f, alpha(hue, .24f * glow), 1.3f);

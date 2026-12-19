@@ -73,7 +73,7 @@ The nominal 190 mm master bay comprises FX RETURN (34), gap (4), SUB 1-2 (56), g
 
 Keep the processor and its directory in one painted band. Use warm cream enamel `#cbb687`, dark lettering and orange accents `#d35f1e`. The PROGRAMS field is burnt orange `#bd4c0d` with white rules, heading, numbers and names. Use the original [Kessler-Vogt Labs credit](../studio/kessler-vogt.svg). Preserve the painted section rules.
 
-Center the recessed two-digit red seven-segment program display over SELECT and VALUE. Use 32 mm knob spacing and shift the controls 7 mm left as a group. TAP has its own tempo lamp. SELECT snaps, VALUE stays put and neither gets a floating readout. Generate the directory from the program list, filling down columns with at most ten entries each. Verify the default 01–16 in two columns of eight.
+Center the recessed two-digit red seven-segment program display over SELECT and VALUE. Use 32 mm knob spacing and shift the controls 7 mm left as a group. On a tap-enabled program, the TAP key and its amber lamp blink from the moment of selection. Both go dark between beats and stay dark on other programs. SELECT snaps, VALUE stays put and neither gets a floating readout. Generate the directory from the program list, filling down columns with at most ten entries each. Verify the default 01–16 in two columns of eight.
 
 Keep a small, muted gray circular `?` at the upper-left of the processor panel, with a dark glyph. It opens the effects guide and reads as an application help affordance, not another analog control.
 
