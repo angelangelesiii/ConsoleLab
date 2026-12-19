@@ -430,6 +430,17 @@ void runRate(ConsoleEngine& engine, const lab::Kit& kit, unsigned rate, size_t c
           "stop-and-seek did not settle at the target with silent output");
     engine.reclaimRetired();
 
+    // Keep the mixed workload intact. Separate fixed per-call costs from work
+    // proportional to frame count, after timing so reporting cannot affect it.
+    std::vector<double> oneFrame, multiFrame;
+    for (size_t i = 0; i < blocks; ++i) {
+        auto& bucket = sizes[i % sizes.size()] == 1 ? oneFrame : multiFrame;
+        bucket.push_back(deadlinePercent[i]);
+    }
+    auto p99 = [](std::vector<double>& samples) {
+        std::sort(samples.begin(), samples.end());
+        return samples[(samples.size() - 1) * 99 / 100];
+    };
     std::sort(deadlinePercent.begin(), deadlinePercent.end());
     std::sort(configuredDeadlinePercent.begin(), configuredDeadlinePercent.end());
     std::cout << (processing ? "Active " : "Neutral ") << rate << " Hz, " << configuredPeriod
@@ -439,6 +450,7 @@ void runRate(ConsoleEngine& engine, const lab::Kit& kit, unsigned rate, size_t c
               << deadlinePercent[(blocks - 1) * 95 / 100] << "%/"
               << deadlinePercent[(blocks - 1) * 99 / 100] << "%, configured p95 "
               << configuredDeadlinePercent[(configuredDeadlinePercent.size() - 1) * 95 / 100]
+              << "%, single-frame p99 " << p99(oneFrame) << "%, multi-frame p99 " << p99(multiFrame)
               << "%, max " << worstUs << " us\n";
 }
 } // namespace
