@@ -19,7 +19,7 @@ You can open `build/ConsoleLab.exe` directly. Keep `Lato-Regular.ttf` beside it 
 | 1, 2 or 3 | Zoom around the pointer. Press 1 for 100% (30 logical pixels per strip), 2 for 250% (75 pixels) or 3 for 500% (150 pixels). |
 | W, A, S, D | Move up, left, down or right at a constant screen speed. Diagonals use the same speed. |
 | Hold Q or E | Zoom out or in around the pointer. Use **View → Smooth navigation** to turn easing off or on. |
-| Drag between linked subgroup caps | The chain cursor with two arrows moves both faders by the same distance. The first end stop limits both. Shift slows the pair. Drag a single cap to change the offset. |
+| Drag between linked subgroup caps | The chain cursor with two arrows moves both faders by the same distance. The first end stop limits both. Shift slows the pair. Drag a single cap to change the offset. Double-click the chain to reset both faders to 0 dB, clearing the offset. |
 | Backtick or 6 | Backtick fits all devices. Press 6 for the Source Cloud. The View menu also frames the console, selected strips, faders or masters. |
 | F2 | Choose input count, stereo composition, aux count and simulated live inputs (0–64). Each pair replaces two mono inputs. Apply or cancel. |
 | T, F5, F11 | Toggle engineering readouts, force a reload, or toggle fullscreen on Windows. Other platforms use maximize and resize. |

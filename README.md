@@ -79,7 +79,7 @@ The desk opens empty and unpatched. Choose **File → Load example**, click a re
 - Hold **WASD** to pan or **Q/E** to zoom out or in. **View → Smooth navigation** toggles easing.
 - **F3** opens Tracks. Press **Space** to start playback. Import WAV, FLAC or MP3 files to hear real-time audio through the console; the built-in demo remains envelope-only. Try patching Keys L and R to the stereo LINE inputs on 17/18.
 - Drag the top grip to move the desk. Hold **Ctrl + Space** and drag to pan. The wheel zooms at the pointer.
-- Drag between a subgroup’s two faders to move both together. Click the circled **?** for the [effects guide](docs/STUDIO.md#stereo-effects-manual). On the four tap-enabled delays, **TAP** sets the timing and **VALUE** controls feedback.
+- Drag between a subgroup’s two faders to move both together. Double-click the chain to reset both to 0 dB. Click the circled **?** for the [effects guide](docs/STUDIO.md#stereo-effects-manual). On the four tap-enabled delays, **TAP** sets the timing and **VALUE** controls feedback.
 - Right-click a source to choose its icon or edit its properties. **OPTIONS** below the desk sets levels, resets the board or removes cables.
 
 See [Studio](docs/STUDIO.md) for fine adjustments, setup, WAV import and shortcuts.

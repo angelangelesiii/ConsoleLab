@@ -1902,6 +1902,18 @@ struct Desk : visage::ApplicationWindow {
         const auto pair = board.linkAt(x, y, controls, cam.z);
         if (pair.left >= 0) {
             target = cam;
+            if (e.repeatClickCount() == 2) {
+                const auto& left = board.items[pair.left];
+                const auto& right = board.items[pair.right];
+                adjust(left, left.reset);
+                adjust(right, right.reset);
+                describe(left, p);
+                tip += "   /   " + right.label + "   " + readout(right, right.reset, kit.spec, controls);
+                if (workspace)
+                    updateCursor();
+                redraw();
+                return;
+            }
             dragged = pair.left;
             linked = pair.right;
             dragSetting = controls.at(board.items[dragged].id);
@@ -4243,6 +4255,16 @@ struct Desk : visage::ApplicationWindow {
                 gesture(screen(cx, cy - .2f * a.box.h), false, 0, -a.box.h);
                 check(std::abs(controls[a.id] - .85f) < .001f && controls[b2.id] == 1.f,
                       "Paired drag stops when the first fader reaches its limit");
+                Mouse resetPair;
+                resetPair.button_id = visage::kMouseButtonLeft;
+                resetPair.position = screen(cx, layout.desk.y + a.box.y + .075f * a.box.h);
+                resetPair.repeat_click_count = 2;
+                mouseDown(resetPair);
+                check(controls.at(a.id) == unity && controls.at(b2.id) == unity &&
+                          dragged < 0 && linked < 0,
+                      "Double-clicking the link resets both split faders to 0 dB without dragging");
+                mouseUp(resetPair);
+                tipUntil = 0;
                 controls[a.id] = oldL;
                 controls[b2.id] = oldR;
                 preset(5, true);
