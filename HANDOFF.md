@@ -48,7 +48,7 @@ Get-Content build/perf/checks.txt
 
 ## Navigation and effects
 
-Use backtick to fit the workspace, 1–5 for pointer-centered zoom, WASD to pan and Q/E for continuous zoom. **View → Smooth navigation** toggles easing. Drag between the two caps of a subgroup to move them together. The cream tab identifies the current desk. New device families should use the [shared naming and identity rules](docs/ARCHITECTURE.md#source-identity-and-coordinates).
+Use backtick to fit the workspace, 1, 2 and 3 for pointer-centered zoom (30, 75 and 150 logical pixels per strip), WASD to pan and Q/E for continuous zoom. **View → Smooth navigation** toggles easing. Drag between the two caps of a subgroup to move them together. The cream tab identifies the current desk. New device families should use the [shared naming and identity rules](docs/ARCHITECTURE.md#source-identity-and-coordinates).
 
 The [effects manual](docs/STUDIO.md#stereo-effects-manual) describes VALUE and TAP for each program. Tape Echo, Stereo Delay, Bounce and Echo Plate use independent timing and feedback. Slapback stays knob-timed. Older delay sessions restore the saved time, while their knob positions now control repeats.
 

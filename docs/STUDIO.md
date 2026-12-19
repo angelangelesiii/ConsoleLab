@@ -16,7 +16,7 @@ You can open `build/ConsoleLab.exe` directly. Keep `Lato-Regular.ttf` beside it 
 | Click a switch | Latch or release. Amber means active. MUTE and +48V use red. |
 | Click tape, type, Enter | Name the input for the session (up to 2 lines × 12 characters; `Shift + Enter` inserts a second line). Escape cancels. |
 | Wheel, middle drag, Space + drag or Ctrl + Space + drag | Zoom towards the pointer or pan across the surface. |
-| 1 through 5 | Zoom around the pointer in 100% steps from 100% to 500%. At 100%, a 36 mm strip spans 90 logical pixels. |
+| 1, 2 or 3 | Zoom around the pointer. Press 1 for 100% (30 logical pixels per strip), 2 for 250% (75 pixels) or 3 for 500% (150 pixels). |
 | W, A, S, D | Move up, left, down or right at a constant screen speed. Diagonals use the same speed. |
 | Hold Q or E | Zoom out or in around the pointer. Use **View → Smooth navigation** to turn easing off or on. |
 | Drag between linked subgroup caps | The chain cursor with two arrows moves both faders by the same distance. The first end stop limits both. Shift slows the pair. Drag a single cap to change the offset. |

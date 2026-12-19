@@ -452,7 +452,7 @@ struct Desk : visage::ApplicationWindow {
     using Key = visage::KeyCode;
     static constexpr std::array navigationKeys{Key::W, Key::A, Key::S, Key::D, Key::Q, Key::E};
     std::array<bool, navigationKeys.size()> navigating{};
-    static constexpr float normalZoom = 2.5f; // 90 logical pixels per standard 36 mm channel.
+    static constexpr std::array presetStripPixels{30.f, 75.f, 150.f};
     void zoomAtPointer(float factor) {
         auto p = stage.mouse;
         if (p.x <= 0 || p.y <= 0 || p.x >= width() || p.y >= height())
@@ -2315,9 +2315,10 @@ struct Desk : visage::ApplicationWindow {
                 preset(5);
                 return true;
             }
-            if (k >= Key::Number1 && k <= Key::Number5) {
+            if (k >= Key::Number1 && k <= Key::Number3) {
                 target = cam;
-                zoomAtPointer(normalZoom * (1 + int(k) - int(Key::Number1)) / cam.z);
+                const auto pixels = presetStripPixels[int(k) - int(Key::Number1)];
+                zoomAtPointer(pixels / board.pitch / cam.z);
                 return true;
             }
             for (size_t i = 0; i < navigationKeys.size(); ++i)
@@ -3418,7 +3419,7 @@ struct Desk : visage::ApplicationWindow {
             } else {
                 int i = 0;
                 for (auto line :
-                     {"`  Fit all     1–5  Zoom 100–500%     6  Sources     F2  Setup     F3  Tracks",
+                     {"`  Fit all    1  100%    2  250%    3  500%    6  Sources    F2  Setup    F3  Tracks",
                       "Ctrl + N  New     Ctrl + O  Open     Ctrl + S  Save     Ctrl + Shift + S  Save As",
                       "WASD or Space + drag   Pan     Q / E   Zoom     Space   Play / pause",
                       "K   Stop      /      L   Loop      /      Home   Return to start",
@@ -3528,13 +3529,19 @@ struct Desk : visage::ApplicationWindow {
             const float initialZoom = cam.z;
             key(Key::Number3);
             navigate(.016f);
-            check(cam.z > initialZoom && cam.z < target.z && target.z == normalZoom * 3 &&
+            check(cam.z > initialZoom && cam.z < target.z && std::abs(target.z * board.pitch - 150.f) < .001f &&
                       std::abs(world(stage.mouse).x - anchor.x) < .001f &&
                       std::abs(world(stage.mouse).y - anchor.y) < .001f,
                   "Zoom presets ease around the pointer");
             command({{}, A::SmoothNavigation});
-            for (Key k : {Key::Number1, Key::Number5}) {
+            for (Key k : {Key::Number1, Key::Number2, Key::Number3}) {
+                const auto point = world(stage.mouse);
                 key(k);
+                const float pixels = k == Key::Number1 ? 30.f : k == Key::Number2 ? 75.f : 150.f;
+                check(std::abs(cam.z * board.pitch - pixels) < .001f &&
+                          std::abs(world(stage.mouse).x - point.x) < .001f &&
+                          std::abs(world(stage.mouse).y - point.y) < .001f,
+                      "Pointer-centered preset at " + std::to_string(int(pixels)) + " pixels per strip");
                 const float before = cam.x;
                 key(Key::D);
                 navigate(.1f);
@@ -3542,14 +3549,20 @@ struct Desk : visage::ApplicationWindow {
                 check(std::abs((cam.x - before) * cam.z - 62.f) < .01f && cam.x == target.x,
                       "D moves the same screen distance with easing off");
             }
+            const auto closeup = cam;
+            for (Key k : {Key::Number4, Key::Number5}) {
+                key(k);
+                check(cam.z == closeup.z && cam.x == closeup.x && cam.y == closeup.y,
+                      "Retired shortcut leaves the camera unchanged");
+            }
             key(Key::Q);
             navigate(.1f);
             releaseKey(Key::Q);
-            check(cam.z < 5 * normalZoom, "Hold Q to zoom out");
+            check(cam.z < closeup.z, "Hold Q to zoom out");
             key(Key::E);
             navigate(.1f);
             releaseKey(Key::E);
-            check(std::abs(cam.z - 5 * normalZoom) < .001f, "Hold E to zoom in");
+            check(std::abs(cam.z - closeup.z) < .001f, "Hold E to zoom in");
             key(Key::Grave);
             check(view == 5 && cam.z == initialZoom, "Backtick fits all devices");
             command({{}, A::SmoothNavigation});
