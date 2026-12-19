@@ -693,7 +693,7 @@ const std::array<std::vector<Command>, 5> menus{
      {{"Console setup", "F2", A::Setup},
       {"Audio settings…", "", A::AudioSettings},
       {"Zero board…", "R", A::Reset}},
-     {{"Full console", "", A::Camera, 1},
+     {{"Full console", "1", A::Camera, 1},
       {"Four strips", "", A::Camera, 2},
       {"Faders", "", A::Camera, 3},
       {"Masters", "", A::Camera, 4},

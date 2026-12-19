@@ -456,7 +456,6 @@ struct Desk : visage::ApplicationWindow {
     using Key = visage::KeyCode;
     static constexpr std::array navigationKeys{Key::W, Key::A, Key::S, Key::D, Key::Q, Key::E};
     std::array<bool, navigationKeys.size()> navigating{};
-    static constexpr std::array presetStripPixels{30.f, 75.f, 150.f};
     void zoomAtPointer(float factor) {
         auto p = stage.mouse;
         if (p.x <= 0 || p.y <= 0 || p.x >= width() || p.y >= height())
@@ -2327,13 +2326,13 @@ struct Desk : visage::ApplicationWindow {
             return true;
         if (workspace && !e.isMainModifier() && !e.isCtrlDown() && !e.isAltDown() &&
             dragged < 0 && !panning && stage.drag == ui::Stage::Drag::None && !stage.held) {
-            if (k == Key::Grave) {
-                preset(5);
+            if (k == Key::Grave || k == Key::Number1) {
+                preset(k == Key::Grave ? 5 : 1);
                 return true;
             }
-            if (k >= Key::Number1 && k <= Key::Number3) {
+            if (k == Key::Number2 || k == Key::Number3) {
                 target = cam;
-                const auto pixels = presetStripPixels[int(k) - int(Key::Number1)];
+                const float pixels = k == Key::Number2 ? 75.f : 150.f;
                 zoomAtPointer(pixels / board.pitch / cam.z);
                 return true;
             }
@@ -3436,7 +3435,7 @@ struct Desk : visage::ApplicationWindow {
             } else {
                 int i = 0;
                 for (auto line :
-                     {"`  Fit all    1  100%    2  250%    3  500%    6  Sources    F2  Setup    F3  Tracks",
+                     {"`  Fit all    1  Console    2  250%    3  500%    6  Sources    F2  Setup    F3  Tracks",
                       "Ctrl + N  New     Ctrl + O  Open     Ctrl + S  Save     Ctrl + Shift + S  Save As",
                       "WASD or Space + drag   Pan     Q / E   Zoom     Space   Play / pause",
                       "K   Stop      /      L   Loop      /      Home   Return to start",
@@ -3551,10 +3550,22 @@ struct Desk : visage::ApplicationWindow {
                       std::abs(world(stage.mouse).y - anchor.y) < .001f,
                   "Zoom presets ease around the pointer");
             command({{}, A::SmoothNavigation});
-            for (Key k : {Key::Number1, Key::Number2, Key::Number3}) {
+            // A maximized 1080p window with 48 logical pixels used by the taskbar.
+            setWindowless(1920, 1032);
+            key(Key::Number1);
+            const auto tab = boardNameTabScreen();
+            const auto grip = WorkspaceLayout::grabTab(board.w);
+            const float gripTop = height() * .5f + (stage.layout.desk.y + grip.y - cam.y) * cam.z;
+            check(view == 1 && std::abs(cam.x - stage.layout.desk.x - board.w * .5f) < .001f &&
+                      gripTop > 40.f && tab.y + tab.h < height() - 90.f &&
+                      cam.z * board.pitch > 40.f && cam.z * board.pitch < 50.f,
+                  "1 fits the console and both tabs clear of the title and transport at 1080p");
+            shot(*this, "fit-console");
+            setWindowless(1920, 1080);
+            for (Key k : {Key::Number2, Key::Number3}) {
                 const auto point = world(stage.mouse);
                 key(k);
-                const float pixels = k == Key::Number1 ? 30.f : k == Key::Number2 ? 75.f : 150.f;
+                const float pixels = k == Key::Number2 ? 75.f : 150.f;
                 check(std::abs(cam.z * board.pitch - pixels) < .001f &&
                           std::abs(world(stage.mouse).x - point.x) < .001f &&
                           std::abs(world(stage.mouse).y - point.y) < .001f,
@@ -4253,6 +4264,9 @@ struct Desk : visage::ApplicationWindow {
                 mouseMove(move);
                 check(linkCursor, "Link cursor in the gap between split subgroup faders");
                 shot(*this, "linked-faders");
+                move.position.x += kit.theme.subFaderGap * .5f * cam.z + .5f;
+                mouseMove(move);
+                check(linkCursor, "Link target includes a narrow margin beyond the visible gap");
                 gesture(move.position, false, 0, -.2f * a.box.h);
                 check(std::abs(controls[a.id] - .6f) < .001f &&
                           std::abs(controls[b2.id] - .75f) < .001f && linked < 0,

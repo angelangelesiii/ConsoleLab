@@ -227,8 +227,9 @@ Layout::FaderPair Layout::linkAt(float x, float y, const Values& controls, float
         const auto& a = items[pair.left];
         const auto& b = items[pair.right];
         const float center = (a.box.x + a.box.w + b.box.x) * .5f;
-        // Keep the gap usable when zoomed out without taking over either cap center.
-        const float half = std::clamp(3.f / zoom, (b.box.x - a.box.x - a.box.w) * .5f, a.box.w * .32f);
+        // Add a small screen-space margin to the gap while preserving individual cap grabs.
+        const float gap = (b.box.x - a.box.x - a.box.w) * .5f;
+        const float half = std::min(std::max(3.f / zoom, gap) + .75f / zoom, a.box.w * .36f);
         if (std::abs(x - center) > half)
             continue;
         const float topA = a.box.y + a.box.h * (1 - controls.at(a.id));

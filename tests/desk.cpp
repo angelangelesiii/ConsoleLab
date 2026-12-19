@@ -158,6 +158,21 @@ void checkMaster(const Layout& board, const Spec& spec, const Theme& theme) {
         const string left = id + ".left.level", right = id + ".right.level";
         check(near(y(left), y(right)) && near(x(right) - x(left), faderCapWidth + theme.subFaderGap),
               "Subgroup pair alignment");
+        const auto levels = board.defaults();
+        const float capY = box(left).y + box(left).h * (1 - levels.at(left));
+        const float center = (x(left) + x(right)) * .5f;
+        for (float zoom : {1.25f, 75.f / board.pitch, 150.f / board.pitch}) {
+            const float edge = std::max(3.f, theme.subFaderGap * zoom * .5f);
+            for (float sign : {-1.f, 1.f}) {
+                const auto hit = board.linkAt(center + sign * (edge + .5f) / zoom, capY, levels, zoom);
+                check(hit.left >= 0 && board.items[hit.left].id == left &&
+                          board.linkAt(center + sign * (edge + 1.f) / zoom, capY, levels, zoom).left < 0,
+                      "Link margin adds less than one screen pixel per side");
+            }
+            check(board.linkAt(x(left), capY, levels, zoom).left < 0 &&
+                      board.linkAt(x(right), capY, levels, zoom).left < 0,
+                  "Both cap centers remain individually draggable");
+        }
         for (const auto& item : board.items)
             if (item.type == Part::Button && item.id.ends_with("." + id))
                 check(item.label == groupPair(i), "Numbered assignment");
