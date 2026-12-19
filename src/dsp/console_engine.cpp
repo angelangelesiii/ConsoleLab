@@ -33,6 +33,17 @@ inline float monTaper(float v) noexcept {
     return 3.162278f * c * std::sqrt(c);
 }
 
+inline float micTaper(float v) noexcept {
+    return std::pow(10.0f, lab::preampGainDb(v, true) / 20.0f);
+}
+
+inline float lineTaper(float v) noexcept {
+    return std::pow(10.0f, lab::preampGainDb(v, false) / 20.0f);
+}
+
+inline float panLeft(float v) noexcept { return std::cos(v * kHalfPi); }
+inline float panRight(float v) noexcept { return std::sin(v * kHalfPi); }
+
 inline float paramAt(ConsoleGraph& g, int idx, float fallback, size_t skipCount) noexcept {
     if (idx < 0 || static_cast<size_t>(idx) >= g.paramSmoothers.size()) {
         return fallback;
@@ -69,9 +80,44 @@ inline float paramSettledVal(ConsoleGraph& g, int idx, float fallback, size_t n)
     return p.target();
 }
 
-void readTrackSegment(const AudioTrackRef& track, unsigned channel, int64_t frameStart, float* dst,
-                      size_t count, float* clipTemp) noexcept {
-    std::fill_n(dst, count, 0.0f);
+// Recheck only strips that received an edit or are still moving. The patch,
+// input signal, filter histories and meters remain live on every sub-block.
+void refreshStrip(ConsoleGraph& g, const StripIndices& si, StripState& st,
+                  size_t auxCount, size_t groupCount, size_t n) noexcept {
+    const ChannelControls controls{g.target(si.cut) > .5f, g.target(si.comp),
+                                   g.target(si.low, .5f), g.target(si.mid, .5f),
+                                   g.target(si.freq, .5f), g.target(si.high, .5f)};
+    if (st.channel.changed(controls))
+        st.channel.configure(controls, si.freq < 0 ? 2500.f : g.spec.frequency(controls.freq));
+
+    if (st.micMix.active() || st.padGain.active() || st.phantomMix.active() ||
+        st.polaritySign.active() || st.muteGain.active() || st.mainAssign.active() ||
+        st.pflGain.active() || !paramSettled(g, si.gain) || !paramSettled(g, si.level) ||
+        !paramSettled(g, si.pan) || !paramSettled(g, si.fx))
+        return;
+    for (size_t grp = 0; grp < groupCount; ++grp)
+        if (st.subAssign[grp].active())
+            return;
+    for (size_t a = 0; a < auxCount; ++a)
+        if (st.auxPreMix[a].active() || !paramSettled(g, si.aux[a]))
+            return;
+
+    const float gain = paramSettledVal(g, si.gain, lab::lineGainUnityPos, n);
+    const float pan = paramSettledVal(g, si.pan, .5f, n);
+    st.mic.at(gain, micTaper);
+    st.line.at(gain, lineTaper);
+    st.panLeft.at(pan, panLeft);
+    st.panRight.at(pan, panRight);
+    st.level.at(paramSettledVal(g, si.level, 0.f, n), faderTaper);
+    st.fx.at(paramSettledVal(g, si.fx, 0.f, n), sendTaper);
+    for (size_t a = 0; a < auxCount; ++a)
+        st.aux[a].at(paramSettledVal(g, si.aux[a], 0.f, n), sendTaper);
+    st.settled = true;
+}
+
+// Accumulate into a cleared segment. Overlapping clips share this destination.
+void mixTrackSegment(const AudioTrackRef& track, unsigned channel, int64_t frameStart, float* dst,
+                     size_t count, float* clipTemp) noexcept {
     if (!track.active || track.linearGain == 0.0f || count == 0 || channel >= track.channels) {
         return;
     }
@@ -328,9 +374,8 @@ TelemetryFrame ConsoleEngine::readTelemetry() const noexcept {
     return copy;
 }
 
-void ConsoleEngine::publishTelemetry(const TelemetryFrame& frame) noexcept {
+void ConsoleEngine::publishTelemetry() noexcept {
     auto& next = telemetryBuffers_[telemetryWriteIdx_];
-    next = frame;
     // Preserve brief transients between UI polls. The producer alone writes
     // buffers and the pending frame is immutable until the exchange below.
     const auto pending = telemetryState_.load(std::memory_order_acquire);
@@ -602,10 +647,12 @@ void ConsoleEngine::readTracksSubBlock(const AudioSessionSnapshot* session, size
                     break;
                 }
                 float* dst = trackScratch_[flatIdx].data() + pos;
-                readTrackSegment(tr, c, playheadFrame_, dst, segLen, clipTemp_.data());
+                // The full track buffer was cleared once at sub-block entry.
+                mixTrackSegment(tr, c, playheadFrame_, dst, segLen, clipTemp_.data());
                 if (xfadeRemaining_ > 0) {
-                    readTrackSegment(tr, c, xfadeOldFrame_, xfadeTemp_.data(), segLen,
-                                     clipTemp_.data());
+                    std::fill_n(xfadeTemp_.data(), segLen, 0.f);
+                    mixTrackSegment(tr, c, xfadeOldFrame_, xfadeTemp_.data(), segLen,
+                                    clipTemp_.data());
                     for (size_t k = 0; k < segLen; ++k) {
                         const float alpha =
                             static_cast<float>(xfadeTotal_ - (xfadeRemaining_ - k)) /
@@ -735,43 +782,10 @@ void ConsoleEngine::processSubBlock(ConsoleGraph& g, const AudioSessionSnapshot*
         const float* linePtr = resolveFeedPtr(lineFeed);
         const float* rightPtr = resolveFeedPtr(rightFeed);
         const bool rightConnected = si.stereo && rightFeed.connected;
-        const ChannelControls controls{g.target(si.cut) > .5f, g.target(si.comp),
-                                       g.target(si.low, .5f), g.target(si.mid, .5f),
-                                       g.target(si.freq, .5f), g.target(si.high, .5f)};
-        if (st.channel.changed(controls))
-            st.channel.configure(controls, si.freq < 0 ? 2500.f : g.spec.frequency(controls.freq));
+        if (!st.settled)
+            refreshStrip(g, si, st, auxCount, groupCount, n);
 
-        bool stripSettled = paramSettled(g, si.gain) && paramSettled(g, si.level) &&
-                            paramSettled(g, si.pan) && paramSettled(g, si.fx) &&
-                            !st.micMix.active() && !st.padGain.active() &&
-                            !st.phantomMix.active() && !st.polaritySign.active() &&
-                            !st.muteGain.active() && !st.mainAssign.active() && !st.pflGain.active();
-        if (stripSettled) {
-            for (size_t grp = 0; grp < groupCount; ++grp) {
-                if (st.subAssign[grp].active()) {
-                    stripSettled = false;
-                    break;
-                }
-            }
-        }
-        if (stripSettled) {
-            for (size_t a = 0; a < auxCount; ++a) {
-                if (!paramSettled(g, si.aux[a]) || st.auxPreMix[a].active()) {
-                    stripSettled = false;
-                    break;
-                }
-            }
-        }
-
-        if (stripSettled) {
-            const float gainPos = paramSettledVal(g, si.gain, lab::lineGainUnityPos, n);
-            const float levelPos = paramSettledVal(g, si.level, 0.0f, n);
-            const float panPos = paramSettledVal(g, si.pan, 0.5f, n);
-            const float fxPos = paramSettledVal(g, si.fx, 0.0f, n);
-            std::array<float, ConsoleGraph::maxAux> auxGainVal{};
-            for (size_t a = 0; a < auxCount; ++a) {
-                auxGainVal[a] = sendTaper(paramSettledVal(g, si.aux[a], 0.0f, n));
-            }
+        if (st.settled) {
             const bool isMic = (st.micMix.current() != 0.0f);
             const float padLin = st.padGain.current();
             const float phantomLin = st.phantomMix.current();
@@ -798,21 +812,16 @@ void ConsoleEngine::processSubBlock(ConsoleGraph& g, const AudioSessionSnapshot*
                 continue;
             }
 
-            const float faderLin = muteLin * faderTaper(levelPos);
-            const float fxGain = sendTaper(fxPos);
+            const float faderLin = muteLin * st.level.gain;
+            const float fxGain = st.fx.gain;
             const bool stereoLine = si.stereo && !isMic;
+            const float panPos = st.panLeft.position;
             const float panL = stereoLine ? std::clamp(2.0f - 2.0f * panPos, 0.0f, 1.0f)
-                                          : std::cos(panPos * kHalfPi);
-            const float panR =
-                stereoLine ? std::clamp(2.0f * panPos, 0.0f, 1.0f) : std::sin(panPos * kHalfPi);
+                                          : st.panLeft.gain;
+            const float panR = stereoLine ? std::clamp(2.0f * panPos, 0.0f, 1.0f) : st.panRight.gain;
 
-            const float xlrScale =
-                xlrFeed.sourceScale *
-                std::pow(10.0f, lab::preampGainDb(gainPos, true) / 20.0f) * padLin *
-                ((xlrFeed.requiresPhantom && (!xlrFeed.balancedXlr || phantomLin == 0.0f)) ? 0.0f
-                                                                                            : 1.0f);
-            const float lineGainDb = lab::preampGainDb(gainPos, false);
-            const float lineGainMul = std::pow(10.0f, lineGainDb / 20.0f) * padLin;
+            const float xlrScale = xlrFeed.sourceScale * st.mic.gain * padLin;
+            const float lineGainMul = st.line.gain * padLin;
             const float lineScale =
                 lineFeed.requiresPhantom ? 0.0f : (lineFeed.sourceScale * lineGainMul);
             const float rightScale =
@@ -856,7 +865,7 @@ void ConsoleEngine::processSubBlock(ConsoleGraph& g, const AudioSessionSnapshot*
                 const float postMono = 0.5f * (postL + postR);
 
                 for (size_t a = 0; a < auxCount; ++a) {
-                    const float send = auxGainVal[a];
+                    const float send = st.aux[a].gain;
                     if (send > 0.0f) {
                         const bool isPre = si.auxFixedPre[a] || (st.auxPreMix[a].current() != 0.0f);
                         g.auxBus[a][k] += (isPre ? preMono : postMono) * send;
@@ -912,17 +921,14 @@ void ConsoleEngine::processSubBlock(ConsoleGraph& g, const AudioSessionSnapshot*
                                 ? (xlrFeed.balancedXlr ? phantomLin : 0.0f)
                                 : 1.0f;
                         const float xlrScale =
-                            xlrFeed.sourceScale *
-                            std::pow(10.0f, lab::preampGainDb(gainPos, true) / 20.0f) * padLin *
-                            phantomGate;
+                            xlrFeed.sourceScale * st.mic.at(gainPos, micTaper) * padLin * phantomGate;
                         m = softClipAnalog(xlrPtr[k] * xlrScale);
                     }
                     preL += micMix * m;
                     preR += micMix * m;
                 }
                 if (micMix < 1.0f) {
-                    const float lineGainMul =
-                        std::pow(10.0f, lab::preampGainDb(gainPos, false) / 20.0f) * padLin;
+                    const float lineGainMul = st.line.at(gainPos, lineTaper) * padLin;
                     const float lineScale =
                         lineFeed.requiresPhantom ? 0.0f : (lineFeed.sourceScale * lineGainMul);
                     const float inL = (linePtr != nullptr) ? linePtr[k] * lineScale : 0.0f;
@@ -950,20 +956,20 @@ void ConsoleEngine::processSubBlock(ConsoleGraph& g, const AudioSessionSnapshot*
                     g.pflBusR[k] += preR * pflLin;
                 }
 
-                const float faderLin = muteLin * faderTaper(levelPos);
+                const float faderLin = muteLin * st.level.at(levelPos, faderTaper);
                 const float postL = preL * faderLin;
                 const float postR = preR * faderLin;
                 const float preMono = 0.5f * (preL + preR);
                 const float postMono = 0.5f * (postL + postR);
 
                 for (size_t a = 0; a < auxCount; ++a) {
-                    const float send = sendTaper(paramNext(g, si.aux[a], 0.0f));
+                    const float send = st.aux[a].at(paramNext(g, si.aux[a], 0.0f), sendTaper);
                     const float preMix = si.auxFixedPre[a] ? 1.0f : st.auxPreMix[a].next();
                     const float tap = preMono * preMix + postMono * (1.0f - preMix);
                     g.auxBus[a][k] += tap * send;
                 }
 
-                g.fxBus[k] += postMono * sendTaper(fxPos);
+                g.fxBus[k] += postMono * st.fx.at(fxPos, sendTaper);
 
                 float mixL = 0.0f;
                 float mixR = 0.0f;
@@ -974,14 +980,14 @@ void ConsoleEngine::processSubBlock(ConsoleGraph& g, const AudioSessionSnapshot*
                         mixL = balL;
                         mixR = balR;
                     } else {
-                        const float panL = postMono * std::cos(panPos * kHalfPi);
-                        const float panR = postMono * std::sin(panPos * kHalfPi);
+                        const float panL = postMono * st.panLeft.at(panPos, panLeft);
+                        const float panR = postMono * st.panRight.at(panPos, panRight);
                         mixL = balL + micMix * (panL - balL);
                         mixR = balR + micMix * (panR - balR);
                     }
                 } else {
-                    mixL = postMono * std::cos(panPos * kHalfPi);
-                    mixR = postMono * std::sin(panPos * kHalfPi);
+                    mixL = postMono * st.panLeft.at(panPos, panLeft);
+                    mixR = postMono * st.panRight.at(panPos, panRight);
                 }
 
                 g.mainBusL[k] += mixL * mainAss;
@@ -1514,7 +1520,10 @@ void ConsoleEngine::process(float* outL, float* outR, size_t frames) noexcept {
         return;
     }
 
-    TelemetryFrame telemetry{};
+    // The writer owns this slot until publication. Accumulate in place to
+    // avoid copying the full meter and source arrays on every callback.
+    auto& telemetry = telemetryBuffers_[telemetryWriteIdx_];
+    telemetry = {};
     size_t offset = 0;
     while (offset < frames) {
         const size_t chunk = std::min<size_t>(ConsoleGraph::subBlockSize, frames - offset);
@@ -1547,7 +1556,7 @@ void ConsoleEngine::process(float* outL, float* outR, size_t frames) noexcept {
     telemetry.playheadFrame = playheadFrame_;
     telemetry.playing = playingActive_;
 
-    publishTelemetry(telemetry);
+    publishTelemetry();
 
     graphSlot_.releaseFromAudio(graphEntry);
     sessionPatchSlot_.releaseFromAudio(spEntry);

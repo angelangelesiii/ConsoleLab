@@ -195,6 +195,8 @@ struct MasterIndices {
 
 enum class ParamRole : uint8_t {
     Continuous,
+    // Keep the strip roles together for per-strip invalidation in applyParam.
+    StripContinuous,
     StripMic,
     StripPad,
     StripPhantom,
@@ -230,6 +232,23 @@ struct ParamBinding {
 };
 
 struct StripState {
+    bool settled = false;
+    // Each control has its own conversion. Cache the exact smoothed position,
+    // never a target or a value that depends on patching, routing or switches.
+    struct Taper {
+        float position = -1.f;
+        float gain = 0.f;
+
+        float at(float value, auto convert) noexcept {
+            if (value != position) {
+                position = value;
+                gain = convert(value);
+            }
+            return gain;
+        }
+    };
+    Taper mic, line, level, fx, panLeft, panRight;
+    std::array<Taper, std::tuple_size_v<decltype(StripIndices::aux)>> aux{};
     Channel channel;
     LinearRamp micMix;
     LinearRamp padGain;

@@ -200,7 +200,7 @@ class ConsoleEngine {
     void processSubBlock(ConsoleGraph& graph, const AudioSessionSnapshot* session,
                          const PatchSnapshot* patch, float* outL, float* outR, size_t n,
                          TelemetryFrame& telemetry) noexcept;
-    void publishTelemetry(const TelemetryFrame& frame) noexcept;
+    void publishTelemetry() noexcept;
 
     struct SessionPatchSnapshot {
         std::shared_ptr<const AudioSessionSnapshot> session;

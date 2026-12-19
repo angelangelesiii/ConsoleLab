@@ -69,9 +69,12 @@ void ConsoleGraph::applyParam(uint32_t index, float value, double activeSampleRa
     paramTargets[index] = clamped;
 
     const ParamBinding b = paramBindings[index];
+    if (b.role >= ParamRole::StripContinuous && b.role <= ParamRole::StripAuxPre)
+        stripStates[b.owner].settled = false;
     const bool on = (clamped != 0.0f);
     switch (b.role) {
     case ParamRole::Continuous:
+    case ParamRole::StripContinuous:
         paramSmoothers[index].setTarget(clamped, activeSampleRate, kContinuousSmoothMs);
         break;
     case ParamRole::StripMic:
@@ -244,6 +247,8 @@ std::shared_ptr<ConsoleGraph> compileGraph(const Spec& spec, const Layout& layou
         si.fx = g->findParam(id + ".fx");
         si.main = g->findParam(id + ".main");
 
+        for (int index : {si.gain, si.level, si.pan, si.fx, si.cut, si.comp, si.low, si.mid, si.freq, si.high})
+            bind(index, ParamRole::StripContinuous, owner);
         bind(si.mic, ParamRole::StripMic, owner);
         bind(si.pad, ParamRole::StripPad, owner);
         bind(si.phantom, ParamRole::StripPhantom, owner);
@@ -269,6 +274,7 @@ std::shared_ptr<ConsoleGraph> compileGraph(const Spec& spec, const Layout& layou
         for (size_t a = 0; a < auxCount; ++a) {
             const std::string sendId = id + "." + auxName(static_cast<int>(a));
             si.aux[a] = g->findParam(sendId);
+            bind(si.aux[a], ParamRole::StripContinuous, owner);
             si.auxFixedPre[a] = (a < spec.sends.size() && spec.sends[a] == "pre");
             if (si.auxFixedPre[a]) {
                 si.auxPre[a] = -1;

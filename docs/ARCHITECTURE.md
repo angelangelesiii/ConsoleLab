@@ -4,11 +4,13 @@ The root CMake project builds a C++20 console core (`console_core`), a lock-free
 
 ## Workspace and timeline
 
-The optional native Tracks window and the desk share a single session and playhead. The UI dispatches play, seek, loop and track edits. Imported audio files (`WAV`, `FLAC`, `MP3`, `AIFF`, `OGG`) decode on a background worker into peak envelopes and immutable playback PCM buffers managed by `console_audio`. The first import replaces the example. Neither UI window processes DSP directly; in interactive mode `AudioEngine` drives the lock-free real-time audio callback, while the Night Session demo and headless verification modes use the deterministic silent simulator.
+The optional native Tracks window and the desk share a single session and playhead. The UI dispatches play, seek, loop and track edits. Imported audio files (`WAV`, `FLAC`, `MP3`) decode on a background worker into peak envelopes and immutable playback PCM buffers managed by `console_audio`. The first import replaces the example. Neither UI window processes DSP directly. In interactive mode `AudioEngine` drives the lock-free real-time audio callback, while the Night Session demo and headless verification modes use the deterministic silent simulator.
 
 Each clip keeps signed peak bins for one independent trace per source channel. The reader targets one bin per millisecond, capped at 500,000 bins per trace, one million across channels and at the frame count. It reduces complete groups of eight recursively on the import worker. The view queries each visible pixel interval with coarse blocks in the middle and finer bins at either edge. The meter simulation uses absolute extrema at the playhead. Waveforms remain illustrative below bin resolution. Changing zoom never reopens a source file.
 
 ## Audio thread and resampling
+
+Each strip caches the gain at the last exact smoothed position of each preamp, fader, send and pan control. An edit marks only its own strip for refresh. While a ramp is active the engine still advances it sample by sample. Once settled, the strip can reuse the same gains across callbacks. Patches, source levels, filter histories and routing remain live. The engine clears each track buffer once per sub-block, clears the old side of a crossfade separately and writes meter data directly into the producer-owned slot of the triple buffer.
 
 The compiled graph owns independent filter history for each signal leg and preallocates the effects delay lines. Controls address the compiled indices. The callback interpolates filter changes, applies compression before channel EQ and publishes gain reduction and listen selections with the meter snapshot. The interface reads that snapshot without inspecting audio buffers. The dry FX output and the wet stereo return are independent. The silent demo remains illustrative.
 

@@ -624,6 +624,39 @@ void pumpBlocks(lab::dsp::ConsoleEngine& engine, std::vector<float>& outL, std::
     }
 }
 
+void testStripRefresh(const lab::Kit& kit) {
+    // Exercise every control binding, including inactive inputs which may be
+    // patched after the strip settles. No other strip should lose its cache.
+    const auto board = lab::compose(kit.spec, kit.theme);
+    auto graph = lab::dsp::compileGraph(kit.spec, board, board.defaults(), 48000, 64);
+    for (auto& state : graph->stripStates)
+        state.settled = true;
+    for (size_t i = 0; i < graph->strips.size(); ++i) {
+        const auto& strip = graph->strips[i];
+        auto change = [&](int index) {
+            if (index < 0)
+                return;
+            const float value = graph->target(index) > .5f ? .25f : .75f;
+            graph->applyParam(static_cast<uint32_t>(index), value, 48000);
+            for (size_t j = 0; j < graph->stripStates.size(); ++j)
+                check(graph->stripStates[j].settled == (j != i), "Edit must refresh only its own strip");
+            graph->stripStates[i].settled = true;
+            graph->applyParam(static_cast<uint32_t>(index), value, 48000);
+            check(graph->stripStates[i].settled, "Unchanged target should keep cached strip gains");
+        };
+        for (int index : {strip.gain, strip.level, strip.pan, strip.fx, strip.cut, strip.comp,
+                          strip.low, strip.mid, strip.freq, strip.high, strip.mic, strip.pad,
+                          strip.phantom, strip.polarity, strip.mute, strip.main, strip.pfl})
+            change(index);
+        for (int index : strip.sub)
+            change(index);
+        for (int index : strip.aux)
+            change(index);
+        for (int index : strip.auxPre)
+            change(index);
+    }
+}
+
 void testZeroAllocProcess(const lab::Kit& kit) {
     constexpr double sr = 48000.0;
     constexpr size_t block = 256;
@@ -3161,6 +3194,7 @@ int main(int argc, char** argv) {
         testSmoothParam();
         testSoftClipAndDenormals();
         testBrickwallLimiter();
+        testStripRefresh(kit);
         testZeroAllocProcess(kit);
         testAnalogGainStagingAndPhantom(kit);
         testFullRoutingTruthTable(kit);
