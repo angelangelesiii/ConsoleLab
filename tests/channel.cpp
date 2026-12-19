@@ -38,15 +38,29 @@ int main() {
         check(response(rate, {}, 1000) == 0, "Neutral strip must be transparent");
         check(std::abs(response(rate, {.cut = true}, 100) + 3.01f) < .05f &&
               std::abs(response(rate, {.cut = true}, 50) + 12.30f) < .08f, "100 Hz high-pass slope");
-        for (float knob : {0.f, .25f, .75f, 1.f}) {
+        for (float knob : {.5f, .5833333f, .75f, .9166667f, 1.f}) {
             const float gain = (knob - .5f) * 36.f;
-            check(std::abs(response(rate, {.low = knob}, 120) - gain / 2) < .04f &&
-                  std::abs(response(rate, {.high = knob}, 12000) - gain / 2) < .04f,
-                  "Channel shelf midpoints at 120 Hz and 12 kHz");
-            check(std::abs(response(rate, {.low = knob}, 12) - gain) < .04f &&
-                  std::abs(response(rate, {.high = knob}, rate * .49f) - gain) < .04f,
-                  "Channel shelf cut and boost reach the calibrated gain");
+            check(std::abs(response(rate, {.low = knob}, 40) - gain) < .04f &&
+                  std::abs(response(rate, {.high = knob}, 15000) - gain) < .04f,
+                  "Broad outer boosts reach the dial gain at their printed frequencies");
+            const float cutKnob = 1.f - knob;
+            check(std::abs(response(rate, {.low = cutKnob}, 120) + gain / 2) < .04f &&
+                  std::abs(response(rate, {.high = cutKnob}, 5600) + gain / 2) < .04f &&
+                  std::abs(response(rate, {.low = cutKnob}, 4) + gain) < .05f &&
+                  std::abs(response(rate, {.high = cutKnob}, rate * .49f) + gain) < .05f,
+                  "Cuts approach the dial setting with a broad shelving response");
         }
+        constexpr float plus15 = .5f + 15.f / 36.f;
+        check(std::abs(response(rate, {.low = plus15}, 100) - 10.f) < .25f &&
+                  std::abs(response(rate, {.low = plus15}, 200) - 4.8f) < .1f &&
+                  std::abs(response(rate, {.low = plus15}, 400) - 1.7f) < .1f &&
+                  std::abs(response(rate, {.high = plus15}, 2000) - 2.f) < .15f &&
+                  std::abs(response(rate, {.high = plus15}, 5000) - 7.f) < .1f,
+              "Outer bands retain their measured inner slopes across sample rates");
+        check(response(rate, {.low = 1.f}, 20) < 17.5f && response(rate, {.high = 1.f}, 20000) < 17.5f &&
+                  std::abs(response(rate, {.low = 1.f}, 200) - 5.76f) < .1f &&
+                  std::abs(response(rate, {.high = 1.f}, 5000) - 8.4f) < .1f,
+              "Maximum boosts round off beyond the peaks and preserve the extended range");
         for (float hz : {100.f, 300.f, 1000.f, 2500.f, 3000.f, 8000.f}) {
             check(std::abs(response(rate, {.mid = 1}, hz, hz) - 18) < .04f &&
                   std::abs(response(rate, {.mid = 0}, hz, hz) + 18) < .04f, "Bell peak and cut");
@@ -56,13 +70,6 @@ int main() {
         check(boost > cut * 2 && boost / 18 > response(rate, {.mid = .75f}, 1500) / 9 &&
                   cut / 18 < -response(rate, {.mid = .25f}, 1500) / 9,
               "Boosts broaden and cuts narrow as the mid gain moves away from zero");
-        const auto onset = response(rate, {.high = 1.f}, 5000);
-        check(onset > 1.f && onset < 2.5f && response(rate, {.high = 1.f}, 2000) < .5f &&
-                  std::abs(onset + response(rate, {.high = 0.f}, 5000)) < .04f,
-              "High shelf rises gently near 5 kHz with a matching cut");
-        if (rate == 48000)
-            check(std::abs(response(rate, {.high = 2.f / 3.f}, 5000) - .30f) < .03f,
-                  "A 6 dB high boost starts with a subtle lift at 5 kHz");
         OneKnob comp;
         comp.prepare(float(rate));
         check(comp.process(.25f) == .25f, "Compressor bypass");

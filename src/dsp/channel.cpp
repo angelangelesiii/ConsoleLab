@@ -38,18 +38,45 @@ void ToneBand::configure(Shape shape, float rate, float hz, float db, float q) n
             break;
         }
         case Shape::LowShelf:
-            g /= std::sqrt(a);
-            target_.band = k * (a - 1.f);
-            target_.low = a * a - 1.f;
-            break;
         case Shape::HighShelf: {
-            // Start lifting gently near 5 kHz while retaining the 12 kHz midpoint.
-            constexpr float slope = .75f;
-            k = std::sqrt(2.f + (a + 1.f / a) * (1.f / slope - 1.f));
-            g *= std::sqrt(a);
-            target_.direct = a * a;
-            target_.band = k * a * (1.f - a);
-            target_.low = 1.f - a * a;
+            const bool high = shape == Shape::HighShelf;
+            if (db < 0) {
+                // A common pole and zero leave a first-order shelving cut.
+                const float pivot = high ? 5600.f : 120.f;
+                const float root = std::sqrt(a);
+                g = std::tan(std::numbers::pi_v<float> * std::min(.475f, pivot / rate)) *
+                    (high ? root : 1.f / root);
+                k = root + 1.f / root;
+                target_.direct = high ? a * a : 1.f;
+                target_.band = k * (a - target_.direct);
+                target_.low = high ? 1.f - a * a : a * a - 1.f;
+                break;
+            }
+
+            // Fit a broad maximum at the marking and a second point on the
+            // inner skirt. The high band compensates for warping near Nyquist.
+            const double warp = g / (.5 * omega);
+            const double u = high ? std::min(2.5, warp * std::sqrt(warp)) : 1.65;
+            const double skirtHz = high ? std::min(5000., rate / 6.) : 200.;
+            const double skirt = std::tan(std::numbers::pi * skirtHz / rate);
+            const double ratio = high ? skirt / g : g / skirt;
+            const double t = ratio * ratio;
+            const double gain = std::min(15., double(db));
+            const double fraction = high ? .30 + gain / 90. : .12 + gain / 75.;
+            const double logPower = db * (std::numbers::ln10 / 10.);
+            const double excess = std::expm1(logPower);
+            const double y = std::expm1(logPower * fraction) / excess;
+            // Normalized excess power is 1 - (t-1)^2 / ((ut-1)^2 + k^2 ut).
+            // Solve for damping, then recover the direct, band and low mixes.
+            const double ut = u * t;
+            const double k2 = ((t - 1) * (t - 1) / (1 - y) - (ut - 1) * (ut - 1)) / ut;
+            const double edge = std::sqrt(1 + excess * (1 - 1 / (u * u)));
+            const double band = std::sqrt((1 + excess) * (k2 - 2) + 2 * excess / u + 2 * edge);
+            g *= float(high ? 1 / std::sqrt(u) : std::sqrt(u));
+            k = float(std::sqrt(k2));
+            target_.direct = high ? float(edge) : 1.f;
+            target_.band = float(band) - k * target_.direct;
+            target_.low = high ? 1.f - float(edge) : float(edge) - 1.f;
             break;
         }
         }

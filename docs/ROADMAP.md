@@ -35,7 +35,7 @@ Imported audio now runs through [the built-in processors](STUDIO.md#teaching-wit
 - **Input channel dynamics & filters:**
   - **100 Hz High-Pass Filter (HPF):** Switchable analog-modeled slope per channel strip.
   - **1-Knob Compressor:** Smooth RMS/peak detector with musical soft-knee gain reduction, automatic makeup gain, and live amber **GR** LED telemetry.
-  - **3-Band Semi-Parametric EQ:** Channel bands span `±18 dB`, with a `12 kHz` high shelf, sweepable mid bell with broad boosts and progressively narrower cuts (`100 Hz–8 kHz`), and `120 Hz` Low shelf per mono strip (and 3-band stereo EQ on stereo pairs).
+  - **3-Band Semi-Parametric EQ:** Continuous ±18 dB controls on mono and stereo strips. LOW and HIGH use broad boosts peaking at 40 Hz and 15 kHz and gradual shelving cuts. MID widens on boost and narrows on cut, with a 100 Hz–8 kHz sweep on mono strips and a fixed 2.5 kHz center on stereo pairs.
 - **Master 7-Band Stereo Graphic EQ:** Constant-Q 7-band stereo GEQ (`63 Hz–8 kHz`, `±15 dB`) respecting `BYPASS` and `ROUTE` (`MAIN` vs `AUX 1/2`).
 - **Built-in Kessler-Vogt Stereo FX Unit (all 16 programs):** Distinct, lightweight, zero-allocation DSP algorithms covering all 16 directory slots (FDN/Schroeder hall/room/plate/chamber reverbs, stereo/tape/slapback/bounce delays, chorus, flanger, and echo-plate combos), driven by `SELECT`, `VALUE`, and `TAP` tempo.
 - **CPU-conscious automatic bypass:** Automatically bypass flat EQ bands, zeroed compressors, bypassed GEQ, and unpatched/muted FX returns so idle stages cost near-zero CPU on student laptops.

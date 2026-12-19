@@ -165,8 +165,8 @@ void checkMaster(const Layout& board, const Spec& spec, const Theme& theme) {
     int leftMono = 0, phantom = 0, lowLabels = 0, highLabels = 0;
     for (const auto& item : board.items) {
         if (item.type == Part::Text) {
-            lowLabels += item.label == "120Hz";
-            highLabels += item.label == "12kHz";
+            lowLabels += item.label == "40Hz";
+            highLabels += item.label == "15kHz";
         }
         if (item.skin == "eq" || item.type == Part::Slider) {
             const bool channel = item.skin == "eq";
@@ -194,7 +194,7 @@ void checkMaster(const Layout& board, const Spec& spec, const Theme& theme) {
     }
     check(lowLabels == highLabels && lowLabels == int(std::count_if(
               board.items.begin(), board.items.end(), [](const Item& item) { return item.id == "eq.lowShelf"; })),
-          "Each low shelf has a 120 Hz marking and a matching 12 kHz high shelf");
+          "Each strip labels the boost peaks at 40 Hz and 15 kHz");
     check(leftMono == spec.counts[1] && phantom == int(board.strips.size()), "Per-input markings");
     if (spec.counts[0])
         check(near(y("ch1.hi") - y("ch1.comp"), theme.compToHigh) &&
