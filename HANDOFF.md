@@ -14,6 +14,8 @@ The AM2442 is a native C++20 mixing console simulator with a **lock-free, real-t
 
 The upper-right audition display shows the console name, output, jack images and monitor source. Click the lower-left name tab or use **Options → Rename console**. Session version 2 carries the name through saves, bundles and ZIP archives. Opening a version 1 session activates its saved processing and shows a one-time local notice. Save a separate copy for continued use of the original in older builds.
 
+The [channel EQ plots](docs/eq/README.md) cover ±18 dB boosts and cuts with shelves at 120 Hz and 12 kHz. Existing sessions retain their knob positions, so the new scale increases the magnitude of nonzero channel EQ settings by 20%. The seven-band graphic EQ stays at ±15 dB.
+
 The [Hold peaks (3 sec) switch](docs/reference/peak-hold.png) below the meter saves with the lesson and defaults off. The two markers follow the shared meter independently. See [meter timing](docs/ARCHITECTURE.md#audio-thread-and-resampling).
 
 Read [repository rules](AGENTS.md), [Studio guide](docs/STUDIO.md), [Architecture](docs/ARCHITECTURE.md), the [Audio Engine Design Spec](docs/superpowers/specs/2026-12-17-audio-engine-design.md), and the [ASIO, Transport & Import Design Spec](docs/superpowers/specs/2026-12-17-asio-transport-import-design.md). Native reference captures live in [docs/reference/](docs/reference/).
@@ -48,7 +50,7 @@ Get-Content build/perf/checks.txt
 
 ## Navigation and effects
 
-Use backtick to fit the workspace, 1, 2 and 3 for pointer-centered zoom (30, 75 and 150 logical pixels per strip), WASD to pan and Q/E for continuous zoom. **View → Smooth navigation** toggles easing. Drag between the two caps of a subgroup to move them together. The cream tab identifies the current desk. New device families should use the [shared naming and identity rules](docs/ARCHITECTURE.md#source-identity-and-coordinates).
+Use backtick to fit the workspace, 1, 2 and 3 for pointer-centered zoom (30, 75 and 150 logical pixels per strip), WASD to pan and Q/E for continuous zoom. **View → Smooth navigation** toggles easing. Drag between the two caps of a subgroup to move them together. Double-click the chain to reset both to 0 dB. The cream tab identifies the current desk. Both the tab and channel tape show an I-beam on hover. New device families should use the [shared naming and identity rules](docs/ARCHITECTURE.md#source-identity-and-coordinates).
 
 The [effects manual](docs/STUDIO.md#stereo-effects-manual) describes VALUE and TAP for each program. Tape Echo, Stereo Delay, Bounce and Echo Plate use independent timing and feedback. Slapback stays knob-timed. Older delay sessions restore the saved time, while their knob positions now control repeats.
 

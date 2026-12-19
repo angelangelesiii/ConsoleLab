@@ -160,7 +160,7 @@ struct Desk : visage::ApplicationWindow {
             tipUntil = now() + 1.8;
         }
     }
-    void updateCursor() {
+    visage::MouseCursor updateCursor() {
         using Cursor = visage::MouseCursor;
         auto p = world(stage.mouse);
         auto r = stage.layout.cloud;
@@ -168,7 +168,7 @@ struct Desk : visage::ApplicationWindow {
         linkCursor = false;
         if (stage.popup != ui::Stage::Popup::None) {
             setCursorStyle(icon);
-            return;
+            return icon;
         }
         if (panning || stage.drag == ui::Stage::Drag::Desk || stage.drag == ui::Stage::Drag::Cloud ||
             stage.drag == ui::Stage::Drag::Source)
@@ -200,13 +200,17 @@ struct Desk : visage::ApplicationWindow {
         } else if (WorkspaceLayout::optionsTab(board.w, board.h)
                        .contains(p.x - stage.layout.desk.x, p.y - stage.layout.desk.y))
             icon = Cursor::Pointing;
-        else if (!stage.held && boardNameTabScreen().contains(stage.mouse.x, stage.mouse.y))
-            icon = Cursor::Pointing;
+        else if (dragged < 0 && !fxGuide && shell.menu < 0 && !shell.outputPopupOpen &&
+                 shell.panel.find(stage.mouse).action == ui::Action::None &&
+                 (boardNameTabScreen().contains(stage.mouse.x, stage.mouse.y) ||
+                  board.tape.contains(p.x - stage.layout.desk.x, p.y - stage.layout.desk.y)))
+            icon = Cursor::IBeam;
         else if (stage.handle(p, board, kit.theme.wood))
             icon = Cursor::Drag;
         else if (!stage.port(p, board).empty() || !stage.outputPort(p, board).empty())
             icon = Cursor::Pointing;
         setCursorStyle(icon);
+        return icon;
     }
     void command(ui::Hit hit) {
         using A = ui::Action;
@@ -3313,13 +3317,14 @@ struct Desk : visage::ApplicationWindow {
         // exposed corners are round, matching the tab at the other end.
         const float radius = 6.f * cam.z;
         const bool hover = r.contains(stage.mouse.x, stage.mouse.y);
+        // Clip the hidden corners so the translucent face is painted only once.
+        c.saveState();
+        c.trimClampBounds(r.x, r.y, r.w, r.h + 2);
         c.setColor(0x48000000);
-        c.roundedRectangle(r.x, r.y + 2, r.w, r.h, radius);
+        c.roundedRectangle(r.x, r.y - radius, r.w, r.h + radius + 2, radius);
         c.setColor(boardNameEditing || hover ? 0xfafdf0d5 : 0xd9fff1d3);
-        c.roundedRectangle(r.x, r.y, r.w, r.h, radius);
-        c.fill(r.x, r.y, r.w, radius);
-        c.setColor(visage::Brush::vertical(visage::Color(0x67000000), visage::Color(0x00000000)));
-        c.fill(r.x, r.y, r.w, 4.f * cam.z);
+        c.roundedRectangle(r.x, r.y - radius, r.w, r.h + radius, radius);
+        c.restoreState();
         if (boardNameEditing && selectBoardName) {
             c.setColor(0x805986ab);
             c.roundedRectangle(r.x + 4, r.y + 2, r.w - 8, r.h - 4, 3);
@@ -4345,7 +4350,12 @@ struct Desk : visage::ApplicationWindow {
             {
                 const auto tab = boardNameTabScreen();
                 const auto beforeRename = currentSessionFingerprint();
-                gesture({tab.x + tab.w * .5f, tab.y + tab.h * .5f});
+                stage.mouse = screen(layout.desk.x + board.pitch * .5f,
+                                     layout.desk.y + board.tape.y + board.tape.h * .5f);
+                check(updateCursor() == visage::MouseCursor::IBeam, "Text cursor on editable strip tape");
+                stage.mouse = {tab.x + tab.w * .5f, tab.y + tab.h * .5f};
+                check(updateCursor() == visage::MouseCursor::IBeam, "Text cursor on console name tab");
+                gesture(stage.mouse);
                 check(boardNameEditing, "Name tab starts a rename");
                 textInput("FOH");
                 keyPress(visage::KeyEvent(Key::Return, 0, true));
